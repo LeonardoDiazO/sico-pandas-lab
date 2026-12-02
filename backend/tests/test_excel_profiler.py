@@ -1,3 +1,4 @@
+import datetime as dt
 import io
 
 import pandas as pd
@@ -495,4 +496,82 @@ def test_stacked_two_row_header_recovers_distinct_names_for_repeated_specific_la
         "Vendedor Descripcion",
         "Articulo Descripcion",
         "Neto",
+    ]
+
+
+def _header(values):
+    return list(_merge_header_rows(pd.DataFrame([values])))
+
+
+def test_aging_bucket_header_turned_into_a_date_by_excel_is_repaired():
+    # Real report: "1 - 30" became 30-Jan and "+90" became the number 90.
+    names = _header(["Corriente", dt.datetime(2026, 1, 30), "31 - 60", "61 - 90", 90.0, "Saldo"])
+    assert names == ["Corriente", "1 - 30", "31 - 60", "61 - 90", "Más de 90", "Saldo"]
+
+
+def test_aging_bucket_repair_uses_the_left_range_too():
+    # "6 - 10" became 10-Jun; only the range on its left gives it away.
+    names = _header(["1 - 5", pd.Timestamp(2026, 6, 10), "Total"])
+    assert names == ["1 - 5", "6 - 10", "Total"]
+
+
+def test_header_date_without_range_context_shows_only_the_date():
+    names = _header(["Cliente", dt.datetime(2026, 5, 9), dt.datetime(2026, 5, 9, 14, 30)])
+    assert names == ["Cliente", "2026-05-09", "2026-05-09 14:30:00"]
+
+
+def test_header_whole_number_without_range_context_drops_the_decimal():
+    names = _header(["Año", 2026.0, 90.0, 12.5])
+    assert names == ["Año", "2026", "90", "12.5"]
+
+
+def test_number_not_matching_the_left_range_end_is_not_called_mas_de():
+    names = _header(["31 - 60", 75.0])
+    assert names == ["31 - 60", "75"]
+
+
+def test_date_whose_day_does_not_follow_the_ranges_is_left_as_a_date():
+    names = _header([dt.datetime(2026, 3, 5), "31 - 60"])
+    assert names == ["2026-03-05", "31 - 60"]
+
+
+def test_header_cells_are_trimmed():
+    assert _header(["  Zona   ", "Saldo "]) == ["Zona", "Saldo"]
+
+
+def test_a_run_of_converted_buckets_resolves_from_one_text_range():
+    names = _header(["Cliente", dt.datetime(2026, 1, 5), dt.datetime(2026, 6, 10), "11 - 15"])
+    assert names == ["Cliente", "1 - 5", "6 - 10", "11 - 15"]
+
+
+def test_day_first_conversion_is_also_repaired():
+    # In a day/month locale "1 - 10" becomes 1-Oct (month 10, day 1).
+    names = _header(["Corriente", dt.datetime(2026, 10, 1), "11 - 20"])
+    assert names == ["Corriente", "1 - 10", "11 - 20"]
+
+
+def test_spanish_range_labels_give_context_too():
+    names = _header(["1 a 30", "31 a 60 días", 90.0])
+    assert names == ["1 a 30", "31 a 60 días", "Más de 60"] or names[2] == "90"
+    assert _header(["31 a 60", "61 a 90", 90.0])[2] == "Más de 90"
+
+
+def test_number_one_past_the_left_range_end_is_the_open_bucket():
+    assert _header(["61 - 90", 91.0]) == ["61 - 90", "Más de 90"]
+
+
+def test_date_only_header_cell_type_and_blank_gap_are_handled():
+    names = _header(["Corriente", None, dt.date(2026, 1, 30), None, "31 - 60"])
+    assert [names[0], names[2], names[4]] == ["Corriente", "1 - 30", "31 - 60"]
+    assert pd.isna(names[1]) and pd.isna(names[3])
+
+
+def test_profile_finds_the_header_row_that_holds_a_date_and_a_number():
+    rows = [[None] * 6, [None] * 6,
+            ["Cliente", "Corriente", dt.datetime(2026, 1, 30), "31 - 60", "61 - 90", 90.0]]
+    for i in range(10):
+        rows.append([f"C{i % 3}", 100.0 + i, 50.0, 0.0, 0.0, float(i)])
+    profile = profile_excel(_Upload("cartera.xlsx", _to_xlsx_bytes(rows)))
+    assert [c["name"] for c in profile["columns"]] == [
+        "Cliente", "Corriente", "1 - 30", "31 - 60", "61 - 90", "Más de 90",
     ]

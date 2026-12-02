@@ -8,6 +8,7 @@ relying on the worker's resource.setrlimit timeout: the header scan is capped
 and no O(n^2) work is done over the full row count.
 """
 import datetime
+import numbers
 import re
 import warnings
 
@@ -280,13 +281,104 @@ def _merge_header_rows(header_rows):
     different column RANGES rather than stacking on the same columns) is
     left with exactly that value, unchanged from before this function
     existed.
+
+    Each row's cells are first turned into text by _repair_header_cells,
+    which also undoes Excel's date/number conversion of range labels.
     """
     n_cols = header_rows.shape[1]
+    texts = [_repair_header_cells(list(row)) for _, row in header_rows.iterrows()]
     merged = []
     for col in range(n_cols):
-        parts = [str(v).strip() for v in header_rows.iloc[:, col] if pd.notna(v) and str(v).strip()]
+        parts = [row[col] for row in texts if row[col]]
         merged.append(" ".join(parts) if parts else None)
     return pd.Series(merged)
+
+
+_RANGE_LABEL = re.compile(
+    r"^\s*(?:de\s+)?(\d+)\s*(?:[-–—]|a)\s*(\d+)(?:\s*d[ií]as)?\s*$",
+    re.IGNORECASE,
+)
+
+
+def _range_bounds(text):
+    match = _RANGE_LABEL.match(text or "")
+    return (int(match.group(1)), int(match.group(2))) if match else None
+
+
+def _is_blank(v):
+    if v is None:
+        return True
+    if isinstance(v, str):
+        return not v.strip()
+    try:
+        return bool(pd.isna(v))
+    except (TypeError, ValueError):
+        return False
+
+
+def _repair_header_cells(values):
+    """Header cells as text, undoing what Excel does to aging-bucket labels.
+
+    Real bug: a receivables report's "1 - 30" header was turned by Excel
+    into the date 30-Jan and its "+90" into the number 90, so every screen
+    showed columns named "2026-01-30 00:00:00" and "90.0". Repaired by the
+    neighbouring range labels ("N - M", "N a M", "N - M días"):
+    - a date becomes the range "a - b" when it continues the range on its
+      left or leads into the one on its right. Both month/day orders are
+      tried, since a day-first locale turns "1 - 10" into 1-Oct; passes
+      repeat so a run of converted buckets ("1 - 5", "6 - 10") resolves
+      from the one text range next to it.
+    - an integer equal to the end of the range on its left (or one more)
+      becomes "Más de <end>" - the label the team chose for the open bucket,
+      since Excel already dropped the original "+" or ">".
+    Without such context a midnight date is shown as a plain date and an
+    integral number without ".0".
+    """
+    n = len(values)
+    texts = [v.strip() or None if isinstance(v, str) else None for v in values]
+    pending = [i for i in range(n) if texts[i] is None and not _is_blank(values[i])]
+
+    def neighbour(i, step):
+        j = i + step
+        while 0 <= j < n:
+            if not _is_blank(values[j]):
+                return _range_bounds(texts[j])
+            j += step
+        return None
+
+    changed = True
+    while changed:
+        changed = False
+        for i in pending:
+            v = values[i]
+            if texts[i] is not None or not isinstance(v, (datetime.datetime, datetime.date)):
+                continue
+            left, right = neighbour(i, -1), neighbour(i, 1)
+            for a, b in ((v.month, v.day), (v.day, v.month)):
+                if a < b and ((right and right[0] == b + 1) or (left and left[1] == a - 1)):
+                    texts[i] = f"{a} - {b}"
+                    changed = True
+                    break
+
+    for i in pending:
+        if texts[i] is not None:
+            continue
+        v = values[i]
+        if isinstance(v, (datetime.datetime, datetime.date)):
+            if isinstance(v, datetime.datetime) and v.time() != datetime.time(0):
+                texts[i] = str(v)
+            else:
+                texts[i] = v.strftime("%Y-%m-%d")
+        elif isinstance(v, numbers.Real) and not isinstance(v, bool) and float(v).is_integer():
+            number = int(v)
+            left = neighbour(i, -1)
+            if left and number in (left[1], left[1] + 1):
+                texts[i] = f"Más de {left[1]}"
+            else:
+                texts[i] = str(number)
+        else:
+            texts[i] = str(v).strip() or None
+    return texts
 
 
 def _detect_header_row(raw):
