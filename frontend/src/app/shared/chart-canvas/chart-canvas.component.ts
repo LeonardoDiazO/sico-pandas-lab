@@ -122,6 +122,11 @@ export class ChartCanvasComponent implements AfterViewInit, OnChanges, OnDestroy
   @Input() height = 320;
   // agrupadas / apiladas: the record keys drawn as series (one per column).
   @Input() seriesKeys: string[] = [];
+  // How many groups reach 80%, counted by the backend over every group
+  // (before "Otros"): the label then says the card's same number.
+  @Input() vitalCount: number | null = null;
+  // How many groups there are in all (the folded "Otros" hides some).
+  @Input() groupCount: number | null = null;
   @Output() selectedIndexChange = new EventEmitter<number | null>();
 
   @ViewChild('canvasEl') private canvasEl?: ElementRef<HTMLCanvasElement>;
@@ -199,8 +204,10 @@ export class ChartCanvasComponent implements AfterViewInit, OnChanges, OnDestroy
         : this.view === 'dona'
           ? 'Gráfica de participación'
           : 'Gráfica de Pareto';
-    const vital = buildParetoRows(this.records, this.categoryKey, this.valueKey).filter((r) => r.vital).length;
-    return `${viewLabel} de ${this.valueKey} por ${this.categoryKey}: ${this.records.length} categorías; ${vital} concentran el 80% del total. Los valores exactos están en la vista Tabla.`;
+    const vital =
+      this.vitalCount ?? buildParetoRows(this.records, this.categoryKey, this.valueKey).filter((r) => r.vital).length;
+    const groups = this.groupCount ?? this.records.length;
+    return `${viewLabel} de ${this.valueKey} por ${this.categoryKey}: ${groups} categorías; ${vital} concentran el 80% del total. Los valores exactos están en la vista Tabla.`;
   }
 
   /** PNG data URL of the current chart (surface-filled, not transparent). */

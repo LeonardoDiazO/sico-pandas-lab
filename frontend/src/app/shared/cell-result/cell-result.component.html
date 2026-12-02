@@ -1,5 +1,5 @@
 @if (result) {
-  <div class="cell-result">
+  <div class="cell-result" [class.is-aligned]="alignCells" [class.is-fill]="fill">
     @if (result.session_restarted) {
       <div class="result-block warn">La sesión se reinició por exceder el tiempo límite.</div>
     }
@@ -54,7 +54,7 @@
 
   @if (expanded) {
     <div class="lightbox-backdrop" (click)="close()">
-      <div class="lightbox" [class.is-table]="expanded === 'table'" (click)="$event.stopPropagation()">
+      <div class="lightbox" [class.is-table]="expanded === 'table'" [class.is-aligned]="alignCells" (click)="$event.stopPropagation()">
         <button type="button" class="lightbox-close" (click)="close()" title="Cerrar (Esc)">✕</button>
         @if (expanded === 'table' && safeHtml) {
           <div class="lightbox-table" [innerHTML]="safeHtml"></div>

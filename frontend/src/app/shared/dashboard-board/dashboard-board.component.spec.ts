@@ -10,7 +10,7 @@ import { setMoneyColumns } from '../money-format';
 import { BoardStoreService } from './board-store.service';
 import { BoardPin, firstFreeSlot, MAX_BOARD_PIECES, PieceSelection, readingOrder } from './board.models';
 import { SharedModule } from '../shared-module';
-import { DashboardBoardComponent } from './dashboard-board.component';
+import { boardFileLibs, CELL_HEIGHT, DashboardBoardComponent } from './dashboard-board.component';
 
 const COLUMNS: ExcelProfileColumn[] = [
   { name: 'Vendedor', type: 'categorica' },
@@ -424,6 +424,97 @@ describe('DashboardBoardComponent (rendered)', () => {
     fixture.destroy();
   });
 
+  it('the drag handle is an icon with a name, and a table piece has one scrolling box (no capped inner one)', () => {
+    const store = TestBed.inject(BoardStoreService);
+    store.start(PROFILE, false);
+    store.add({ kind: 'table', title: 'Saldo por vendedor', selection: SUMMARY });
+    const fixture = TestBed.createComponent(DashboardBoardComponent);
+    fixture.componentInstance.profile = PROFILE;
+    fixture.componentInstance.narrow = false;
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    const handle = host.querySelector('.drag-dot')!;
+    expect(handle.getAttribute('aria-label')).toContain('Arrastrar');
+    expect(handle.querySelector('svg')).not.toBeNull();
+    expect(handle.textContent!.trim()).toBe('');
+
+    const id = store.pieces[0].id;
+    const st = fixture.componentInstance.state(id);
+    st.result = { result_html: '<table class="dataframe"><tbody><tr><th>Ana</th><td>$ 1</td></tr></tbody></table>' } as never;
+    fixture.detectChanges();
+    const wrap = host.querySelector<HTMLElement>('.piece-body .table-wrap')!;
+    expect(getComputedStyle(wrap).maxHeight).toBe('none');
+    expect(getComputedStyle(wrap).overflowY).toBe('visible');
+    expect(getComputedStyle(host.querySelector<HTMLElement>('.piece-body')!).overflowY).toBe('auto');
+    fixture.destroy();
+  });
+
+  it('presenting stretches the rows to the screen height and leaving restores them', () => {
+    const store = TestBed.inject(BoardStoreService);
+    store.start(PROFILE, false);
+    store.add({ kind: 'table', title: 'A', selection: SUMMARY });
+    const fixture = TestBed.createComponent(DashboardBoardComponent);
+    const board = fixture.componentInstance;
+    board.profile = PROFILE;
+    board.narrow = false;
+    fixture.detectChanges();
+    const piece = store.pieces[0];
+    const before = { x: piece.x, y: piece.y, w: piece.w, h: piece.h };
+    const normalChart = board.chartHeight(piece);
+
+    fixture.componentRef.setInput('presenting', true);
+    fixture.detectChanges();
+    board.fitToScreen();
+    const rows = piece.y + piece.h;
+    const top = Math.max(host(fixture).querySelector('.grid-stack')!.getBoundingClientRect().top, 0);
+    const expected = Math.min(220, Math.max(40, Math.floor((window.innerHeight - top - 40) / rows)));
+    expect(board.cellHeight).toBe(expected);
+    if (expected > CELL_HEIGHT) {
+      expect(board.chartHeight(piece)).toBeGreaterThan(normalChart);
+    }
+
+    // Narrowed to one column while presenting: back to the normal row height.
+    board.narrow = true;
+    board.fitToScreen();
+    expect(board.cellHeight).toBe(CELL_HEIGHT);
+    board.narrow = false;
+    fixture.detectChanges();
+    board.fitToScreen();
+    expect(board.cellHeight).toBe(expected);
+
+    fixture.componentRef.setInput('presenting', false);
+    fixture.detectChanges();
+    expect(board.cellHeight).toBe(CELL_HEIGHT);
+    expect(board.chartHeight(piece)).toBe(normalChart);
+    const after = store.pieces[0];
+    expect({ x: after.x, y: after.y, w: after.w, h: after.h }).toEqual(before);
+    fixture.destroy();
+  });
+
+  it('the PDF snapshot is a JPEG at a lower pixel ratio; the image stays a PNG', async () => {
+    const store = TestBed.inject(BoardStoreService);
+    store.start(PROFILE, false);
+    store.addNote();
+    const fixture = TestBed.createComponent(DashboardBoardComponent);
+    fixture.componentInstance.narrow = false;
+    fixture.detectChanges();
+    const calls: { kind: string; options: Record<string, unknown> }[] = [];
+    const original = { ...boardFileLibs };
+    boardFileLibs.toPng = (_el, options) => (calls.push({ kind: 'png', options: options as never }), Promise.resolve('data:image/png;base64,x'));
+    boardFileLibs.toJpeg = (_el, options) => (calls.push({ kind: 'jpeg', options: options as never }), Promise.resolve('data:image/jpeg;base64,x'));
+    try {
+      const jpeg = await fixture.componentInstance.snapshot('jpeg');
+      const png = await fixture.componentInstance.snapshot();
+      expect(jpeg.dataUrl).toContain('image/jpeg');
+      expect(png.dataUrl).toContain('image/png');
+    } finally {
+      Object.assign(boardFileLibs, original);
+    }
+    expect(calls[0]).toEqual({ kind: 'jpeg', options: jasmine.objectContaining({ pixelRatio: 1.5, quality: 0.85 }) });
+    expect(calls[1]).toEqual({ kind: 'png', options: jasmine.objectContaining({ pixelRatio: 2 }) });
+    fixture.destroy();
+  });
+
   it('under 768 px the board is one column in reading order with Subir/Bajar', () => {
     const store = TestBed.inject(BoardStoreService);
     store.start(PROFILE, false);
@@ -440,3 +531,7 @@ describe('DashboardBoardComponent (rendered)', () => {
     fixture.destroy();
   });
 });
+
+function host(fixture: { nativeElement: HTMLElement }): HTMLElement {
+  return fixture.nativeElement;
+}

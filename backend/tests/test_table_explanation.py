@@ -53,3 +53,10 @@ def test_summary_detail_explanation_mentions_the_80_20_marker():
     text = build_summary_detail_explanation(["cliente"], "neto")
     _assert_plain_language(text)
     assert "80/20" in text
+
+
+def test_pivot_explanation_names_the_rows_and_the_columns_dimension():
+    from app.notebook.table_explanation import build_pivot_explanation
+
+    text = build_pivot_explanation(["Nombre vendedor"], "Zona", "Saldo")
+    assert text.startswith("La suma de Saldo por Nombre vendedor (filas) y Zona (columnas).")

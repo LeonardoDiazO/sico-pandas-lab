@@ -4,7 +4,7 @@ import { of, throwError } from 'rxjs';
 
 import { ManualFilter } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
-import { FilterState, filterChip, filterPayload, ManualFiltersComponent } from './manual-filters.component';
+import { FilterState, filterChip, filterPayload, ManualFiltersComponent, SHORT_SCREEN_QUERY } from './manual-filters.component';
 
 function state(partial: Partial<FilterState>): FilterState {
   return {
@@ -77,7 +77,7 @@ describe('ManualFiltersComponent', () => {
         .createSpy('filteredCount')
         .and.returnValue(of({ success: true, status: 200, message: '', data: { rows, total: 10, notes: [], error: null } })),
     };
-    const c = new ManualFiltersComponent(notebook as unknown as NotebookService);
+    const c = new ManualFiltersComponent(notebook as unknown as NotebookService, { run: (f: () => void) => f() } as never);
     c.profile = {
       variable: 'df',
       rows: 10,
@@ -212,5 +212,100 @@ describe('ManualFiltersComponent sticky host', () => {
     fixture.componentRef.setInput('sticky', true);
     fixture.detectChanges();
     expect(fixture.nativeElement.classList.contains('is-sticky')).toBeTrue();
+  });
+});
+
+describe('ManualFiltersComponent on a short screen', () => {
+  let matches = true;
+  let listener: ((e: MediaQueryListEvent) => void) | null = null;
+
+  beforeEach(() => {
+    matches = true;
+    listener = null;
+    spyOn(window, 'matchMedia').and.callFake(
+      (query: string) =>
+        ({
+          matches: query === SHORT_SCREEN_QUERY ? matches : false,
+          media: query,
+          addEventListener: (_: string, l: (e: MediaQueryListEvent) => void) => (listener = l),
+          removeEventListener: () => undefined,
+        }) as unknown as MediaQueryList,
+    );
+    TestBed.configureTestingModule({
+      declarations: [ManualFiltersComponent],
+      imports: [FormsModule],
+      providers: [{ provide: NotebookService, useValue: {} }],
+    });
+  });
+
+  function make(sticky = true) {
+    const fixture = TestBed.createComponent(ManualFiltersComponent);
+    fixture.componentRef.setInput('sticky', sticky);
+    fixture.componentRef.setInput('profile', { variable: 'df', rows: 519, columns: [{ name: 'Zona', type: 'categorica' }] });
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  const panel = (el: HTMLElement) => el.querySelector<HTMLElement>('.manual-filters')!;
+
+  it('the pinned part is one line with the active filters and "Editar filtros"; the panel stays closed', () => {
+    const fixture = make();
+    const el: HTMLElement = fixture.nativeElement;
+    expect(el.classList.contains('is-compact')).toBeTrue();
+    expect(el.querySelector('.mf-bar')).not.toBeNull();
+    expect(el.querySelector('.mf-bar')!.textContent).toContain('519 de 519 filas');
+    expect(el.querySelector('.mf-bar')!.textContent).toContain('Sin filtros');
+    expect(panel(el).hidden).toBeTrue();
+    expect(el.querySelector('.btn-edit')!.textContent).toContain('Editar filtros');
+    // A single live region announces the count.
+    expect(el.querySelectorAll('[aria-live]').length).toBe(1);
+  });
+
+  it('Esc does nothing while the compact panel is closed', () => {
+    const fixture = make();
+    const event = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+    document.dispatchEvent(event);
+    expect(event.defaultPrevented).toBeFalse();
+    fixture.destroy();
+  });
+
+  it('"Editar filtros" opens the whole panel; Esc closes it and gives the focus back', fakeAsync(() => {
+    const fixture = make();
+    const el: HTMLElement = fixture.nativeElement;
+    el.querySelector<HTMLButtonElement>('.btn-edit')!.click();
+    fixture.detectChanges();
+    tick();
+    expect(panel(el).hidden).toBeFalse();
+    expect(el.querySelector('.btn-edit')!.getAttribute('aria-expanded')).toBe('true');
+    // The focus moved into the panel.
+    expect(panel(el).contains(document.activeElement)).toBeTrue();
+    // An Esc someone else already handled (a dialog) leaves the panel open.
+    const handled = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+    handled.preventDefault();
+    document.dispatchEvent(handled);
+    fixture.detectChanges();
+    expect(panel(el).hidden).toBeFalse();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    fixture.detectChanges();
+    tick();
+    expect(panel(el).hidden).toBeTrue();
+    expect(document.activeElement).toBe(el.querySelector('.btn-edit'));
+  }));
+
+  it('a tall screen keeps the full pinned panel; not pinned, no compact bar', () => {
+    matches = false;
+    let fixture = make();
+    expect(fixture.nativeElement.querySelector('.mf-bar')).toBeNull();
+    expect(panel(fixture.nativeElement).hidden).toBeFalse();
+    matches = true;
+    fixture = make(false);
+    expect(fixture.nativeElement.querySelector('.mf-bar')).toBeNull();
+  });
+
+  it('growing the window back closes the compact mode', () => {
+    const fixture = make();
+    listener!({ matches: false } as MediaQueryListEvent);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.mf-bar')).toBeNull();
   });
 });

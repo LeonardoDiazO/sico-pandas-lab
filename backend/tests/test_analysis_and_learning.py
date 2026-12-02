@@ -67,7 +67,7 @@ def test_negative_net_groups_leave_the_ranking_and_are_listed_with_their_amount(
     assert result["error"] is None
     clientes = [r["Cliente"] for r in result["result_records"]]
     assert clientes == ["A"]
-    assert result["result_records"][-1]["% acumulado"] == 100.0
+    assert result["result_records"][-1]["% acumulado"] == "100,0 %"
     lines = result["stdout"].splitlines()
     assert lines[0].startswith("1 de 1")  # 80/20 sentence first
     assert "Fuera del ranking: B = $ 0 (neto ≤ 0)" in lines
@@ -90,7 +90,7 @@ def test_top_n_folds_the_tail_into_otros_without_changing_the_80_20_sentence():
     records = result["result_records"]
     assert len(records) == 16
     assert records[-1]["Cliente"] == "Otros (73)"
-    assert records[-1]["% acumulado"] == 100.0
+    assert records[-1]["% acumulado"] == "100,0 %"
     assert "de 88 categorías" in result["stdout"]
 
 

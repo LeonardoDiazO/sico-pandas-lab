@@ -14,6 +14,7 @@ import {
   AnalysisSummary,
   ColumnClassification,
   ColumnFilter,
+  ColumnRole,
   DataQuality,
   ExcelProfileColumn,
   ManualFilter,
@@ -23,13 +24,147 @@ import { ToastService } from '../../core/toast.service';
 import { NotebookService } from '../../notebook/services/notebook.service';
 import { ColumnClassificationComponent } from '../../shared/column-classification/column-classification.component';
 import { BoardStoreService, SavedBoard } from '../../shared/dashboard-board/board-store.service';
-import { BOARD_FULL_REASON, BoardPin, exportPiece, readingOrder } from '../../shared/dashboard-board/board.models';
+import { BOARD_FULL_REASON, BoardPin, exportPiece, fileKeyOf, readingOrder } from '../../shared/dashboard-board/board.models';
 import { boardFileLibs, DashboardBoardComponent } from '../../shared/dashboard-board/dashboard-board.component';
 import { FilteredRows, ManualFiltersComponent } from '../../shared/manual-filters/manual-filters.component';
-import { setMoneyColumns } from '../../shared/money-format';
+import { parseMoneyValue, setMoneyColumns } from '../../shared/money-format';
 import { ManualBuilderComponent } from '../../shared/manual-builder/manual-builder.component';
 
 export type Step4Tab = 'build' | 'board';
+
+type ScreenProfile = { variable: string; columns: ExcelProfileColumn[]; rows: number; uploadId?: string };
+
+// The roles confirmed in step 2, kept next to the saved board (same key
+// family) so a reload brings step 4 back with them.
+export const ROLES_STORAGE_KEY = 'sico-pandas-lab-board-roles';
+const ROLES: ColumnRole[] = ['dimension', 'metrica', 'fecha', 'identificador', 'descartar'];
+
+interface SavedRoles {
+  fileKey: string;
+  roles: { name: string; role: ColumnRole }[];
+}
+
+function saveRoles(profile: ScreenProfile, classifications: ColumnClassification[]): void {
+  const saved: SavedRoles = { fileKey: fileKeyOf(profile), roles: classifications.map((c) => ({ name: c.name, role: c.role })) };
+  try {
+    localStorage.setItem(ROLES_STORAGE_KEY, JSON.stringify(saved));
+  } catch {
+    // Storage blocked: the roles live only in this tab.
+  }
+}
+
+/** The roles saved for this file, or null (none, another file, damaged). */
+export function savedRoles(profile: ScreenProfile): ColumnClassification[] | null {
+  try {
+    const raw = localStorage.getItem(ROLES_STORAGE_KEY);
+    if (!raw) {
+      return null;
+    }
+    const parsed = JSON.parse(raw) as SavedRoles;
+    const valid =
+      !!parsed &&
+      typeof parsed.fileKey === 'string' &&
+      Array.isArray(parsed.roles) &&
+      parsed.roles.every((r) => !!r && typeof r.name === 'string' && ROLES.includes(r.role));
+    if (!valid || parsed.fileKey !== fileKeyOf(profile)) {
+      return null;
+    }
+    return parsed.roles;
+  } catch {
+    return null;
+  }
+}
+
+function forgetRoles(): void {
+  try {
+    localStorage.removeItem(ROLES_STORAGE_KEY);
+  } catch {
+    // nothing saved
+  }
+}
+
+// Every non-empty sample reads as a number ("4349", "353.0", "$ 1.234").
+function samplesAreNumbers(column: ExcelProfileColumn): boolean {
+  const samples = (column.sampleValues ?? []).map((v) => v.trim()).filter((v) => v !== '');
+  return (
+    samples.length > 0 &&
+    samples.every((v) => Number.isFinite(Number(v.replace(/[$\s]/g, ''))) || Number.isFinite(parseMoneyValue(v)))
+  );
+}
+
+// Every non-empty sample reads as a date ("2026-05-11 00:00:00", "20260511", "11/05/2026").
+function samplesAreDates(column: ExcelProfileColumn): boolean {
+  const samples = (column.sampleValues ?? []).map((v) => v.trim()).filter((v) => v !== '');
+  return (
+    samples.length > 0 &&
+    samples.every((v) => /^(19|20)\d{6}$/.test(v) || (/[-/.]/.test(v) && !Number.isNaN(Date.parse(v))) || /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(v))
+  );
+}
+
+// What each step-2 role means for the type the filters, the builder and the
+// board work with: a métrica is a number, a dimensión a category (it filters
+// and groups), an identificador filters and groups but is never a "Valor".
+const TYPE_BY_ROLE: Record<ColumnRole, ExcelProfileColumn['type']> = {
+  metrica: 'numerica',
+  dimension: 'categorica',
+  fecha: 'fecha',
+  identificador: 'categorica',
+  descartar: 'descartable',
+};
+
+/**
+ * The profile with each column's type set by the role confirmed in step 2
+ * (the user's word beats the profiler's guess). Columns without a role keep
+ * the profiler's type. Returns `profile` itself when nothing changes, so the
+ * screens fed with it are not reset for nothing.
+ */
+export function profileWithRoles(profile: ScreenProfile, classifications: ColumnClassification[] | null): ScreenProfile {
+  if (!classifications?.length) {
+    return profile;
+  }
+  const roles = new Map(classifications.map((c) => [c.name, c.role]));
+  let changed = false;
+  const columns = profile.columns.map((c) => {
+    const role = roles.get(c.name);
+    let type = role ? TYPE_BY_ROLE[role] : c.type;
+    // A role is followed only when the data can take it: a "métrica" of
+    // text, or a "fecha" of values that aren't dates, keeps the profiler's
+    // type (summing or reading dates from them would fail).
+    if (type === 'numerica' && c.type !== 'numerica' && !samplesAreNumbers(c)) {
+      type = c.type;
+    } else if (type === 'fecha' && c.type !== 'fecha' && !samplesAreDates(c)) {
+      type = c.type;
+    }
+    if (type === c.type) {
+      return c;
+    }
+    changed = true;
+    return { ...c, type };
+  });
+  return changed ? { ...profile, columns } : profile;
+}
+
+function sameTypes(a: ScreenProfile | null, b: ScreenProfile | null): boolean {
+  if (!a || !b) {
+    return a === b;
+  }
+  return (
+    a.variable === b.variable &&
+    a.rows === b.rows &&
+    a.columns.length === b.columns.length &&
+    a.columns.every((c, i) => c.name === b.columns[i].name && c.type === b.columns[i].type)
+  );
+}
+
+/** "Vd (<1 %)" instead of a "0 %" that contradicts "has empty cells"
+ * (and ">99 %" instead of a "100 %" that says the column is all empty). */
+export function blankShare(ratio: number): string {
+  const pct = Math.round(ratio * 100);
+  if (pct < 1) {
+    return '<1 %';
+  }
+  return pct > 99 && ratio < 1 ? '>99 %' : `${pct} %`;
+}
 
 /**
  * Standalone screen for the "sin código" workflow: upload an Excel,
@@ -66,7 +201,11 @@ export class NoCodeHomeComponent implements OnDestroy {
   // Slide direction of the last move (for the transition).
   direction: 'forward' | 'back' = 'forward';
 
-  excelProfile: { variable: string; columns: ExcelProfileColumn[]; rows: number } | null = null;
+  excelProfile: ScreenProfile | null = null;
+  // excelProfile with the types of the roles confirmed in step 2: what the
+  // filters, the builder and the board of step 4 work with. Before step 2 is
+  // confirmed it is the profile itself.
+  effectiveProfile: ScreenProfile | null = null;
   fileLabel: string | null = null;
   quality: DataQuality | null = null;
   sheetsUsed: string[] = [];
@@ -130,6 +269,8 @@ export class NoCodeHomeComponent implements OnDestroy {
 
   private resumeBoard(saved: SavedBoard): void {
     this.excelProfile = { ...saved.profile };
+    // Step 4 comes back with the roles confirmed before the reload.
+    this.effectiveProfile = profileWithRoles(this.excelProfile, savedRoles(this.excelProfile));
     this.fileLabel = `${saved.profile.rows.toLocaleString('es-CO')} filas · ${saved.profile.columns.length} columnas`;
     setMoneyColumns(saved.money);
     this.boardStore.resume(saved);
@@ -255,7 +396,7 @@ export class NoCodeHomeComponent implements OnDestroy {
         variable: this.excelProfile.variable,
         filters: this.manualFilters,
         pieces: readingOrder(this.boardStore.pieces).map(exportPiece),
-        dateColumns: this.excelProfile.columns.filter((c) => c.type === 'fecha').map((c) => c.name),
+        dateColumns: (this.effectiveProfile ?? this.excelProfile).columns.filter((c) => c.type === 'fecha').map((c) => c.name),
       })
       .subscribe({
         next: (blob) => {
@@ -285,7 +426,8 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.boardExportError = null;
     const attempt = ++this.boardExportAttempt;
     try {
-      const shot = await this.board.snapshot();
+      // The PDF carries a JPEG (a PNG of three pieces weighed ~7.7 MB).
+      const shot = await this.board.snapshot(kind === 'pdf' ? 'jpeg' : 'png');
       const name = `tablero-${this.localDate()}`;
       if (kind === 'imagen') {
         this.saveUrl(shot.dataUrl, `${name}.png`);
@@ -297,7 +439,7 @@ export class NoCodeHomeComponent implements OnDestroy {
           format: [shot.width, shot.height],
           hotfixes: ['px_scaling'],
         });
-        pdf.addImage(shot.dataUrl, 'PNG', 0, 0, shot.width, shot.height);
+        pdf.addImage(shot.dataUrl, 'JPEG', 0, 0, shot.width, shot.height, undefined, 'FAST');
         pdf.save(`${name}.pdf`);
       }
       this.toast.show(kind === 'pdf' ? 'Tablero descargado en PDF.' : 'Imagen del tablero descargada.', true);
@@ -497,6 +639,8 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.resumen = null;
     this.lastClassifications = null;
     this.excelProfile = null;
+    this.effectiveProfile = null;
+    forgetRoles();
     this.fileLabel = null;
     this.quality = null;
     this.sheetsUsed = [];
@@ -616,7 +760,9 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.dataChangedNote = null;
     this.quality = excel.quality;
     this.sheetsUsed = excel.sheetsUsed;
-    this.excelProfile = { variable: excel.variable, columns: excel.columns, rows: excel.rows };
+    this.excelProfile = { variable: excel.variable, columns: excel.columns, rows: excel.rows, uploadId: excel.uploadId };
+    // The same file opened again (board kept) keeps its confirmed roles.
+    this.effectiveProfile = profileWithRoles(this.excelProfile, first ? savedRoles(this.excelProfile) : null);
     this.fileLabel = `${excel.rows.toLocaleString('es-CO')} filas · ${excel.columns.length} columnas`;
     if (this.activeStep > 1) {
       this.activeStep = 1;
@@ -624,7 +770,27 @@ export class NoCodeHomeComponent implements OnDestroy {
   }
 
   onClassificationConfirmed(classifications: ColumnClassification[]): void {
+    this.applyRoles(classifications);
     this.runAnalysis(classifications, []);
+  }
+
+  // Step 4 follows the roles of step 2. A new object only when a type really
+  // changes: a new profile resets the filters and the builder.
+  private applyRoles(classifications: ColumnClassification[]): void {
+    if (!this.excelProfile) {
+      return;
+    }
+    saveRoles(this.excelProfile, classifications);
+    const next = profileWithRoles(this.excelProfile, classifications);
+    if (!sameTypes(next, this.effectiveProfile)) {
+      this.effectiveProfile = next;
+      // The filter panel starts over on a new profile without telling
+      // anyone: the filters kept here would otherwise still narrow the
+      // builder, the board and the Excel while none shows on screen.
+      this.manualFilters = [];
+      this.filterChips = [];
+      this.filteredRows = null;
+    }
   }
 
   // Cross-filter from the dashboard: same confirmed classification, new filters.
@@ -646,7 +812,7 @@ export class NoCodeHomeComponent implements OnDestroy {
         label: `${blanks.length} ${blanks.length === 1 ? 'columna tiene' : 'columnas tienen'} celdas vacías`,
         detail: blanks
           .slice(0, 4)
-          .map((c) => `${c.name} (${Math.round(c.nullRatio * 100)}%)`)
+          .map((c) => `${c.name} (${blankShare(c.nullRatio)})`)
           .join(', ') + (blanks.length > 4 ? '…' : ''),
       });
     }

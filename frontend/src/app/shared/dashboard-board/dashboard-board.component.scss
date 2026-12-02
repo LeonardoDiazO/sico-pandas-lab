@@ -101,7 +101,15 @@
 }
 
 .drag-dot {
+  display: inline-flex;
+  flex: none;
   color: var(--ink-faint);
+
+  svg {
+    width: 10px;
+    height: 14px;
+    fill: currentColor;
+  }
 }
 
 .piece-title,
@@ -217,8 +225,9 @@
   font-size: 14px;
 }
 
-.board-column .piece-table {
-  max-height: 360px;
+// One column (narrow): the piece body is the one scrolling box of a table.
+.board-column .piece-body {
+  max-height: 420px;
 }
 
 .spinner {

@@ -194,8 +194,8 @@ export class NoCodeTableComponent implements OnChanges, OnDestroy {
       return {
         label: labelKey ? String(row[labelKey]) : '',
         value: toNumber(row[valueKey]),
-        pctTotal: Number(row['% del total']),
-        pctAcum: Number(row['% acumulado']),
+        pctTotal: toNumber(row['% del total']),
+        pctAcum: toNumber(row['% acumulado']),
         marker: row['80/20'] ? String(row['80/20']) : '',
       };
     });

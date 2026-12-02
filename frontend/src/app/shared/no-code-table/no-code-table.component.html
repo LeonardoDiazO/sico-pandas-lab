@@ -35,7 +35,7 @@
     </button>
 
     @if (sortResult) {
-      <app-cell-result [result]="sortResult"></app-cell-result>
+      <app-cell-result [result]="sortResult" [alignCells]="true"></app-cell-result>
       @if (!sortResult.error && sortResult.explanation) {
         <p class="table-explanation">{{ sortResult.explanation }}</p>
       }
@@ -121,7 +121,7 @@
           }
         </div>
       } @else {
-        <app-cell-result [result]="summaryResult"></app-cell-result>
+        <app-cell-result [result]="summaryResult" [alignCells]="true"></app-cell-result>
       }
       @if (!summaryResult.error && summaryResult.explanation) {
         <p class="table-explanation">{{ summaryResult.explanation }}</p>

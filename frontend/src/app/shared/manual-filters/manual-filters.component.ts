@@ -1,5 +1,18 @@
 import { HttpErrorResponse } from '@angular/common/http';
-import { Component, EventEmitter, HostBinding, Input, OnChanges, OnDestroy, Output, SimpleChanges } from '@angular/core';
+import {
+  Component,
+  ElementRef,
+  EventEmitter,
+  HostBinding,
+  HostListener,
+  Input,
+  NgZone,
+  OnChanges,
+  OnDestroy,
+  Output,
+  SimpleChanges,
+  ViewChild,
+} from '@angular/core';
 import { Subscription } from 'rxjs';
 
 import { ExcelProfileColumn, ManualFilter } from '../../models/api.models';
@@ -57,6 +70,10 @@ const KIND_BY_TYPE: Partial<Record<ExcelProfileColumn['type'], FilterKind>> = {
   numerica: 'range',
   fecha: 'date',
 };
+
+// Screens this short (1366x577 with the browser's bars) get the compact
+// pinned bar: one line of chips + "Editar filtros".
+export const SHORT_SCREEN_QUERY = '(max-height: 639.98px)';
 
 // Debounce for the row counter and for announcing new filters.
 const APPLY_DELAY_MS = 350;
@@ -150,6 +167,27 @@ export class ManualFiltersComponent implements OnChanges, OnDestroy {
   @Output() filtersChange = new EventEmitter<ManualFilter[]>();
   @Output() rowsChange = new EventEmitter<FilteredRows | null>();
 
+  @ViewChild('editBtn') private editBtn?: ElementRef<HTMLButtonElement>;
+  @ViewChild('panel') private panel?: ElementRef<HTMLElement>;
+
+  // Short screen (SHORT_SCREEN_QUERY): the pinned panel shrinks to one line
+  // and "Editar filtros" opens the full panel over the result.
+  shortScreen = false;
+  editing = false;
+  private media: MediaQueryList | null = null;
+  private onMedia = (e: MediaQueryListEvent) =>
+    this.ngZone.run(() => {
+      this.shortScreen = e.matches;
+      if (!e.matches) {
+        this.editing = false;
+      }
+    });
+
+  @HostBinding('class.is-compact')
+  get compact(): boolean {
+    return this.sticky && this.shortScreen;
+  }
+
   filters: FilterState[] = [];
   columnToAdd: string | null = null;
   rows: number | null = null;
@@ -166,7 +204,43 @@ export class ManualFiltersComponent implements OnChanges, OnDestroy {
   private searchSubs = new Map<string, Subscription>();
   private subs: Subscription[] = [];
 
-  constructor(private notebook: NotebookService) {}
+  constructor(
+    private notebook: NotebookService,
+    private ngZone: NgZone,
+  ) {
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      this.media = window.matchMedia(SHORT_SCREEN_QUERY);
+      this.shortScreen = this.media.matches;
+      this.media.addEventListener?.('change', this.onMedia);
+    }
+  }
+
+  openEditor(): void {
+    this.editing = true;
+    // The focus goes into the panel that just opened.
+    setTimeout(() =>
+      this.panel?.nativeElement.querySelector<HTMLElement>('button, input, select, textarea')?.focus(),
+    );
+  }
+
+  closeEditor(): void {
+    if (!this.editing) {
+      return;
+    }
+    this.editing = false;
+    setTimeout(() => this.editBtn?.nativeElement.focus());
+  }
+
+  // Only while the compact panel is open, and only when nothing else (a
+  // dialog, the board's presentation) already took this Esc.
+  @HostListener('document:keydown.escape', ['$event'])
+  onEscape(event: Event): void {
+    if (!this.compact || !this.editing || event.defaultPrevented) {
+      return;
+    }
+    event.preventDefault();
+    this.closeEditor();
+  }
 
   ngOnChanges(changes: SimpleChanges): void {
     if (changes['profile']) {
@@ -179,6 +253,7 @@ export class ManualFiltersComponent implements OnChanges, OnDestroy {
 
   ngOnDestroy(): void {
     this.cancelPending();
+    this.media?.removeEventListener?.('change', this.onMedia);
   }
 
   get addableColumns(): ExcelProfileColumn[] {

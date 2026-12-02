@@ -4,6 +4,7 @@ import {
   ChangeDetectorRef,
   Component,
   ElementRef,
+  HostListener,
   Input,
   NgZone,
   OnChanges,
@@ -47,6 +48,12 @@ import {
 
 // Grid cell height and gap (px): a piece's chart is drawn to its own size.
 export const CELL_HEIGHT = 60;
+// "Presentar": the cell height is stretched (or shrunk) so the board fills
+// the screen's height, within these bounds.
+const PRESENT_MIN_CELL = 40;
+const PRESENT_MAX_CELL = 220;
+// Bottom padding of the presented sheet and stage, kept free (px).
+const PRESENT_BOTTOM_GAP = 40;
 const CELL_MARGIN = 6;
 // Piece header + padding, taken off the chart's height.
 const PIECE_CHROME = 64;
@@ -64,6 +71,10 @@ export const boardFileLibs = {
   toPng: async (el: HTMLElement, options: object): Promise<string> => {
     const { toPng } = await import('html-to-image');
     return toPng(el, options);
+  },
+  toJpeg: async (el: HTMLElement, options: object): Promise<string> => {
+    const { toJpeg } = await import('html-to-image');
+    return toJpeg(el, options);
   },
   jsPDF: async () => (await import('jspdf')).jsPDF,
 };
@@ -145,6 +156,10 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
   readonly maxPieces = MAX_BOARD_PIECES;
   // Date on the header: read when presenting or capturing starts.
   shownAt = new Date();
+  // Row height of the canvas: CELL_HEIGHT, or the one that fills the screen
+  // while presenting.
+  cellHeight = CELL_HEIGHT;
+  private destroyed = false;
 
   private grid: GridStack | null = null;
   private gridHost: HTMLElement | null = null;
@@ -205,6 +220,13 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
         this.shownAt = new Date();
       }
       this.grid?.setStatic(this.presenting);
+      if (this.presenting) {
+        // After the full screen (or the enlarged view) took its size.
+        setTimeout(() => this.fitToScreen());
+      } else {
+        // Inside this change detection: the pieces redraw in this same pass.
+        this.setCellHeight(CELL_HEIGHT, false);
+      }
     }
     const dataChanged =
       (changes['filters'] && !changes['filters'].firstChange) ||
@@ -218,6 +240,10 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
   }
 
   ngOnDestroy(): void {
+    this.destroyed = true;
+    if (this.resizeFrame !== null) {
+      cancelAnimationFrame(this.resizeFrame);
+    }
     this.flushEdits();
     this.cancelAll();
     this.storeSub.unsubscribe();
@@ -426,7 +452,59 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
     if (this.narrow) {
       return 280;
     }
-    return Math.max(120, p.h * CELL_HEIGHT + (p.h - 1) * CELL_MARGIN - PIECE_CHROME);
+    return Math.max(120, p.h * this.cellHeight + (p.h - 1) * CELL_MARGIN - PIECE_CHROME);
+  }
+
+  // --- presenting ----------------------------------------------------------
+
+  // One fit per frame, however many resize events arrive.
+  private resizeFrame: number | null = null;
+
+  @HostListener('window:resize')
+  onResize(): void {
+    if (!this.presenting || this.resizeFrame !== null) {
+      return;
+    }
+    this.resizeFrame = requestAnimationFrame(() => {
+      this.resizeFrame = null;
+      this.fitToScreen();
+    });
+  }
+
+  /**
+   * "Presentar": the row height that makes the board's rows fill the
+   * screen below the header, so pieces grow with the screen (the charts
+   * redraw to their new height). Positions and sizes in cells don't change,
+   * so leaving restores the board exactly.
+   */
+  fitToScreen(): void {
+    if (this.destroyed || !this.presenting || typeof window === 'undefined') {
+      return;
+    }
+    if (this.narrow || !this.gridHost) {
+      // One column: pieces have their own fixed height, no stretched rows.
+      this.setCellHeight(CELL_HEIGHT);
+      return;
+    }
+    const rows = Math.max(0, ...this.pieces.map((p) => p.y + p.h));
+    if (rows === 0) {
+      return;
+    }
+    const top = this.gridHost.getBoundingClientRect().top;
+    const available = window.innerHeight - Math.max(top, 0) - PRESENT_BOTTOM_GAP;
+    const fitted = Math.floor(available / rows);
+    this.setCellHeight(Math.min(PRESENT_MAX_CELL, Math.max(PRESENT_MIN_CELL, fitted)));
+  }
+
+  private setCellHeight(height: number, detect = true): void {
+    if (height === this.cellHeight) {
+      return;
+    }
+    this.cellHeight = height;
+    this.grid?.cellHeight(height);
+    if (detect) {
+      this.cdr.detectChanges();
+    }
   }
 
   // --- editing -----------------------------------------------------------
@@ -584,7 +662,7 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
     this.grid = GridStack.init(
       {
         column: BOARD_COLUMNS,
-        cellHeight: CELL_HEIGHT,
+        cellHeight: this.cellHeight,
         margin: CELL_MARGIN,
         mode: 'float',
         animate: !reduce,
@@ -644,10 +722,12 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
   // --- export --------------------------------------------------------------
 
   /**
-   * The board as a PNG, as it is on screen without the editing controls,
-   * with its title and active filters (for "Descargar PDF" / "Imagen").
+   * The board as an image, as it is on screen without the editing controls,
+   * with its title and active filters (for "Descargar PDF" / "Imagen"). The
+   * PDF asks for a JPEG at a lower pixel ratio: a 2x PNG of three pieces
+   * made a 7.7 MB file.
    */
-  async snapshot(): Promise<{ dataUrl: string; width: number; height: number }> {
+  async snapshot(format: 'png' | 'jpeg' = 'png'): Promise<{ dataUrl: string; width: number; height: number }> {
     this.flushEdits();
     this.shownAt = new Date();
     this.capturing = true;
@@ -658,15 +738,19 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
       const el = this.host.nativeElement.querySelector<HTMLElement>('.board-sheet') ?? this.host.nativeElement;
       const background =
         getComputedStyle(document.documentElement).getPropertyValue('--surface').trim() || '#ffffff';
-      const dataUrl = await boardFileLibs.toPng(el, {
-        pixelRatio: 2,
+      const options = {
+        pixelRatio: format === 'jpeg' ? 1.5 : 2,
         backgroundColor: background,
         filter: (node: Node) =>
           !(
             node instanceof HTMLElement &&
             (node.classList.contains('no-capture') || node.classList.contains('ui-resizable-handle'))
           ),
-      });
+      };
+      const dataUrl =
+        format === 'jpeg'
+          ? await boardFileLibs.toJpeg(el, { ...options, quality: 0.85 })
+          : await boardFileLibs.toPng(el, options);
       return { dataUrl, width: el.scrollWidth, height: el.scrollHeight };
     } finally {
       this.capturing = false;

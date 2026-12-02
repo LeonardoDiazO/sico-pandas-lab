@@ -52,6 +52,17 @@ MAX_TREND_BLOCKS = 2
 TOP_N = HIGH_CARDINALITY_THRESHOLD
 
 _OUT_OF_RANKING_LINE = re.compile(rf"^{re.escape(OUT_OF_RANKING_PREFIX)} (.*) = (.*) \((.*)\)$")
+# "<n> de <total> categorías concentran el X% del total." (_pareto_marker_lines)
+_VITAL_SENTENCE = re.compile(r"^(\d+) de (\d+) ")
+
+
+def _vital_counts(insight):
+    """(vital count, ranked groups) read from the 80/20 sentence, or (None,
+    None). Counted over EVERY group, before Top N folds the tail into
+    "Otros" - the card's chip shows this same number, not one recounted
+    from the folded rows."""
+    match = _VITAL_SENTENCE.match(insight or "")
+    return (int(match.group(1)), int(match.group(2))) if match else (None, None)
 
 
 def _names_with_role(classifications, role):
@@ -213,7 +224,8 @@ def build_catalog(session_id, manager, variable, classifications, report=None, f
     """Returns a list of blocks:
     {"tipo": "pareto" | "tendencia", "titulo", "dimension", "metrica", "agg",
      "insight", "fueraDelRanking", "topN", "valoresDistintos", "codigo",
-     "resultado"}.
+     "resultado"} - a pareto block also has "vitales"/"gruposRanking" (from
+     its 80/20 sentence, None when there is none).
 
     `insight` is the business-language headline or None. `resultado` is a
     CellResult-shaped dict plus `explanation` - the same shape /summary-table
@@ -259,6 +271,7 @@ def build_catalog(session_id, manager, variable, classifications, report=None, f
                     "stdout": None,
                     "explanation": build_summary_explanation([dim], metric),
                 }
+            vitales, grupos = _vital_counts(insight)
             blocks.append(
                 {
                     "tipo": "pareto",
@@ -270,6 +283,8 @@ def build_catalog(session_id, manager, variable, classifications, report=None, f
                     "fueraDelRanking": fuera,
                     "topN": top_n,
                     "valoresDistintos": unique_count,
+                    "vitales": vitales,
+                    "gruposRanking": grupos,
                     "codigo": codigo,
                     "resultado": resultado,
                 }

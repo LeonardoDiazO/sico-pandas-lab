@@ -136,8 +136,11 @@ export class AnalysisBlockComponent implements OnChanges {
     return !this.bloque.resultado.error && this.rows.length > 0;
   }
 
+  // The 80/20 sentence counts every group; with the tail folded into
+  // "Otros" the rows on screen can't, so the backend's count wins (the chip
+  // and the sentence must say the same number).
   get vitalCount(): number {
-    return this.rows.filter((r) => r.vital).length;
+    return this.bloque?.vitales ?? this.rows.filter((r) => r.vital).length;
   }
 
   get total(): number {
@@ -163,7 +166,12 @@ export class AnalysisBlockComponent implements OnChanges {
         opts.push({ value: n, label: `Top ${n}` });
       }
     }
-    opts.push({ value: null, label: `Todas (${this.rows.length})` });
+    // Folded by the backend: "all" are the rows on screen, not every value.
+    const folded = !!this.bloque?.topN && this.rows.some((r) => /^Otros \(\d+\)$/.test(r.label));
+    opts.push({
+      value: null,
+      label: folded ? `Las ${this.rows.length} (incluye «Otros»)` : `Todas (${this.rows.length})`,
+    });
     return opts;
   }
 

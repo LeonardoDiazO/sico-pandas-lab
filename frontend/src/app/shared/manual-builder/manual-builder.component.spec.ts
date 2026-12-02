@@ -87,6 +87,41 @@ describe('ManualBuilderComponent', () => {
     );
   });
 
+  it('reads the Spanish numbers of the table ("1.234,5", "46,3 %") for the cards', () => {
+    c.rowsBy = 'Vendedor';
+    c.valueColumn = 'Kilos';
+    c.build();
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(
+      ok({
+        valueColumn: 'Kilos',
+        result_records: [
+          { Vendedor: 'Ana', Kilos: '1.234,5', '% del total': '46,3 %', '% acumulado': '46,3 %', '80/20': '✓' },
+          { Vendedor: 'Luis', Kilos: '1.432', '% del total': '53,7 %', '% acumulado': '100,0 %', '80/20': '✓' },
+        ],
+      }),
+    );
+    expect(c.cards.map((x) => [x.value, x.pct])).toEqual([
+      [1234.5, 46.3],
+      [1432, 53.7],
+    ]);
+  });
+
+  it('the value and group lists follow the types it is given (the roles of step 2)', () => {
+    // Step 2 said Documento is a métrica and Saldo a dimensión.
+    c.profile = {
+      variable: 'df',
+      columns: [
+        { name: 'Vendedor', type: 'categorica' },
+        { name: 'Documento', type: 'numerica' },
+        { name: 'Saldo', type: 'categorica' },
+      ],
+    };
+    c.ngOnChanges({ profile: new SimpleChange(null, c.profile, false) });
+    expect(c.numericColumns.map((x) => x.name)).toEqual(['Documento']);
+    expect(c.groupableColumns.map((x) => x.name)).toEqual(['Vendedor', 'Saldo']);
+    expect(c.valueColumn).toBe('Documento');
+  });
+
   it('with "Columnas por" it asks for a cross table and draws grouped bars per column', () => {
     c.rowsBy = 'Vendedor';
     c.columnsBy = 'Zona';

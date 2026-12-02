@@ -5,6 +5,20 @@ import { CellResult } from '../../models/api.models';
 
 type ExpandedView = 'table' | 'chart' | null;
 
+// A cell that reads as a number ("$ 1.234.567", "-$ 1.234", "-12,5", "46,3 %")
+// or is empty/missing ("", "NaN", "NaT", "None").
+const NUMBER_CELL = /^\s*-?\s*(?:\$\s*)?-?[\d.,]+(?:\s*%)?\s*$|^\s*(?:NaN|nan|NaT|None|&lt;NA&gt;)?\s*$/;
+
+/**
+ * Marks every text cell of a pandas to_html table with class "txt", so text
+ * aligns left and numbers right (a table of names was all right-aligned).
+ */
+export function markTextCells(html: string): string {
+  return html.replace(/<td>([^<]*)<\/td>/g, (cell, content: string) =>
+    NUMBER_CELL.test(content) ? cell : `<td class="txt">${content}</td>`,
+  );
+}
+
 @Component({
   selector: 'app-cell-result',
   standalone: false,
@@ -20,18 +34,34 @@ export class CellResultComponent {
   // sets this, so it stays false and their chart_svg rendering is
   // untouched - non-regression requirement UX-DR5.
   @Input() hideChart = false;
+  // Sin código tables: names (row labels and text cells) to the left,
+  // numbers to the right. Off for the notebook, which keeps pandas' look.
+  @Input() alignCells = false;
+  // A board piece: the table takes the piece's height (no 420px cap and no
+  // scroll of its own - the piece is the only scrolling box).
+  @Input() fill = false;
 
   expanded: ExpandedView = null;
+
+  private htmlKey: string | null = null;
+  private htmlValue: SafeHtml | null = null;
 
   constructor(private sanitizer: DomSanitizer) {}
 
   // The HTML is produced by our own backend (pandas.to_html) for an internal
-  // tool, so trusting it is acceptable here.
+  // tool, so trusting it is acceptable here. Cached: a new SafeHtml on every
+  // change detection rewrote the table's DOM each time.
   get safeHtml(): SafeHtml | null {
-    if (!this.result?.result_html) {
+    const html = this.result?.result_html;
+    if (!html) {
       return null;
     }
-    return this.sanitizer.bypassSecurityTrustHtml(this.result.result_html);
+    const key = (this.alignCells ? '1' : '0') + html;
+    if (key !== this.htmlKey) {
+      this.htmlKey = key;
+      this.htmlValue = this.sanitizer.bypassSecurityTrustHtml(this.alignCells ? markTextCells(html) : html);
+    }
+    return this.htmlValue;
   }
 
   // Inline SVG (not an <img src="data:image/png;base64,...">) - user

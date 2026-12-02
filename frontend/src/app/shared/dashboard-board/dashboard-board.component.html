@@ -78,7 +78,13 @@
       @if (presenting || capturing) {
         <h4 class="piece-title">{{ p.title }}</h4>
       } @else {
-        <span class="drag-dot no-capture" aria-hidden="true">⠿</span>
+        <span class="drag-dot no-capture" role="img" aria-label="Arrastrar para mover la pieza" title="Arrastrar para mover">
+          <svg viewBox="0 0 12 16" aria-hidden="true" focusable="false">
+            <circle cx="3" cy="3" r="1.4" /><circle cx="9" cy="3" r="1.4" />
+            <circle cx="3" cy="8" r="1.4" /><circle cx="9" cy="8" r="1.4" />
+            <circle cx="3" cy="13" r="1.4" /><circle cx="9" cy="13" r="1.4" />
+          </svg>
+        </span>
         <input
           #titleInput
           class="piece-title-input"
@@ -154,11 +160,11 @@
           } @else if (st.svgLoading) {
             <p class="piece-status" role="status"><span class="spinner" aria-hidden="true"></span> Dibujando…</p>
           } @else if (st.svg) {
-            <app-cell-result class="piece-svg" [result]="st.svg"></app-cell-result>
+            <app-cell-result class="piece-svg" [result]="st.svg" [fill]="true"></app-cell-result>
           }
         } @else {
           <div class="piece-table">
-            <app-cell-result [result]="st.result" [hideChart]="true"></app-cell-result>
+            <app-cell-result [result]="st.result" [hideChart]="true" [alignCells]="true" [fill]="true"></app-cell-result>
           </div>
         }
       }

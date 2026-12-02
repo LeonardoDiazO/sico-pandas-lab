@@ -104,6 +104,23 @@ describe('NoCodeTableComponent with the shared filters', () => {
     http.expectNone((r) => r.url.endsWith('/summary-table'));
   });
 
+  it('the summary cards read the Spanish numbers of the table ("1.234,5", "46,3 %")', () => {
+    component.selectedGroupColumns = ['Cliente'];
+    component.summarizeTable();
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush({
+      ...ok,
+      data: {
+        ...ok.data,
+        result_records: [
+          { Cliente: 'Ana', Total: '1.234,5', '% del total': '46,3 %', '% acumulado': '46,3 %', '80/20': '✓' },
+        ],
+      },
+    });
+    expect(component.summaryCards[0]).toEqual(
+      jasmine.objectContaining({ label: 'Ana', value: 1234.5, pctTotal: 46.3, pctAcum: 46.3 }),
+    );
+  });
+
   it('with no rows left it does not call the backend', () => {
     component.blockedReason = 'Los filtros no dejan ninguna fila';
     component.sortTable();

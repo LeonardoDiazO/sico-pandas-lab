@@ -11,7 +11,7 @@ import { ToastService } from '../../core/toast.service';
 import { LoadResult } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
 import { setMoneyColumns } from '../../shared/money-format';
-import { NoCodeHomeComponent } from './no-code-home.component';
+import { blankShare, NoCodeHomeComponent, profileWithRoles, ROLES_STORAGE_KEY } from './no-code-home.component';
 
 const EXCEL: LoadResult = {
   variable: 'df',
@@ -372,8 +372,12 @@ describe('NoCodeHomeComponent "Mi tablero"', () => {
     const { c, dataset } = make();
     dataset.registerLoad(EXCEL, 'sin-codigo');
     c.onPin({ kind: 'table', title: 'T', selection: SELECTION });
+    let format: unknown;
     (c as unknown as { board: unknown }).board = {
-      snapshot: () => Promise.resolve({ dataUrl: 'data:image/png;base64,xx', width: 800, height: 600 }),
+      snapshot: (f: unknown) => {
+        format = f;
+        return Promise.resolve({ dataUrl: 'data:image/jpeg;base64,xx', width: 800, height: 600 });
+      },
     };
     const calls: { options?: unknown; image?: unknown[]; saved?: string } = {};
     class FakePdf {
@@ -395,7 +399,9 @@ describe('NoCodeHomeComponent "Mi tablero"', () => {
       boardFileLibs.jsPDF = original;
     }
     expect(calls.options).toEqual(jasmine.objectContaining({ orientation: 'landscape', format: [800, 600] }));
-    expect(calls.image).toEqual(['data:image/png;base64,xx', 'PNG', 0, 0, 800, 600]);
+    // A JPEG, not a PNG: the PDF of three pieces weighed 7.7 MB.
+    expect(format).toBe('jpeg');
+    expect(calls.image).toEqual(['data:image/jpeg;base64,xx', 'JPEG', 0, 0, 800, 600, undefined, 'FAST']);
     expect(calls.saved).toMatch(/^tablero-\d{4}-\d{2}-\d{2}\.pdf$/);
     expect(c.boardExportError).toBeNull();
   });
@@ -463,5 +469,172 @@ describe('NoCodeHomeComponent "Mi tablero"', () => {
     expect(c.step4Tab).toBe('board');
     key('Home');
     expect(c.step4Tab).toBe('build');
+  });
+});
+
+describe('NoCodeHomeComponent roles of step 2 in step 4', () => {
+  beforeEach(clearBoard);
+
+  const CARTERA: LoadResult = {
+    variable: 'df',
+    rows: 519,
+    columns: ['Documento', 'Saldo', 'Vendedor', 'Fecha', 'Nit', 'Nota', 'Corte'],
+    profile: {
+      verdict: 'usable',
+      headerRowIndex: 0,
+      columns: [
+        { name: 'Documento', type: 'categorica', sampleValues: ['4349', '4390'] },
+        { name: 'Saldo', type: 'numerica', sampleValues: ['353.0', '145635.0'] },
+        { name: 'Vendedor', type: 'categorica', sampleValues: ['VEGA', 'ROJAS'] },
+        { name: 'Fecha', type: 'fecha', sampleValues: ['2026-05-11 00:00:00'] },
+        { name: 'Nit', type: 'numerica', sampleValues: ['1065615309'] },
+        { name: 'Nota', type: 'categorica', sampleValues: ['ok'] },
+        { name: 'Corte', type: 'categorica', sampleValues: ['2026-05-11 00:00:00', '20260611'] },
+      ],
+      detail: '',
+    },
+  };
+
+  afterEach(() => {
+    try {
+      localStorage.removeItem(ROLES_STORAGE_KEY);
+    } catch {
+      // storage blocked
+    }
+    clearBoard();
+  });
+
+  function make(store = board(), dataset: DatasetService | null = new DatasetService()) {
+    const notebook = {
+      autoAnalysis: () => of({ success: true, status: 200, message: 'ok', data: { bloques: [{}], resumen: {} } }),
+    } as unknown as NotebookService;
+    const c = new NoCodeHomeComponent(notebook, toast(), dataset ?? new DatasetService(), store);
+    if (dataset) {
+      dataset.registerLoad(CARTERA, 'sin-codigo');
+    }
+    return c;
+  }
+
+  const typeOf = (c: NoCodeHomeComponent, name: string) => c.effectiveProfile!.columns.find((col) => col.name === name)!.type;
+
+  it('before step 2 is confirmed, step 4 uses the profile as it is', () => {
+    const c = make();
+    expect(c.effectiveProfile).toBe(c.excelProfile);
+  });
+
+  it('a confirmed role decides the type: Documento as métrica is a number, Saldo as dimensión a category', () => {
+    const c = make();
+    c.onClassificationConfirmed([
+      { name: 'Documento', role: 'metrica' },
+      { name: 'Saldo', role: 'dimension' },
+      { name: 'Vendedor', role: 'dimension' },
+      { name: 'Fecha', role: 'fecha' },
+      { name: 'Nit', role: 'identificador' },
+      { name: 'Nota', role: 'descartar' },
+    ]);
+    expect(typeOf(c, 'Documento')).toBe('numerica');
+    expect(typeOf(c, 'Saldo')).toBe('categorica');
+    // An identificador filters and groups, but is never a "Valor".
+    expect(typeOf(c, 'Nit')).toBe('categorica');
+    expect(typeOf(c, 'Nota')).toBe('descartable');
+    // The profile itself is untouched.
+    expect(c.excelProfile!.columns.find((col) => col.name === 'Saldo')!.type).toBe('numerica');
+  });
+
+  it('confirming the same types again keeps the same profile (no reset of step 4)', () => {
+    const c = make();
+    const roles = [{ name: 'Documento', role: 'metrica' as const }];
+    c.onClassificationConfirmed(roles);
+    const first = c.effectiveProfile;
+    c.onClassificationConfirmed([...roles]);
+    expect(c.effectiveProfile).toBe(first);
+  });
+
+  it('profileWithRoles returns the profile itself when no role changes a type', () => {
+    const profile = { variable: 'df', rows: 1, columns: [{ name: 'a', type: 'categorica' as const }] };
+    expect(profileWithRoles(profile, [{ name: 'a', role: 'dimension' }])).toBe(profile);
+    expect(profileWithRoles(profile, null)).toBe(profile);
+  });
+
+  it('a role the data cannot take keeps the profiler type', () => {
+    const c = make();
+    c.onClassificationConfirmed([
+      { name: 'Vendedor', role: 'metrica' }, // names, not numbers
+      { name: 'Nota', role: 'fecha' }, // not dates
+      { name: 'Corte', role: 'fecha' }, // dates written as text: taken
+    ]);
+    expect(typeOf(c, 'Vendedor')).toBe('categorica');
+    expect(typeOf(c, 'Nota')).toBe('categorica');
+    expect(typeOf(c, 'Corte')).toBe('fecha');
+  });
+
+  it('a type change clears the filters kept for step 4 (the panel starts over without saying so)', () => {
+    const c = make();
+    c.manualFilters = [{ column: 'Vendedor', values: ['VEGA'] }];
+    c.filterChips = ['Vendedor: VEGA'];
+    c.filteredRows = { rows: 3, total: 519 };
+    c.onClassificationConfirmed([{ name: 'Documento', role: 'metrica' }]);
+    expect(c.manualFilters).toEqual([]);
+    expect(c.filterChips).toEqual([]);
+    expect(c.filteredRows).toBeNull();
+    // The same roles again change no type: the filters stay.
+    c.manualFilters = [{ column: 'Vendedor', values: ['VEGA'] }];
+    c.onClassificationConfirmed([{ name: 'Documento', role: 'metrica' }]);
+    expect(c.manualFilters.length).toBe(1);
+  });
+
+  it('after a reload the board comes back with the roles of step 2', () => {
+    const store = board();
+    const c = make(store);
+    c.onPin({
+      kind: 'table',
+      title: 'T',
+      selection: {
+        rows: 'Vendedor',
+        columnsBy: null,
+        valueColumn: 'Documento',
+        agg: 'sum',
+        showPercent: true,
+        topN: 20,
+        dateColumns: [],
+        chart: 'pareto',
+        scatterX: null,
+      },
+    });
+    c.onClassificationConfirmed([
+      { name: 'Documento', role: 'metrica' },
+      { name: 'Saldo', role: 'dimension' },
+    ]);
+    // Reload: new store, empty dataset.
+    const again = make(board(), null);
+    expect(again.activeStep).toBe(4);
+    expect(typeOf(again, 'Documento')).toBe('numerica');
+    expect(typeOf(again, 'Saldo')).toBe('categorica');
+  });
+
+  it('damaged saved roles are ignored', () => {
+    const store = board();
+    const c = make(store);
+    c.onPin({
+      kind: 'table',
+      title: 'T',
+      selection: { rows: 'Vendedor', columnsBy: null, valueColumn: null, agg: 'count', showPercent: true, topN: 20, dateColumns: [], chart: 'pareto', scatterX: null },
+    });
+    localStorage.setItem(ROLES_STORAGE_KEY, '{"fileKey": 3, "roles": "x"}');
+    const again = make(board(), null);
+    expect(again.effectiveProfile).toEqual(again.excelProfile);
+  });
+
+  it('a share of empty cells under 1 % reads "<1 %", not "0%"; nearly all reads ">99 %"', () => {
+    expect(blankShare(1 / 519)).toBe('<1 %');
+    expect(blankShare(0.25)).toBe('25 %');
+    expect(blankShare(0.996)).toBe('>99 %');
+    expect(blankShare(1)).toBe('100 %');
+    const c = make();
+    c.quality = {
+      columns: [{ name: 'Vd', nullCount: 1, nullRatio: 1 / 519 }],
+      duplicateRows: 0,
+    } as never;
+    expect(c.qualityIssues[0].detail).toBe('Vd (<1 %)');
   });
 });

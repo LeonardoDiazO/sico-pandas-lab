@@ -365,7 +365,20 @@ def _capture_value(value):
             # index). A fresh RangeIndex (the common case - a plain df.head())
             # carries no information, so it's left alone rather than adding a
             # noisy, meaningless "index" key to every record.
-            records_source = head if isinstance(head.index, pd.RangeIndex) else head.reset_index()
+            # A no-code table shown with ONE header row (table_builder.py)
+            # carries its row label as the columns' name instead of the
+            # index name - the records keep that name as the key.
+            if isinstance(head.index, pd.RangeIndex):
+                records_source = head
+            elif (
+                head.index.nlevels == 1
+                and head.index.name is None
+                and head.columns.name is not None
+                and str(head.columns.name) not in head.columns
+            ):
+                records_source = head.reset_index(names=str(head.columns.name))
+            else:
+                records_source = head.reset_index()
             # to_json() (not a manual dict comprehension) so NaN/NaT/Timestamp
             # values get the same safe, standard handling pandas already
             # gives the HTML table above, instead of a second bespoke

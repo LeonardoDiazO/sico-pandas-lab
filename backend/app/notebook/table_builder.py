@@ -15,6 +15,11 @@ from app.notebook.chart_builder import (
     _grouping_expr,
     _looks_like_money,
     current_money_columns,
+    PCT_TEXT_LINE,
+    es_number_code,
+    format_es_number,
+    money_label_code,
+    pct_label_code,
 )
 
 # How each group is summarized (no-code dashboard, auditoría 2026-11-18: a
@@ -224,7 +229,7 @@ def describe_filter(f):
     def fmt(v):
         if kind == "date":
             return v
-        return f"{v:,.2f}".rstrip("0").rstrip(".").replace(",", "X").replace(".", ",").replace("X", ".")
+        return format_es_number(v, 2, trim=True)
 
     if lo is not None and hi is not None:
         return f"{f['column']} entre {fmt(lo)} y {fmt(hi)}"
@@ -332,9 +337,24 @@ def _money_format_expr(series_expr):
     literal string "$ nan". A text cell in a numeric column is shown as-is
     instead of raising."""
     return (
-        f"{series_expr}.apply(lambda v: '$ ' + f'{{v:,.0f}}'.replace(',', '.') "
+        f"{series_expr}.apply(lambda v: {money_label_code('v')} "
         "if isinstance(v, (int, float, np.number)) and not isinstance(v, bool) and pd.notna(v) else v)"
     )
+
+
+# Display helpers of a table's numbers (Spanish: "1.234.567", "1.234,5",
+# "46,3 %"), defined inside the generated cell. Applied only to the final
+# display copy, after every sum/percentage/sort used the real numbers; text
+# and missing cells are left as they are. The Excel export never goes
+# through them (it writes numbers with a number format).
+_IS_NUMBER = "isinstance(v, (int, float, np.number)) and not isinstance(v, bool) and pd.notna(v)"
+DISPLAY_HELPER_LINES = [
+    "_num_es = lambda v: ("
+    f"({es_number_code('v')} if float(v).is_integer() else {es_number_code('v', 2, trim=True)}) "
+    f"if {_IS_NUMBER} else v)",
+    f"_pct_es = lambda v: {pct_label_code('v')} if {_IS_NUMBER} else v",
+]
+DISPLAY_SCRATCH = ("_num_es", "_pct_es", "_pct_txt")
 
 
 def _other_money_columns(exclude):
@@ -522,7 +542,7 @@ def _pareto_marker_lines(
     ]
     if separate:
         money = _looks_like_money(value_column) and agg != "count"
-        fmt = "'$ ' + f'{_v:,.0f}'.replace(',', '.')" if money else "f'{_v:,.2f}'.rstrip('0').rstrip('.')"
+        fmt = money_label_code("_v") if money else es_number_code("_v", 2, trim=True)
         motivo_valor = "promedio ≤ 0" if agg == "mean" else "neto ≤ 0"
         lines += [
             f"_fmt_fuera = lambda _v: {fmt}",
@@ -605,11 +625,7 @@ def _pareto_chart_lines(value_column, money=None):
     is_money = _looks_like_money(value_column) if money is None else money
     return [
         "import urllib.parse as _urlp",
-        (
-            "_fmt_valor = lambda v: '$ ' + f'{v:,.0f}'.replace(',', '.')"
-            if is_money
-            else "_fmt_valor = lambda v: f'{v:,.0f}'"
-        ),
+        "_fmt_valor = lambda v: " + (money_label_code("v") if is_money else es_number_code("v")),
         "_fig, _ax1 = plt.subplots(figsize=(11, 6))",
         "_barras_pareto = _ax1.bar(range(len(_t)), _t.values, color=plt.get_cmap('tab20').colors[0])",
         f"_ax1.set_ylabel({value_column!r})",
@@ -620,8 +636,9 @@ def _pareto_chart_lines(value_column, money=None):
         "_ax2.set_ylabel('% acumulado')",
         "_ax2.yaxis.set_major_formatter(plt.FuncFormatter(lambda y, _pos: f'{y:.0f}%'))",
         "_ax2.axhline(80, color='#888888', linestyle='--', linewidth=1)",
+        PCT_TEXT_LINE,
         "for _bp, _i, _v, _a in zip(_barras_pareto, _t.index, _t.values, _acum.values): "
-        "_bp.set_gid('tt-' + _urlp.quote(f'{_i}: {_fmt_valor(_v)} ({_a:.1f}% acum)'))",
+        "_bp.set_gid('tt-' + _urlp.quote(f'{_i}: {_fmt_valor(_v)} ({_pct_txt(_a)} acum)'))",
         f"if len(_t) <= {HIGH_CARDINALITY_THRESHOLD}:",
         "    _ax1.set_xticks(range(len(_t)))",
         "    _ax1.set_xticklabels([str(_i)[:20] for _i in _t.index], rotation=45, ha='right')",
@@ -687,28 +704,38 @@ def build_summary_code(
     filter_lines, source = _filter_lines(variable, filters or [])
     grouping = _grouping_expr(source, columns)
     is_money = _looks_like_money(value_column) and agg != "count"
-    value_expr = _money_format_expr("_t") if is_money else "_t"
+    value_expr = _money_format_expr("_t") if is_money else "_t.map(_num_es)"
     announce = " - ".join(columns) if announce_top_n else None
     if show_percent:
         frame = (
-            f"pd.DataFrame({{{value_column!r}: {value_expr}, '% del total': _pct, "
-            "'% acumulado': _acum, '80/20': _marca})"
+            f"pd.DataFrame({{{value_column!r}: {value_expr}, '% del total': _pct.map(_pct_es), "
+            "'% acumulado': _acum.map(_pct_es), '80/20': _marca})"
         )
     else:
         frame = f"pd.DataFrame({{{value_column!r}: {value_expr}}})"
+    composite = " - ".join(columns)
     lines = (
         filter_lines
         + _pareto_marker_lines(source, grouping, value_column, agg=agg, negatives=negatives)
         + _top_n_lines(top_n, agg, announce=announce)
         + _pareto_chart_lines(value_column, money=is_money)
+        + DISPLAY_HELPER_LINES
         + [
-            # Bare expression, not assigned to a variable - execution.py only
-            # captures the LAST expression statement of a cell as the result;
-            # an assignment here would leave result_html as None. Everything
-            # above (the `if` block, the Pareto chart) is separate top-level
-            # statements, so none of it affects this still being the cell's
-            # final expression.
-            frame,
+            f"_vista = {frame}",
+            # A composite key (2+ columns) has no name of its own: it is named
+            # after its columns, so its header and record key say what it is.
+            "if _vista.index.nlevels == 1 and _vista.index.name is None:",
+            f"    _vista.index.name = {composite!r}",
+            # One header row: the group name goes in the header's first cell
+            # (the columns' name) instead of a second header row of its own
+            # (the index name) - execution.py keys the records by that name.
+            # Only for a one-level index: a MultiIndex keeps its level names.
+            "if _vista.index.nlevels == 1:",
+            "    _vista = _vista.rename_axis(index=None, columns=_vista.index.name)",
+            scratch_cleanup_line(DISPLAY_SCRATCH),
+            # Bare expression: execution.py captures the cell's LAST
+            # expression; popping _vista leaves no copy in the session.
+            "globals().pop('_vista')",
         ]
     )
     return "\n".join(lines)
@@ -982,18 +1009,22 @@ def build_pivot_code(
         source, rows, columns, value, agg, top_rows, top_cols, show_percent, date_columns
     )
     money = value is not None and agg != "count" and _looks_like_money(value)
-    lines.append("_vista = _pv.copy()")
-    if money:
-        lines += [
-            "for _c in _vista.columns:",
-            f"    if _c not in {PIVOT_PERCENT_COLUMNS!r}:",
-            f"        _vista[_c] = {_money_format_expr('_vista[_c]')}",
-        ]
-    elif agg == "mean" and value is not None:
+    lines += DISPLAY_HELPER_LINES + ["_vista = _pv.copy()"]
+    if agg == "mean" and value is not None and not money:
         lines.append("_vista = _vista.round(2)")
+    cell = _money_format_expr("_vista[_c]") if money else "_vista[_c].map(_num_es)"
+    lines += [
+        "for _c in _vista.columns:",
+        f"    _vista[_c] = _vista[_c].map(_pct_es) if _c in {PIVOT_PERCENT_COLUMNS!r} else {cell}",
+        # One header row (see build_summary_code): the "Filas por" name goes
+        # in the header's first cell; the "Columnas por" name is not repeated
+        # as a header row of its own.
+        "_vista.columns.name = _vista.index.name",
+        "_vista.index.name = None",
+    ]
     # Bare expression: execution.py captures the cell's LAST expression. The
     # helpers are removed first and _vista is popped by that last expression,
     # so nothing of this table stays in the session.
-    lines.append(scratch_cleanup_line(tuple(n for n in PIVOT_SCRATCH if n != "_vista")))
+    lines.append(scratch_cleanup_line(tuple(n for n in PIVOT_SCRATCH if n != "_vista") + DISPLAY_SCRATCH))
     lines.append("globals().pop('_vista')")
     return "\n".join(lines)

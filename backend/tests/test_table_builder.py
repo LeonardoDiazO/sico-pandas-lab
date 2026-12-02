@@ -93,7 +93,7 @@ def test_sort_formats_money_column_as_colombian_pesos():
     )
     code = build_sort_code("df", "neto", False)
     _assert_valid_python(code)
-    assert "'$ ' + f'{v:,.0f}'.replace(',', '.')" in code
+    assert "'$ ' + f'{(v if abs(v) >= 0.5 else 0):,.0f}'.replace(',', 'X').replace('.', ',').replace('X', '.')" in code
 
     result = execute_code(code, namespace)
     assert result["error"] is None
@@ -107,7 +107,7 @@ def test_sort_formats_money_column_as_colombian_pesos():
     assert "nan" not in html
 
 
-def test_sort_leaves_non_money_column_formatting_unchanged():
+def test_sort_non_money_column_has_no_peso_sign():
     code = build_sort_code("df", "cantidad", False)
     _assert_valid_python(code)
     assert "$" not in code
@@ -212,8 +212,9 @@ def test_summary_last_line_is_a_bare_expression_not_an_assignment():
     on the last line instead, result_html would stay None."""
     code = build_summary_code("df", ["cliente"], "neto")
     last_line = code.strip().splitlines()[-1]
-    assert not last_line.startswith("_") or "=" not in last_line.split("(")[0]
-    assert last_line.startswith("pd.DataFrame(")
+    # The display copy is popped out of the session by the last expression.
+    assert last_line == "globals().pop('_vista')"
+    assert any(line.startswith("_vista = pd.DataFrame(") for line in code.splitlines())
 
 
 def test_summary_column_name_with_a_single_quote_does_not_break_generated_syntax():
@@ -250,17 +251,17 @@ def test_summary_runs_end_to_end_and_percentages_sum_to_roughly_100():
     html = result["result_html"]
     assert html is not None
 
-    percentages = [float(m) for m in re.findall(r'<td[^>]*>(\d+\.\d)</td>', html)]
+    percentages = [float(m.replace(",", ".")) for m in re.findall(r'<td[^>]*>(\d+,\d) %</td>', html)]
     # 3 groups x 2 numeric columns (% del total, % acumulado) = 6 cells.
     # "neto" is money (_looks_like_money) - its own cells render as "$ 200"
-    # (no decimal point via :,.0f), so they never match this digit.digit
-    # pattern - only the percentage columns do.
+    # (no decimals), so they never match this "digit,digit %" pattern - only
+    # the percentage columns do ("50,0 %", Spanish decimal comma).
     assert len(percentages) == 6
     # "% acumulado" is the 3rd <td> in each row (neto, % del total, % acumulado, ...)
     row_c = html[html.index(">C<") : html.index("</tr>", html.index(">C<"))]
     cells_c = re.findall(r"<td[^>]*>([^<]*)</td>", row_c)
     assert cells_c[0] == "$ 500"  # neto total for C, Colombian-formatted pesos
-    assert float(cells_c[2]) == 50.0
+    assert cells_c[2] == "50,0 %"
 
 
 # --- Story 8.3: highlight where the cumulative % crosses 80% (Pareto) -----
@@ -280,9 +281,9 @@ def test_summary_last_line_is_still_a_bare_expression_after_marker_added():
     not turn the DataFrame construction into something execution.py's
     last-expression capture would miss."""
     code = build_summary_code("df", ["cliente"], "neto")
-    last_line = code.strip().splitlines()[-1]
-    assert last_line.startswith("pd.DataFrame(")
-    assert "'80/20': _marca" in last_line
+    assert code.strip().splitlines()[-1] == "globals().pop('_vista')"
+    frame_line = next(line for line in code.splitlines() if line.startswith("_vista = pd.DataFrame("))
+    assert "'80/20': _marca" in frame_line
 
 
 def test_summary_prints_plain_language_pareto_insight():
@@ -466,7 +467,7 @@ def test_detail_money_column_final_line_formats_pesos():
     _assert_valid_python(code)
     last_line = code.strip().splitlines()[-1]
     assert last_line.startswith("_final.assign(")
-    assert "'$ ' + f'{v:,.0f}'.replace(',', '.')" in last_line
+    assert "'$ ' + f'{(v if abs(v) >= 0.5 else 0):,.0f}'.replace(',', 'X').replace('.', ',').replace('X', '.')" in last_line
 
 
 def test_detail_includes_percentage_of_its_own_group():
@@ -838,7 +839,7 @@ def test_summary_code_also_draws_a_pareto_chart():
     assert "_ax2.axhline(80" in code
     # the table itself is still the cell's final expression - the chart must
     # not replace it
-    assert code.strip().splitlines()[-1].startswith("pd.DataFrame(")
+    assert code.strip().splitlines()[-1] == "globals().pop('_vista')"
 
 
 def test_summary_pareto_chart_runs_end_to_end_and_produces_an_image():
@@ -880,14 +881,14 @@ def test_summary_pareto_chart_hides_x_labels_past_the_cardinality_threshold():
 def test_summary_pareto_chart_formats_money_column_y_axis_as_colombian_pesos():
     code = build_summary_code("df", ["cliente"], "neto")
     _assert_valid_python(code)
-    assert "_fmt_valor = lambda v: '$ ' + f'{v:,.0f}'.replace(',', '.')" in code
+    assert "_fmt_valor = lambda v: '$ ' + f'{(v if abs(v) >= 0.5 else 0):,.0f}'.replace(',', 'X').replace('.', ',').replace('X', '.')" in code
     assert "_ax1.yaxis.set_major_formatter(plt.FuncFormatter(lambda y, _pos: _fmt_valor(y)))" in code
 
 
-def test_summary_pareto_chart_leaves_non_money_column_y_axis_unchanged():
+def test_summary_pareto_chart_non_money_y_axis_has_spanish_separators_and_no_peso_sign():
     code = build_summary_code("df", ["cliente"], "cantidad")
     _assert_valid_python(code)
-    assert "_fmt_valor = lambda v: f'{v:,.0f}'" in code
+    assert "_fmt_valor = lambda v: f'{(v if abs(v) >= 0.5 else 0):,.0f}'.replace(',', 'X').replace('.', ',').replace('X', '.')" in code
     assert "$" not in code
 
 
@@ -947,7 +948,7 @@ def test_sort_descending_pareto_marks_the_right_row_and_prints_row_level_insight
 def test_sort_descending_pareto_formats_money_column_in_chart_y_axis():
     code = build_sort_code("df", "neto", False)
     _assert_valid_python(code)
-    assert "_fmt_valor = lambda v: '$ ' + f'{v:,.0f}'.replace(',', '.')" in code
+    assert "_fmt_valor = lambda v: '$ ' + f'{(v if abs(v) >= 0.5 else 0):,.0f}'.replace(',', 'X').replace('.', ',').replace('X', '.')" in code
     assert "_ax1.yaxis.set_major_formatter(plt.FuncFormatter(lambda y, _pos: _fmt_valor(y)))" in code
 
 
@@ -987,7 +988,7 @@ def test_pareto_chart_bars_get_a_hover_tooltip_with_name_value_and_cumulative_pc
     )
     code = build_summary_code("df", ["cliente"], "neto")
     _assert_valid_python(code)
-    assert "_bp.set_gid('tt-' + _urlp.quote(f'{_i}: {_fmt_valor(_v)} ({_a:.1f}% acum)'))" in code
+    assert "_bp.set_gid('tt-' + _urlp.quote(f'{_i}: {_fmt_valor(_v)} ({_pct_txt(_a)} acum)'))" in code
 
     result = execute_code(code, namespace)
     assert result["error"] is None
@@ -1013,8 +1014,9 @@ def test_summary_cumulative_share_never_drifts_past_100():
     )
     result = execute_code(build_summary_code("df", ["vendedor"], "cantidad"), namespace)
     assert result["error"] is None
-    assert result["result_records"][-1]["% acumulado"] == 100.0
-    assert all(r["% acumulado"] <= 100.0 for r in result["result_records"])
+    shares = [float(r["% acumulado"].replace(" %", "").replace(",", ".")) for r in result["result_records"]]
+    assert shares[-1] == 100.0
+    assert all(v <= 100.0 for v in shares)
 
 
 # --- Análisis a mano (2026-12): filtros de rango/fecha/excluir y dinero ----
@@ -1178,6 +1180,7 @@ def test_units_are_never_money():
 # --- Constructor del paso 4 (2026-12): tabla cruzada -----------------------
 
 from app.notebook.table_builder import (  # noqa: E402
+    DISPLAY_SCRATCH,
     MARGIN_LABEL,
     NOTICE_PREFIX,
     PIVOT_SCRATCH,
@@ -1204,7 +1207,7 @@ def _pivot(df, rows, columns=None, value=None, agg="sum", money=None, filters=No
         code = build_pivot_code("df", rows, columns, value, agg, filters=filters, **kwargs)
     _assert_valid_python(code)
     result, ns = _run_cell(code, df)
-    assert not [n for n in PIVOT_SCRATCH if n in ns], "helpers left in the session"
+    assert not [n for n in PIVOT_SCRATCH + DISPLAY_SCRATCH if n in ns], "helpers left in the session"
     lines, source = _filter_lines("df", filters or [])
     _r, numeric = _run_cell("\n".join(lines + pivot_lines(source, rows, columns, value, agg, **kwargs)), df)
     return result, numeric
@@ -1231,10 +1234,10 @@ def test_pivot_cross_table_totals_and_otros():
     notices = [line for line in result["stdout"].splitlines() if line.startswith(NOTICE_PREFIX)]
     assert any("Hay 25 valores de Vendedor" in n and "«Otros»" in n for n in notices)
     assert any("Hay 15 valores de Zona" in n for n in notices)
-    # Money on screen: every value cell in pesos, percentages as numbers
+    # Money on screen: every value cell in pesos, percentages "46,3 %"
     first = result["result_records"][0]
     assert str(first[MARGIN_LABEL]).startswith("$ ")
-    assert isinstance(first["% del total"], float)
+    assert first["% del total"].endswith(" %") and "." not in first["% del total"]
 
 
 def test_pivot_count_without_value_counts_rows():
@@ -1315,3 +1318,69 @@ def test_pivot_without_positive_total_shows_no_percent():
     result, ns = _pivot(df, ["Zona"], None, "Saldo", "sum")
     assert "% del total" not in ns["_pv"].columns and "% acumulado" not in ns["_pv"].columns
     assert NOTICE_PREFIX + "El total general es cero o negativo" in result["stdout"]
+
+
+def test_pivot_screen_has_one_header_row_names_left_and_spanish_numbers():
+    df = _pd.DataFrame(
+        {
+            "Vendedor": ["Ana", "Ana", "Luis"],
+            "Zona": ["Norte", "Sur", "Norte"],
+            "Saldo": [249088.0, 1000.0, 200000.0],
+            "Unidades": [1234.0, 2.5, 10.0],
+        }
+    )
+    result, _ns = _pivot(df, ["Vendedor"], "Zona", "Saldo", "sum", money=["Saldo"])
+    html = result["result_html"]
+    assert html.count("<tr", 0, html.index("</thead>")) == 1  # one header row
+    assert "<th>Vendedor</th>" in html
+    first = result["result_records"][0]
+    assert first["Vendedor"] == "Ana"  # records still keyed by the row label
+    assert first["Norte"] == "$ 249.088"
+    assert first["% del total"] == "55,6 %"
+    # A non-money value: thousands "." and decimal ",".
+    result, _ns = _pivot(df, ["Vendedor"], None, "Unidades", "sum", money=[])
+    first = result["result_records"][0]
+    assert first[MARGIN_LABEL] == "1.236,5"
+    assert result["result_records"][1][MARGIN_LABEL] == "10"
+
+
+def test_summary_screen_has_one_header_row_and_spanish_percent():
+    df = _pd.DataFrame({"Vendedor": ["A", "B", "B"], "Unidades": [4630.0, 2685.0, 2685.0]})
+    result, _ = _run_cell(build_summary_code("df", ["Vendedor"], "Unidades"), df)
+    html = result["result_html"]
+    assert html.count("<tr", 0, html.index("</thead>")) == 1
+    records = result["result_records"]
+    assert records[0]["Vendedor"] == "B"
+    assert records[0]["Unidades"] == "5.370"
+    assert records[1]["% del total"] == "46,3 %"
+
+
+def test_filter_description_uses_spanish_numbers():
+    assert describe_filter({"column": "Saldo", "min": 1234567.5}) == "Saldo desde 1.234.567,5"
+
+
+def test_summary_leaves_no_display_helpers_in_the_session():
+    df = _pd.DataFrame({"Vendedor": ["A", "B"], "Saldo": [1.0, 2.0]})
+    _result, ns = _run_cell(build_summary_code("df", ["Vendedor"], "Saldo"), df)
+    assert not [n for n in DISPLAY_SCRATCH + ("_vista",) if n in ns]
+
+
+def test_summary_by_two_columns_keys_records_by_both_names():
+    df = _pd.DataFrame({"Vendedor": ["A", "A", "B"], "Zona": ["N", "S", "N"], "Saldo": [1.0, 2.0, 3.0]})
+    result, _ = _run_cell(build_summary_code("df", ["Vendedor", "Zona"], "Saldo"), df)
+    records = result["result_records"]
+    assert [r["Vendedor - Zona"] for r in records] == ["B - N", "A - S", "A - N"]
+    assert "<th>Vendedor - Zona</th>" in result["result_html"]
+
+
+def test_tiny_values_never_print_minus_zero():
+    df = _pd.DataFrame({"Vendedor": ["A", "B", "C"], "Unidades": [-0.001, 50.0, 50.0]})
+    result, _ = _run_cell(build_summary_code("df", ["Vendedor"], "Unidades", negatives=None), df)
+    tiny = next(r for r in result["result_records"] if r["Vendedor"] == "A")
+    assert tiny["Unidades"] == "0"
+    assert tiny["% del total"] == "0,0 %"
+    df = df.rename(columns={"Unidades": "Saldo"})
+    with money_columns(["Saldo"]):
+        result, _ = _run_cell(build_summary_code("df", ["Vendedor"], "Saldo", negatives=None), df)
+    tiny = next(r for r in result["result_records"] if r["Vendedor"] == "A")
+    assert tiny["Saldo"] == "$ 0"

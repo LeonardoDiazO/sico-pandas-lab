@@ -3,8 +3,8 @@
 }
 
 // Pinned under the app header (paso 4). A long open value list scrolls
-// inside the panel instead of covering the screen; on short screens it is
-// not pinned at all.
+// inside the panel instead of covering the screen; on short screens the
+// pinned part is one line (.mf-bar) and the panel opens over the result.
 :host(.is-sticky) {
   position: sticky;
   top: var(--sticky-offset, 3.6rem);
@@ -19,13 +19,82 @@
   }
 }
 
-@media (max-height: 640px) {
-  :host(.is-sticky) {
-    position: static;
+:host(.is-compact) {
+  margin-bottom: 1rem;
 
-    .manual-filters {
-      max-height: none;
-    }
+  .manual-filters.is-pop {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    margin: 0.25rem 0 0;
+    max-height: calc(100vh - var(--sticky-offset, 3.6rem) - 4.5rem);
+  }
+}
+
+.mf-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+  padding: 0.4rem 0.6rem 0.4rem 0.9rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+.mf-bar-title {
+  color: var(--ink);
+}
+
+.mf-bar-count {
+  color: var(--ink-muted);
+
+  .zero {
+    color: var(--bad);
+    font-weight: 700;
+  }
+}
+
+.mf-bar-chips {
+  list-style: none;
+  display: flex;
+  gap: 0.3rem;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+
+  .chip {
+    flex: none;
+    max-width: 16rem;
+    padding: 0.15rem 0.6rem;
+  }
+}
+
+.mf-bar-none {
+  color: var(--ink-muted);
+}
+
+.btn-edit {
+  flex: none;
+  border: 1px solid var(--brand);
+  background: var(--brand);
+  color: #fff;
+  border-radius: var(--radius-sm);
+  padding: 0.3rem 0.75rem;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
   }
 }
 

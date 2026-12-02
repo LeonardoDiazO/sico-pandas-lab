@@ -102,6 +102,10 @@ export interface AnalysisBlock {
   // Set when the backend folded a high-cardinality dimension into Top N + "Otros".
   topN?: number | null;
   valoresDistintos?: number | null;
+  // From the 80/20 sentence: how many groups reach 80% out of how many were
+  // ranked (every group, before the "Otros" fold). Absent on trend blocks.
+  vitales?: number | null;
+  gruposRanking?: number | null;
   // Exact pandas code the block ran ("Ver el código").
   codigo?: string;
   resultado: TableResult;

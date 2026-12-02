@@ -1,7 +1,44 @@
-<section class="manual-filters" aria-labelledby="mf-title">
+@if (compact) {
+  <div class="mf-bar" role="group" aria-label="Filtros activos">
+    <strong class="mf-bar-title">Filtros</strong>
+    <span class="mf-bar-count tabular-nums" role="status" aria-live="polite">
+      @if (counting) {
+        Contando…
+      } @else {
+        <span [class.zero]="rows === 0">{{ rowsLabel(rows) }}</span> de {{ rowsLabel(total) }} filas
+      }
+    </span>
+    <ul class="mf-bar-chips">
+      @for (chip of chips; track chip.column) {
+        <li class="chip" [title]="chip.text"><span>{{ chip.text }}</span></li>
+      } @empty {
+        <li class="mf-bar-none">Sin filtros: todas las filas</li>
+      }
+    </ul>
+    <button
+      #editBtn
+      type="button"
+      class="btn-edit"
+      (click)="editing ? closeEditor() : openEditor()"
+      [attr.aria-expanded]="editing"
+      aria-controls="mf-panel"
+    >
+      {{ editing ? 'Cerrar' : 'Editar filtros' }}
+    </button>
+  </div>
+}
+<section
+  #panel
+  class="manual-filters"
+  id="mf-panel"
+  aria-labelledby="mf-title"
+  [class.is-pop]="compact"
+  [hidden]="compact && !editing"
+>
   <div class="mf-head">
     <h4 id="mf-title">Filtros</h4>
-    <p class="mf-count" role="status" aria-live="polite">
+    <!-- One live region: in compact mode the bar announces the count. -->
+    <p class="mf-count" [attr.role]="compact ? null : 'status'" [attr.aria-live]="compact ? null : 'polite'">
       @if (counting) {
         <span class="spinner" aria-hidden="true"></span> Contando filas…
       } @else {
@@ -9,6 +46,9 @@
         de <span class="tabular-nums">{{ rowsLabel(total) }}</span> filas
       }
     </p>
+    @if (compact) {
+      <button type="button" class="link" (click)="closeEditor()">Cerrar (Esc)</button>
+    }
   </div>
   <p class="mf-note">Aplican al análisis que armes abajo y a la descarga en Excel.</p>
 

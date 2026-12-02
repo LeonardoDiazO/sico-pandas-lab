@@ -81,6 +81,19 @@ describe('ChartCanvasComponent', () => {
     });
   }
 
+  it('its label says the backend 80% count and group total when given (folded "Otros"), else counts the rows', () => {
+    component.records = [
+      { Cliente: 'C0', Saldo: '$ 900', '% acumulado': '45,0 %' },
+      { Cliente: 'Otros (88)', Saldo: '$ 1.100', '% acumulado': '100,0 %' },
+    ];
+    component.categoryKey = 'Cliente';
+    component.valueKey = 'Saldo';
+    expect(component.chartAriaLabel).toContain('2 categorías; 2 concentran el 80%');
+    component.vitalCount = 23;
+    component.groupCount = 90;
+    expect(component.chartAriaLabel).toContain('90 categorías; 23 concentran el 80%');
+  });
+
   it('produces NaN (a chart gap), not a misleading 0, for an unparseable value', () => {
     component.records = [{ Vendedor: 'Ana', Neto: 'n/a', '% acumulado': 100 }];
     component.categoryKey = 'Vendedor';

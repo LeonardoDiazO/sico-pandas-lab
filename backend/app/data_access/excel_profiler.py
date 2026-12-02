@@ -10,6 +10,7 @@ and no O(n^2) work is done over the full row count.
 import datetime
 import numbers
 import re
+import unicodedata
 import warnings
 
 import pandas as pd
@@ -39,6 +40,7 @@ JUNK_ROW_WIDTH_RATIO = 0.5
 JUNK_TEXT_PATTERN = re.compile(r"\b(?:SUB)?TOTAL(?:ES)?\b|\bTOT\.", re.IGNORECASE)
 NUMERIC_MIN_RATIO = 0.9
 CARDINALITY_MEASURE_RATIO = 0.5
+NEGATIVE_MEASURE_RATIO = 0.01
 DATE_MIN_RATIO = 0.9
 DATE_YYYYMMDD_PATTERN = re.compile(r"^(19|20)\d{6}$")
 DATE_SEPARATOR_PATTERN = re.compile(r"^\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}$")
@@ -635,12 +637,81 @@ def _infer_column_types(data):
 
         numeric = pd.to_numeric(series, errors="coerce")
         if numeric.notna().mean() >= NUMERIC_MIN_RATIO:
-            column_type = TYPE_NUMERICA if _looks_like_numeric_measure(numeric) else TYPE_CATEGORICA
+            hint = _name_hint(name)
+            if hint == _HINT_IDENTIFIER:
+                column_type = TYPE_CATEGORICA
+            elif hint == _HINT_MEASURE:
+                column_type = TYPE_NUMERICA
+            else:
+                column_type = TYPE_NUMERICA if _looks_like_numeric_measure(numeric) else TYPE_CATEGORICA
             columns.append({"name": name, "type": column_type, **stats})
             continue
 
         columns.append({"name": name, "type": TYPE_CATEGORICA, **stats})
     return columns
+
+
+_HINT_MEASURE = "medida"
+_HINT_IDENTIFIER = "identificador"
+# Real bug (cxc_rptvzd_ADMON.xls, a receivables report): Saldo/Valor/
+# Corriente and the aging buckets repeat a lot (many zeros, the same monthly
+# fee) so the cardinality rule called them categories, while Documento (the
+# invoice number, almost unique per row) became a measure - the automatic
+# board then summed invoice numbers. The column NAME settles it before the
+# value-shape rule; an identifier word wins over a measure word ("Valor
+# Documento" is still a document). Words are compared without accents or case.
+_MEASURE_WORDS = frozenset({
+    "saldo", "saldos", "valor", "valores", "total", "totales", "monto", "montos",
+    "importe", "precio", "costo", "costos", "venta", "ventas", "corriente",
+    "vencido", "vencidos", "cartera", "deuda", "pago", "pagos", "abono", "abonos",
+    "cantidad", "cantidades", "unidades", "peso", "iva", "descuento", "descuentos",
+    "neto", "bruto", "dias",
+})
+_IDENTIFIER_WORDS = frozenset({
+    "documento", "doc", "factura", "nit", "cedula", "codigo", "cod", "id", "nro",
+    "numero", "consecutivo", "telefono",
+})
+# A code's kind: "Forma de Pago", "Tipo Venta", "Medio de Pago" are codes
+# even though they contain a measure word.
+_QUALIFIER_WORDS = frozenset({"tipo", "forma", "medio", "clase", "estado", "condicion"})
+# "Numero de Unidades" is a count, not a number that names something.
+_COUNT_OF_WORDS = frozenset({"numero", "nro"})
+# "Más de 90", "+90", "> 90", "Mayor a 90" - the open-ended aging bucket that
+# _RANGE_LABEL ("1 - 30") does not cover.
+_OPEN_RANGE_LABEL = re.compile(
+    r"^\s*(?:mas\s+de|mayor\s+(?:a|de)|\+|>)\s*\d+(?:\s*dias)?\s*$"
+)
+
+
+def _plain_words(name):
+    text = unicodedata.normalize("NFD", str(name))
+    text = "".join(c for c in text if unicodedata.category(c) != "Mn").lower()
+    return text, re.findall(r"[a-z0-9]+", text)
+
+
+def _name_hint(name):
+    """_HINT_IDENTIFIER, _HINT_MEASURE or None from the column name alone."""
+    text, words = _plain_words(name)
+    if not words:
+        return None
+    # The first word is the head of a Spanish name: "Valor Factura" and
+    # "Saldo Documento" are amounts, "Documento" alone is a document.
+    if words[0] in _MEASURE_WORDS:
+        return _HINT_MEASURE
+    if (
+        words[0] in _COUNT_OF_WORDS
+        and len(words) > 2
+        and words[1] == "de"
+        and any(w in _MEASURE_WORDS for w in words[2:])
+    ):
+        return _HINT_MEASURE
+    if any(w in _IDENTIFIER_WORDS or w in _QUALIFIER_WORDS for w in words):
+        return _HINT_IDENTIFIER
+    if any(w in _MEASURE_WORDS for w in words):
+        return _HINT_MEASURE
+    if _RANGE_LABEL.match(text) or _OPEN_RANGE_LABEL.match(text):
+        return _HINT_MEASURE
+    return None
 
 
 def _looks_like_numeric_measure(numeric):
@@ -654,6 +725,10 @@ def _looks_like_numeric_measure(numeric):
     """
     values = numeric.dropna()
     if len(values) == 0:
+        return True
+    # Codes are never negative; negatives mean a balance/adjustment. More
+    # than 1 % of the rows: a lone -1 is a "no code" sentinel, not a measure.
+    if (values < 0).mean() > NEGATIVE_MEASURE_RATIO:
         return True
     has_decimals = ((values % 1) != 0).mean() > 0.1
     if has_decimals:

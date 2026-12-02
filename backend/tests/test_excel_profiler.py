@@ -575,3 +575,75 @@ def test_profile_finds_the_header_row_that_holds_a_date_and_a_number():
     assert [c["name"] for c in profile["columns"]] == [
         "Cliente", "Corriente", "1 - 30", "31 - 60", "61 - 90", "Más de 90",
     ]
+
+
+def _receivables_like_xlsx_bytes(n_rows=120):
+    """Shape of a real receivables report (cxc_rptvzd_ADMON.xls), invented
+    data: money columns that repeat a lot (zeros, the same monthly fee) and an
+    almost-unique invoice number. The cardinality rule alone got both wrong."""
+    header = ["Zn", "Codigo", "Vd", "Documento", "Dias", "Corriente", "1 - 30",
+              "31 - 60", "Más de 90", "Saldo", "Valor", "Medida"]
+    rows = [header]
+    for i in range(n_rows):
+        fee = [145635, 179131, 248128][i % 3]
+        rows.append([
+            i % 3 + 1,                 # Zn: zone code, repeats
+            1065615300 + (i % 25),     # Codigo: client NIT, repeats
+            i % 7 + 1,                 # Vd: seller code
+            4349 + i,                  # Documento: unique invoice number
+            30 * (i % 5),              # Dias
+            0,                         # Corriente
+            fee if i % 4 == 0 else 0,  # 1 - 30
+            fee if i % 4 == 1 else 0,  # 31 - 60
+            fee if i % 4 == 3 else 0,  # Más de 90
+            fee,                       # Saldo
+            fee,                       # Valor
+            i % 4,                     # Medida: no name hint, repeats
+        ])
+    return _to_xlsx_bytes(rows)
+
+
+def test_column_names_settle_measure_vs_identifier_on_a_receivables_report():
+    result = profile_excel(_Upload("cartera.xlsx", _receivables_like_xlsx_bytes()))
+    types = {c["name"]: c["type"] for c in result["columns"]}
+    for name in ["Dias", "Corriente", "1 - 30", "31 - 60", "Más de 90", "Saldo", "Valor"]:
+        assert types[name] == "numerica", name
+    for name in ["Zn", "Codigo", "Vd", "Documento"]:
+        assert types[name] == "categorica", name
+    # No name hint: the value-shape rule still decides (whole, repeated -> category).
+    assert types["Medida"] == "categorica"
+    assert pd.api.types.is_numeric_dtype(result["dataframe"]["Saldo"])
+
+
+def test_first_word_measure_wins_otherwise_identifier_wins():
+    names = [
+        "Valor Factura", "Saldo Documento", "Numero de Unidades", "Total Documentos", "Total",
+        "Documento", "Factura Valor", "Forma de Pago", "Tipo Venta", "Medio de Pago",
+    ]
+    rows = [names]
+    for i in range(40):
+        rows.append([1000 + i if n in ("Documento", "Factura Valor") else i % 3 for n in names])
+    types = {c["name"]: c["type"] for c in profile_excel(_Upload("x.xlsx", _to_xlsx_bytes(rows)))["columns"]}
+    for name in ["Valor Factura", "Saldo Documento", "Numero de Unidades", "Total Documentos", "Total"]:
+        assert types[name] == "numerica", name
+    # An identifier word (not first after a measure) or a qualifier word
+    # (tipo, forma, medio...) makes a code, even next to "pago"/"venta".
+    for name in ["Documento", "Factura Valor", "Forma de Pago", "Tipo Venta", "Medio de Pago"]:
+        assert types[name] == "categorica", name
+
+
+def test_negative_values_make_an_unhinted_whole_number_column_a_measure():
+    rows = [["Ajuste", "Grupo"]]
+    for i in range(40):
+        rows.append([(-1) ** i * (i % 3), i % 3])
+    types = {c["name"]: c["type"] for c in profile_excel(_Upload("x.xlsx", _to_xlsx_bytes(rows)))["columns"]}
+    assert types["Ajuste"] == "numerica"
+    assert types["Grupo"] == "categorica"
+
+
+def test_a_lone_negative_sentinel_does_not_make_a_code_a_measure():
+    rows = [["Bodega"]]
+    for i in range(200):
+        rows.append([-1 if i == 0 else i % 4])
+    types = {c["name"]: c["type"] for c in profile_excel(_Upload("x.xlsx", _to_xlsx_bytes(rows)))["columns"]}
+    assert types["Bodega"] == "categorica"

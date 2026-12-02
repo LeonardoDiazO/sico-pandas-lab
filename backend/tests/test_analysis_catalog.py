@@ -261,3 +261,20 @@ def test_filters_apply_to_cardinality_probe_and_every_card():
     assert probes and all("_filtrado" in c for c in probes)
     assert all("_filtrado" in b["codigo"] for b in blocks)
     assert all("# Filtrado por: Ciudad = Cali" in b["codigo"] for b in blocks)
+
+
+def test_pareto_block_exposes_the_vital_count_of_its_sentence():
+    manager = _FakeManager(
+        unique_counts={"Vendedor": 90}, stdout="23 de 90 categorías concentran el 80% del total."
+    )
+    classifications = [{"name": "Vendedor", "role": "dimension"}, {"name": "Neto", "role": "metrica"}]
+    block = _pareto(build_catalog("s1", manager, "df", classifications))[0]
+    assert block["vitales"] == 23 and block["gruposRanking"] == 90
+    assert block["topN"] == TOP_N
+
+
+def test_pareto_block_without_sentence_has_no_vital_count():
+    manager = _FakeManager(unique_counts={"Vendedor": 5}, stdout="")
+    classifications = [{"name": "Vendedor", "role": "dimension"}, {"name": "Neto", "role": "metrica"}]
+    block = _pareto(build_catalog("s1", manager, "df", classifications))[0]
+    assert block["vitales"] is None and block["gruposRanking"] is None

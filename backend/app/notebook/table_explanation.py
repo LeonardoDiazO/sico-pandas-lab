@@ -53,7 +53,10 @@ def build_pivot_explanation(rows, columns_by, value_column, agg="sum", show_perc
     else:
         what = f"la suma de {value_column}"
     if columns_by:
+        # The table's header names only the rows: the columns dimension is
+        # said here, in words.
         text = (
+            f"{what[0].upper() + what[1:]} por {label} (filas) y {columns_by} (columnas). "
             f"Cada fila es un valor de {label} y cada columna un valor de {columns_by}; "
             f"cada celda muestra {what} en ese cruce."
         )

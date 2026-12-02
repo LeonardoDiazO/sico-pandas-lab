@@ -127,6 +127,46 @@ _NEGATIVE_MONEY_TOKENS = {
 }
 
 
+def es_number_code(expr, decimals=0, trim=False):
+    """Code (a Python expression, for the generated cell) that renders the
+    number `expr` the Spanish way: "." for thousands, "," for decimals
+    ("1.234.567", "1.234,5"). The single place every generated table/chart
+    label builds a number from - Python's :,f gives "1,234.5" and the
+    worker's locale isn't guaranteed to be es_CO. `trim` drops trailing zero
+    decimals ("12,50" -> "12,5", "3,00" -> "3"). A value that rounds to
+    zero prints "0", never "-0". `expr` must be a simple name (it is
+    embedded in an f-string)."""
+    half = 0.5 * 10 ** -int(decimals)
+    shown = f"({expr} if abs({expr}) >= {half!r} else 0)"
+    code = f"f'{{{shown}:,.{int(decimals)}f}}'.replace(',', 'X').replace('.', ',').replace('X', '.')"
+    if trim and decimals:
+        code += ".rstrip('0').rstrip(',')"
+    return code
+
+
+def format_es_number(value, decimals=0, trim=False):
+    """Same as es_number_code, evaluated here (labels built server-side)."""
+    if abs(value) < 0.5 * 10 ** -int(decimals):
+        value = 0
+    text = f"{value:,.{int(decimals)}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    return text.rstrip("0").rstrip(",") if trim and decimals else text
+
+
+def pct_label_code(expr):
+    """Code: "46,3 %" for the percentage `expr` (one decimal, Spanish comma)."""
+    return f"f'{{({expr} if abs({expr}) >= 0.05 else 0):.1f}}'.replace('.', ',') + ' %'"
+
+
+# Generated-code line defining _pct_txt (used inside other f-strings, where
+# the quotes of pct_label_code can't be nested).
+PCT_TEXT_LINE = "_pct_txt = lambda p: " + pct_label_code("p")
+
+
+def money_label_code(expr):
+    """Code: "$ 1.234.567" for the number `expr` (no decimals)."""
+    return "'$ ' + " + es_number_code(expr)
+
+
 def _strip_accents(text):
     return "".join(c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn")
 
@@ -293,20 +333,17 @@ def build_chart_code(chart_type, variable, columns, value_column):
             # before, then .replace(',', '.') - simpler and more robust
             # than reaching for Python's locale module inside the sandboxed
             # worker, whose system locale isn't guaranteed to be es_CO). A
-            # non-money numeric column (e.g. a quantity) keeps the exact
-            # prior plain format - unchanged.
-            (
-                "_fmt_valor = lambda v: '$ ' + f'{v:,.0f}'.replace(',', '.')"
-                if is_money
-                else "_fmt_valor = lambda v: f'{v:,.0f}'"
-            ),
+            # non-money numeric column (e.g. a quantity) gets the same
+            # Spanish separators without the "$".
+            "_fmt_valor = lambda v: " + (money_label_code("v") if is_money else es_number_code("v")),
+            PCT_TEXT_LINE,
         ]
         if chart_type == "torta":
             lines += [
                 "_fig, _ax = plt.subplots(figsize=(11, 8))",
                 "_wedges, _texts, _autotexts = _ax.pie("
                 "_chart_data.values, labels=None, "
-                "autopct=lambda p: f'{p:.1f}%' if p >= 3 else '', "
+                "autopct=lambda p: _pct_txt(p) if p >= 3 else '', "
                 "colors=plt.get_cmap('tab20').colors[:len(_chart_data)], pctdistance=0.8)",
                 # Category names move to a side legend instead of on-slice
                 # labels - with up to 16 long composite labels (Story 7.2),
@@ -327,7 +364,7 @@ def build_chart_code(chart_type, variable, columns, value_column):
                 # generated code's syntax.
                 f"_pct_de = {(value_column or 'la cantidad de filas')!r}",
                 "_ax.legend(_wedges, "
-                "[f'{name} - {_fmt_valor(val)} ({val / _total * 100:.1f}%) de {_pct_de}' "
+                "[f'{name} - {_fmt_valor(val)} ({_pct_txt(val / _total * 100)}) de {_pct_de}' "
                 "for name, val in _chart_data.items()], "
                 "loc='center left', bbox_to_anchor=(1, 0, 0.5, 1), fontsize=8)",
                 # Hover tooltip per slice - full name + value, even for the
@@ -402,7 +439,7 @@ def build_chart_code(chart_type, variable, columns, value_column):
         dates_expr = _date_series_expr(variable, column)
         series_expr = f"{variable}.groupby({dates_expr}.dt.floor('D'))[{value_column!r}].sum()"
         is_money = _looks_like_money(value_column)
-        formatter_expr = "\"$ \" + f'{y:,.0f}'.replace(',', '.')" if is_money else "f'{y:,.0f}'"
+        formatter_expr = money_label_code("y") if is_money else es_number_code("y")
         return (
             f"_ax = {series_expr}.plot.area(figsize=(10, 6), alpha=0.6, "
             "color=plt.get_cmap('tab20').colors[0])\n"
@@ -424,7 +461,7 @@ def build_chart_code(chart_type, variable, columns, value_column):
         # deliberately not replicated here to keep this first pass simple.
         column = columns[0]
         is_money = _looks_like_money(value_column)
-        formatter_expr = "\"$ \" + f'{y:,.0f}'.replace(',', '.')" if is_money else "f'{y:,.0f}'"
+        formatter_expr = money_label_code("y") if is_money else es_number_code("y")
         return (
             "_fig, _ax = plt.subplots(figsize=(10, 7))\n"
             f"sns.boxplot(data={variable}, x={column!r}, y={value_column!r}, "
@@ -439,13 +476,9 @@ def build_chart_code(chart_type, variable, columns, value_column):
     if chart_type == "heatmap":
         # Exactly 2 categorical columns (caller-enforced) + a required
         # numeric value_column, summed into a pivot table (rows x cols).
-        # Cell annotations use a plain ',.0f' format (comma thousands, no
-        # "$" prefix, no Colombian punctuation) - seaborn's `fmt` is a bare
-        # format-spec string applied per-cell internally, not a callable, so
-        # the _looks_like_money() treatment used elsewhere in this module
-        # can't be reused here without pre-formatting every cell into its
-        # own annotation array; left as a known simplification for this
-        # first pass rather than adding that complexity up front.
+        # Cell annotations are pre-formatted text (Spanish thousands "."):
+        # seaborn's `fmt` is only a format spec, so annot gets the text
+        # array and fmt='' prints it as is.
         row_col, col_col = columns[0], columns[1]
         pivot_expr = (
             f"{variable}.pivot_table(index={row_col!r}, columns={col_col!r}, "
@@ -454,7 +487,10 @@ def build_chart_code(chart_type, variable, columns, value_column):
         return (
             f"_pivot = {pivot_expr}\n"
             "_fig, _ax = plt.subplots(figsize=(10, 8))\n"
-            "sns.heatmap(_pivot, annot=True, fmt=',.0f', cmap='YlGnBu', ax=_ax)\n"
+            "sns.heatmap(_pivot, annot=_pivot.map(lambda v: "
+            + (money_label_code("v") if _looks_like_money(value_column) else es_number_code("v"))
+            + "), "
+            "fmt='', cmap='YlGnBu', ax=_ax)\n"
             f"{_bold_title_line(f'{value_column} por {row_col} y {col_col}')}\n"
             "plt.tight_layout()"
         )
@@ -503,7 +539,8 @@ def _grouping_expr(variable, columns):
 
     Note: chart_builder.py's own _grouped_series_expr() bypasses this
     single-column branch entirely (it hardcodes `{variable}.groupby({col!r})`
-    directly, guarding Story 7.2 AC3's byte-identical-to-pre-7.2 guarantee) -
+    directly; its one-column chart code is pinned by
+    test_single_column_torta_generated_code_is_pinned) -
     this branch is only reachable via table_builder.py (Epic 8), which calls
     _grouping_expr() unconditionally for every column count. Confirmed via
     the test suite: no chart_builder.py test exercises this branch.

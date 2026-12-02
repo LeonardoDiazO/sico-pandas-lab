@@ -607,7 +607,7 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
     return rows.map((r) => ({
       label: String(r[p.rows] ?? ''),
       value: toNumber(r[valueKey]),
-      pct: Number(r['% del total']),
+      pct: toNumber(r['% del total']),
     }));
   }
 

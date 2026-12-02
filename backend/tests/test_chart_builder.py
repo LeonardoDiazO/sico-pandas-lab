@@ -269,8 +269,10 @@ def test_barras_with_multiple_columns_and_value_column_groups_by_combination():
     assert ".plot.bar(" in code
 
 
-def test_single_column_generated_code_is_byte_identical_to_pre_7_2():
-    """Was pinned exactly for AC3 (Story 7.2) to guard the multi-column
+def test_single_column_torta_generated_code_is_pinned():
+    """Pins the full one-column torta code (no longer byte-identical to
+    pre-7.2: see the history below, last the Spanish number/percent format
+    of 2026-12). Was pinned exactly for AC3 (Story 7.2) to guard the multi-column
     refactor's one-column path. Story 7.4 intentionally changed the torta
     code (figsize + top-N-plus-Otros wrapper); the Epic 7 code review then
     added `.groupby(level=0, sort=False).sum().clip(lower=0)`; post-Epic-7,
@@ -306,14 +308,15 @@ def test_single_column_generated_code_is_byte_identical_to_pre_7_2():
         ".groupby(level=0, sort=False).sum().clip(lower=0)\n"
         "import urllib.parse as _urlp\n"
         "_total = _chart_data.sum()\n"
-        "_fmt_valor = lambda v: '$ ' + f'{v:,.0f}'.replace(',', '.')\n"
+        "_fmt_valor = lambda v: '$ ' + f'{(v if abs(v) >= 0.5 else 0):,.0f}'.replace(',', 'X').replace('.', ',').replace('X', '.')\n"
+        "_pct_txt = lambda p: f'{(p if abs(p) >= 0.05 else 0):.1f}'.replace('.', ',') + ' %'\n"
         "_fig, _ax = plt.subplots(figsize=(11, 8))\n"
         "_wedges, _texts, _autotexts = _ax.pie(_chart_data.values, labels=None, "
-        "autopct=lambda p: f'{p:.1f}%' if p >= 3 else '', "
+        "autopct=lambda p: _pct_txt(p) if p >= 3 else '', "
         "colors=plt.get_cmap('tab20').colors[:len(_chart_data)], pctdistance=0.8)\n"
         "_pct_de = 'neto'\n"
         "_ax.legend(_wedges, "
-        "[f'{name} - {_fmt_valor(val)} ({val / _total * 100:.1f}%) de {_pct_de}' "
+        "[f'{name} - {_fmt_valor(val)} ({_pct_txt(val / _total * 100)}) de {_pct_de}' "
         "for name, val in _chart_data.items()], "
         "loc='center left', bbox_to_anchor=(1, 0, 0.5, 1), fontsize=8)\n"
         "for _w, _n, _v in zip(_wedges, _chart_data.index, _chart_data.values): "
@@ -442,7 +445,7 @@ def test_torta_legend_percentage_says_what_it_is_a_percentage_of():
     code = build_chart_code("torta", "df", ["vendedor"], "neto")
     _assert_valid_python(code)
     assert "_pct_de = 'neto'" in code
-    assert "%) de {_pct_de}" in code
+    assert "* 100)}) de {_pct_de}" in code
 
     code_no_value = build_chart_code("torta", "df", ["vendedor"], None)
     _assert_valid_python(code_no_value)
@@ -522,7 +525,7 @@ def test_torta_legend_formats_money_column_as_colombian_pesos():
     guaranteed to be es_CO inside the sandboxed worker."""
     code = build_chart_code("torta", "df", ["vendedor"], "neto")
     _assert_valid_python(code)
-    assert "_fmt_valor = lambda v: '$ ' + f'{v:,.0f}'.replace(',', '.')" in code
+    assert "_fmt_valor = lambda v: '$ ' + f'{(v if abs(v) >= 0.5 else 0):,.0f}'.replace(',', 'X').replace('.', ',').replace('X', '.')" in code
 
     import matplotlib
 
@@ -538,12 +541,12 @@ def test_torta_legend_formats_money_column_as_colombian_pesos():
     assert result["chart_svg"]
 
 
-def test_torta_legend_leaves_non_money_column_formatting_unchanged():
+def test_torta_legend_non_money_column_has_spanish_separators_and_no_peso_sign():
     """A quantity column (e.g. 'Cant') must NOT get a '$' prefix - only the
-    plain :,.0f format, exactly as before this change."""
+    Spanish thousands separator ("1.234")."""
     code = build_chart_code("torta", "df", ["vendedor"], "Cant")
     _assert_valid_python(code)
-    assert "_fmt_valor = lambda v: f'{v:,.0f}'" in code
+    assert "_fmt_valor = lambda v: f'{(v if abs(v) >= 0.5 else 0):,.0f}'.replace(',', 'X').replace('.', ',').replace('X', '.')" in code
     assert "'$'" not in code
 
 
@@ -554,14 +557,14 @@ def test_barras_y_axis_formats_money_column_as_colombian_pesos():
     for the refactor that introduced the shared definition."""
     code = build_chart_code("barras", "df", ["vendedor"], "neto")
     _assert_valid_python(code)
-    assert "_fmt_valor = lambda v: '$ ' + f'{v:,.0f}'.replace(',', '.')" in code
+    assert "_fmt_valor = lambda v: '$ ' + f'{(v if abs(v) >= 0.5 else 0):,.0f}'.replace(',', 'X').replace('.', ',').replace('X', '.')" in code
     assert "lambda x, _pos: _fmt_valor(x)" in code
 
 
-def test_barras_y_axis_leaves_non_money_column_formatting_unchanged():
+def test_barras_y_axis_non_money_column_has_spanish_separators_and_no_peso_sign():
     code = build_chart_code("barras", "df", ["vendedor"], "Cant")
     _assert_valid_python(code)
-    assert "_fmt_valor = lambda v: f'{v:,.0f}'" in code
+    assert "_fmt_valor = lambda v: f'{(v if abs(v) >= 0.5 else 0):,.0f}'.replace(',', 'X').replace('.', ',').replace('X', '.')" in code
     assert "$" not in code
 
 
@@ -771,10 +774,10 @@ def test_area_requires_exactly_one_fecha_column_and_a_value_column():
 def test_area_formats_money_column_as_colombian_pesos():
     code = build_chart_code("area", "df", ["dia"], "neto")
     _assert_valid_python(code)
-    assert '"$ " + f\'{y:,.0f}\'.replace(\',\', \'.\')' in code
+    assert "'$ ' + f'{(y if abs(y) >= 0.5 else 0):,.0f}'.replace(',', 'X').replace('.', ',').replace('X', '.')" in code
 
 
-def test_area_leaves_non_money_column_unchanged():
+def test_area_non_money_column_has_no_peso_sign():
     code = build_chart_code("area", "df", ["dia"], "Cant")
     _assert_valid_python(code)
     assert "$" not in code
@@ -807,10 +810,15 @@ def test_heatmap_needs_two_categorical_columns_and_a_value_column():
         {
             "vendedor": ["V0", "V0", "V1", "V1"],
             "mes": ["Enero", "Febrero", "Enero", "Febrero"],
-            "neto": [100.0, 150.0, 80.0, 90.0],
+            "neto": [1234567.0, 150.0, 80.0, 90.0],
         }
     )
-    _run(code, df)
+    svg = _run(code, df)["chart_svg"]
+    # Cell numbers in Spanish, with "$" for a money column.
+    assert "$ 1.234.567" in svg
+    code = build_chart_code("heatmap", "df", ["vendedor", "mes"], "Cant")
+    svg = _run(code, df.rename(columns={"neto": "Cant"}))["chart_svg"]
+    assert "1.234.567" in svg and "$" not in svg
 
 
 def test_dispersion_needs_two_numeric_columns_and_ignores_value_column():
@@ -843,7 +851,7 @@ def test_torta_formats_space_split_neto_header_as_pesos_end_to_end():
     executed against a real DataFrame shaped like the actual file."""
     code = build_chart_code("torta", "df", ["vendedor"], "N E T O")
     _assert_valid_python(code)
-    assert "'$ ' + f'{v:,.0f}'.replace(',', '.')" in code
+    assert "'$ ' + f'{(v if abs(v) >= 0.5 else 0):,.0f}'.replace(',', 'X').replace('.', ',').replace('X', '.')" in code
 
     import matplotlib
 

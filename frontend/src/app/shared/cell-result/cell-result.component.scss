@@ -98,6 +98,31 @@
   }
 }
 
+// Sin código tables (alignCells): row labels and text cells to the left,
+// numbers stay right-aligned.
+.is-aligned ::ng-deep table.dataframe {
+  thead th:first-child,
+  tbody th,
+  td.txt {
+    text-align: left;
+  }
+}
+
+// Board piece (fill): no height cap and no scroll of its own - the piece
+// body is the one scrolling box.
+.is-fill {
+  margin-top: 0;
+
+  .table-wrap {
+    max-height: none;
+    overflow: visible;
+  }
+
+  .result-block {
+    overflow: visible;
+  }
+}
+
 // Inline SVG (not <img>, since native <title> hover tooltips need the
 // markup in the DOM directly) - ::ng-deep to reach into the [innerHTML]
 // content, same pattern .table-wrap already uses for the pandas HTML table.

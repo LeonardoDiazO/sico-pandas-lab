@@ -159,7 +159,7 @@
       </div>
       @if (excelProfile) {
         <app-manual-filters
-          [profile]="excelProfile"
+          [profile]="effectiveProfile"
           [sticky]="true"
           (filtersChange)="onManualFilters($event)"
           (rowsChange)="onFilteredRows($event)"
@@ -195,7 +195,7 @@
 
         <div id="tabpanel-build" role="tabpanel" aria-labelledby="tab-build" [hidden]="step4Tab !== 'build'">
         <app-manual-builder
-          [profile]="excelProfile"
+          [profile]="effectiveProfile"
           [filters]="manualFilters"
           [blockedReason]="manualBlockedReason"
           [pinBlockedReason]="pinBlockedReason"
@@ -265,7 +265,7 @@
               <button type="button" class="board-exit" (click)="exitPresent()">Salir (Esc)</button>
             }
             <app-dashboard-board
-              [profile]="excelProfile"
+              [profile]="effectiveProfile"
               [filters]="manualFilters"
               [blockedReason]="manualBlockedReason"
               [visible]="activeStep === 4 && step4Tab === 'board'"

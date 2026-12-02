@@ -185,8 +185,17 @@ export function looksLikeMoneyByName(columnName: string | null | undefined): boo
 // dataset) needs to undo that formatting first. Kept here rather than
 // inlined at each call site so this stays the single place money-format
 // heuristics live, in sync with the backend.
+//
+// Tables also arrive with every number in Spanish ("1.234,5", "46,3 %"):
+// "." is always a thousands separator and "," the decimal one.
 export function parseMoneyValue(raw: string): number {
-  const cleaned = raw.replace('$', '').replace(/\./g, '').trim();
+  const cleaned = raw
+    .replace(/[$%\s]/g, '')
+    .replace(/\./g, '')
+    .replace(',', '.');
+  if (cleaned === '') {
+    return NaN;
+  }
   const parsed = Number(cleaned);
   // NaN (not 0) when it doesn't parse - Chart.js renders a gap for a NaN
   // data point instead of a misleading zero-height bar, and 0 would be

@@ -116,3 +116,30 @@ def test_grouped_summary_index_becomes_a_named_column_in_records():
         {"Tipo Costo": "MATERIALES", "valor": 900.0},
         {"Tipo Costo": "OBRA", "valor": 100.0},
     ]
+
+
+def test_one_header_row_table_keys_records_by_the_columns_name():
+    """table_builder.py's single-header tables carry the row label as the
+    columns' name; any name (even a number) becomes the records' key."""
+    code = (
+        "import pandas as pd\n"
+        "t = pd.DataFrame({'Total': [1, 2]}, index=['A', 'B'])\n"
+        "t.columns.name = 2024\n"
+        "t"
+    )
+    result, _ = run(code)
+    assert result["error"] is None
+    assert result["result_records"] == [{"2024": "A", "Total": 1}, {"2024": "B", "Total": 2}]
+
+
+def test_unnamed_multiindex_with_a_columns_name_keeps_its_records():
+    code = (
+        "import pandas as pd\n"
+        "t = pd.DataFrame({'Total': [1, 2]}, index=pd.MultiIndex.from_tuples([('A', 'x'), ('B', 'y')]))\n"
+        "t.columns.name = 'Grupo'\n"
+        "t"
+    )
+    result, _ = run(code)
+    assert result["error"] is None
+    assert result["result_html"] is not None
+    assert [r["Total"] for r in result["result_records"]] == [1, 2]

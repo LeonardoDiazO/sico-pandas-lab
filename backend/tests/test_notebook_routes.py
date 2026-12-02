@@ -1374,7 +1374,7 @@ def test_pivot_table_count_without_value_and_validation(client):
         "/api/notebook/pivot-table",
         json={"variable": "df", "rows": ["Zona"], "agg": "count"},
     ).get_json()["data"]
-    assert data["result_records"][-1]["Total general"] == 30
+    assert data["result_records"][-1]["Total general"] == "30"  # display text, Spanish format
     assert data["valueColumn"] == "Cantidad de filas"
     for bad in (
         {"variable": "df", "rows": [], "valueColumn": "Saldo"},
