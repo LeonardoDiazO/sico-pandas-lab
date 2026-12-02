@@ -8,6 +8,7 @@ so CELL_TIMEOUT_SECONDS and the existing DataFrame -> HTML capture
 (execution.py::_capture_value(), already used by the free notebook's
 df.head()) come for free. No new execution or rendering mechanism needed.
 """
+import json
 import re
 
 from app.notebook.chart_builder import (
@@ -686,6 +687,177 @@ def _pareto_marker_lines(
     return lines
 
 
+# --- Cuadre al peso (historia 13-2) -----------------------------------------
+
+# "CUADRE=<json>": how the rows and the value of one table add up to the
+# total of the (filtered) file. Taken out of stdout by the routes/catalog.
+CUADRE_PREFIX = "CUADRE="
+# Order of the parts in the line ("Mostrados + Fuera del ranking + Otros +
+# Sin ...").
+CUADRE_PART_ORDER = ("mostrados", "neto", "otros", "vacio")
+# Helpers the cuadre leaves in the session (removed by every builder).
+CUADRE_SCRATCH = (
+    "_cuadre", "_cu_armar", "_cu_json", "_cu_math", "_cu_clave", "_cu_clase", "_cu_num", "_cu_sin",
+    "_cu_otros", "_cu_vacio", "_cu_neto", "_cu_otro", "_cu_otro_n", "_cu_etq",
+)
+# _cu_armar(clase, clave, num, etiquetas, grupos, dinero, decimales, sin, meta):
+# one part per class with rows (in CUADRE_PART_ORDER), its rows and exact
+# value; the value is rounded ONCE (total) and the parts are adjusted by
+# largest remainder so they add up exactly to the rounded total. A value
+# that is not finite becomes None (never NaN/inf in the JSON). `num` None
+# (an average) only adds up rows.
+_CUADRE_HELPER_LINES = [
+    "import json as _cu_json",
+    "import math as _cu_math",
+    "def _cu_armar(_clase, _clave, _num, _etq, _grupos, _dinero, _dec, _sin, _meta):",
+    "    _partes = []",
+    f"    for _tipo in {CUADRE_PART_ORDER!r}:",
+    "        _m = (_clase == _tipo).to_numpy()",
+    "        _n = int(_m.sum())",
+    "        if _n == 0:",
+    "            continue",
+    "        _g = _grupos.get(_tipo)",
+    "        _g = len(pd.unique(_clave[_m])) if _g is None else int(_g)",
+    "        _v = float(_num[_m].sum()) if _num is not None else None",
+    "        _partes.append({'tipo': _tipo, 'etiqueta': _etq[_tipo], 'grupos': _g, 'filas': _n, 'valor': _v})",
+    "    _total = float(_num.sum()) if _num is not None else None",
+    "    _finitos = _total is not None and _cu_math.isfinite(_total) and all(_cu_math.isfinite(_p['valor']) for _p in _partes)",
+    "    if _finitos:",
+    "        _esc = 10 ** int(_dec)",
+    # Half up (2,5 -> 3), never Python's half-to-even round().
+    "        _unid = int(_cu_math.floor(round(_total * _esc, 6) + 0.5))",
+    "        _base = [_cu_math.floor(round(_p['valor'] * _esc, 6)) for _p in _partes]",
+    "        _resto = [round(_p['valor'] * _esc, 6) - _b for _p, _b in zip(_partes, _base)]",
+    "        _falta = _unid - sum(_base)",
+    "        _rango = sorted(range(len(_partes)), key=lambda _i: -_resto[_i])",
+    "        if _partes and _falta < 0:",
+    "            _rango = _rango[::-1]",
+    "        for _j in range(abs(_falta) if _partes else 0):",
+    "            _base[_rango[_j % len(_partes)]] += 1 if _falta > 0 else -1",
+    "        for _p, _b in zip(_partes, _base):",
+    "            _p['valor'] = _b / _esc if _dec else int(_b)",
+    "        _total = _unid / _esc if _dec else int(_unid)",
+    "    else:",
+    "        _total = None",
+    "        for _p in _partes:",
+    "            _p['valor'] = None",
+    "    return {**_meta, 'total': _total, 'filas': int(len(_clase)), 'dinero': bool(_dinero),",
+    "            'decimales': int(_dec), 'sinNumero': int(_sin), 'partes': _partes}",
+]
+
+
+def _cuadre_values_lines(source, value_column, agg):
+    """`_cu_num` (the value each row adds: the number for a sum, 1 per filled
+    cell for a count, None for an average) and `_cu_sin` (rows whose value
+    is not a number). Same expression as analysis_catalog.filtered_totals."""
+    if agg == "mean":
+        return ["_cu_num = None", "_cu_sin = 0"]
+    if agg == "count":
+        return [f"_cu_num = {source}[{value_column!r}].notna().astype(float)", "_cu_sin = 0"]
+    return [
+        f"_cu_num = pd.to_numeric({source}[{value_column!r}], errors='coerce')",
+        "_cu_sin = int(_cu_num.isna().sum())",
+    ]
+
+
+def _cuadre_meta(value_column, agg, dimension, filtered):
+    return {"metrica": value_column, "agg": agg, "dimension": dimension, "filtrado": bool(filtered)}
+
+
+def _cuadre_summary_lines(source, grouping, value_column, agg, top_n, dimension, filtered, money):
+    """Lines that leave `_cuadre` for the grouped summary - right after
+    _pareto_marker_lines(negatives='separate') and BEFORE _top_n_lines:
+    every row of `source` goes to exactly one part - "mostrados" (groups of
+    the table), "neto" (groups out of the ranking for a net/average <= 0),
+    "otros" (groups past `top_n`) or "vacio" (the "(vacío)" group). Values
+    come from the rows (pd.to_numeric), never from the rounded table."""
+    decimals = 0 if (money or agg == "count") else 2
+    motivo = "promedio ≤ 0" if agg == "mean" else "neto ≤ 0"
+    top = int(top_n) if top_n else None
+    lines = list(_CUADRE_HELPER_LINES) + _cuadre_values_lines(source, value_column, agg) + [
+        f"_cu_clave = {grouping}",
+        f"_cu_otros = list(_t.index[{top}:])" if top else "_cu_otros = []",
+        "_cu_vacio = list(_fuera.index[_fuera_vacio.to_numpy(dtype=bool)])",
+        "_cu_neto = list(_fuera.index[~_fuera_vacio.to_numpy(dtype=bool)])",
+        "_cu_clase = pd.Series('mostrados', index=_cu_clave.index)",
+        "_cu_clase = _cu_clase.mask(_cu_clave.isin(_cu_neto).to_numpy(), 'neto')",
+        "_cu_clase = _cu_clase.mask(_cu_clave.isin(_cu_otros).to_numpy(), 'otros')",
+        "_cu_clase = _cu_clase.mask(_cu_clave.isin(_cu_vacio).to_numpy(), 'vacio')",
+        "_cu_etq = {'mostrados': 'Mostrados', "
+        f"'neto': 'Fuera del ranking ({motivo}) (' + str(len(_cu_neto)) + ')', "
+        "'otros': 'Otros (' + str(len(_cu_otros)) + ')', "
+        f"'vacio': {('Sin ' + dimension)!r}}}",
+        "_cuadre = _cu_armar(_cu_clase, _cu_clave, _cu_num, _cu_etq, {'vacio': 1}, "
+        f"{bool(money)!r}, {decimals}, _cu_sin, {_cuadre_meta(value_column, agg, dimension, filtered)!r})",
+    ]
+    return lines
+
+
+def _cuadre_pivot_lines(source, value, agg, rows_are_dates, show_percent, row_label, filtered, money):
+    """Lines that leave `_cuadre` for the cross table, over "Filas por"
+    (`_pv_f`, already folded): "otros" is the folded key ("Otros (k)" /
+    "Antes de ... (n meses)", captured in `_cu_otro`), "vacio" the blank key
+    ("(vacío)" / "(sin fecha)"), "neto" the rows left out of the
+    percentages (only when the table computed them), "mostrados" the rest.
+    Values from `_pv_val` (the same numbers the table summed)."""
+    empty = NO_DATE_LABEL if rows_are_dates else EMPTY_GROUP_LABEL
+    decimals = 0 if (money or agg == "count") else 2
+    metric = value if value is not None else COUNT_COLUMN
+    lines = list(_CUADRE_HELPER_LINES)
+    if agg == "mean":
+        lines += ["_cu_num = None", "_cu_sin = 0"]
+    elif agg == "count":
+        lines += ["_cu_num = _pv_val.notna().astype(float)", "_cu_sin = 0"]
+    else:
+        lines += ["_cu_num = _pv_val", "_cu_sin = int(_cu_num.isna().sum())"]
+    if show_percent:
+        lines.append(
+            # The folded key ("Otros (k)" / "Antes de ...") is its own part even
+            # when its total is <= 0: it never counts as a group out of the ranking.
+            f"_cu_neto = [_k for _k in _fuera_f if _k != {empty!r} and _k != _cu_otro] "
+            "if '% del total' in _pv.columns else []"
+        )
+    else:
+        lines.append("_cu_neto = []")
+    motivo = "neto ≤ 0"
+    lines += [
+        "_cu_clase = pd.Series('mostrados', index=_pv_f.index)",
+        "_cu_clase = _cu_clase.mask(_pv_f.isin(_cu_neto).to_numpy(), 'neto')",
+        "if _cu_otro is not None:",
+        "    _cu_clase = _cu_clase.mask((_pv_f == _cu_otro).to_numpy(), 'otros')",
+        f"_cu_clase = _cu_clase.mask((_pv_f == {empty!r}).to_numpy(), 'vacio')",
+        "_cu_etq = {'mostrados': 'Mostrados', "
+        f"'neto': 'Fuera del ranking ({motivo}) (' + str(len(_cu_neto)) + ')', "
+        "'otros': str(_cu_otro), "
+        f"'vacio': {('Sin ' + row_label)!r}}}",
+        "_cuadre = _cu_armar(_cu_clase, _pv_f, _cu_num, _cu_etq, {'otros': _cu_otro_n, 'vacio': 1}, "
+        f"{bool(money)!r}, {decimals}, _cu_sin, {_cuadre_meta(metric, agg, row_label, filtered)!r})",
+    ]
+    return lines
+
+
+def pop_cuadre_line(stdout):
+    """(cuadre dict or None, stdout without any CUADRE_PREFIX line). Every
+    CUADRE line is removed - even one that is not valid JSON or comes with
+    an error - so the raw marker never reaches the screen."""
+    cuadre, rest = None, []
+    for line in (stdout or "").splitlines():
+        if line.strip().startswith(CUADRE_PREFIX):
+            if cuadre is None:
+                try:
+                    cuadre = json.loads(line.strip()[len(CUADRE_PREFIX):])
+                except ValueError:
+                    cuadre = None
+            continue
+        rest.append(line)
+    return (cuadre if isinstance(cuadre, dict) else None), "\n".join(rest)
+
+
+def cuadre_print_line():
+    """Prints `_cuadre` as one CUADRE_PREFIX line (JSON, no NaN)."""
+    return f"print({CUADRE_PREFIX!r} + _cu_json.dumps(_cuadre, ensure_ascii=False))"
+
+
 def _top_n_lines(top_n, agg="sum", announce=None):
     """Folds every group past the first `top_n` into one "Otros (k)" row -
     AFTER _pareto_marker_lines computed '% del total'/'% acumulado' and the
@@ -846,9 +1018,17 @@ def build_summary_code(
     else:
         frame = f"pd.DataFrame({{{value_column!r}: {value_expr}}})"
     composite = " - ".join(columns)
+    # Cuadre al peso (13-2): every row of the (filtered) file in one part,
+    # computed before "Otros" folds the table.
+    cuadre = []
+    if negatives == "separate":
+        cuadre = _cuadre_summary_lines(
+            source, grouping, value_column, agg, top_n, composite, bool(filters), is_money
+        ) + [cuadre_print_line()]
     lines = (
         filter_lines
         + _pareto_marker_lines(source, grouping, value_column, agg=agg, negatives=negatives)
+        + cuadre
         + _top_n_lines(top_n, agg, announce=announce)
         + _pareto_chart_lines(value_column, money=is_money)
         + DISPLAY_HELPER_LINES
@@ -864,7 +1044,7 @@ def build_summary_code(
             # Only for a one-level index: a MultiIndex keeps its level names.
             "if _vista.index.nlevels == 1:",
             "    _vista = _vista.rename_axis(index=None, columns=_vista.index.name)",
-            scratch_cleanup_line(DISPLAY_SCRATCH),
+            scratch_cleanup_line(DISPLAY_SCRATCH + CUADRE_SCRATCH),
             # Bare expression: execution.py captures the cell's LAST
             # expression; popping _vista leaves no copy in the session.
             "globals().pop('_vista')",
@@ -980,7 +1160,7 @@ PIVOT_SCRATCH = (
     "_etq", "_otros", "_gran", "_cuerpo", "_vista", "_c", "_clave", "_norm", "_sin_tz",
     "_a_fecha", "_a_fecha_crudo", "_filtrado", "_f_num", "_f_fecha", "_sin_fecha",
     "_tot_f", "_fuera_f", "_base", "_ok", "_neg", "_g_ok", "_g_clave", "_g_blanco",
-)
+) + CUADRE_SCRATCH
 # Blank keys become "(vacío)" (like the summary); a key equal to one of
 # `_res` gets DATA_SUFFIX so it never collides with the table's own labels.
 _KEY_LINE = (
@@ -994,7 +1174,7 @@ def scratch_cleanup_line(names=PIVOT_SCRATCH):
     return f"[globals().pop(_n, None) for _n in {tuple(names)!r}]"
 
 
-def _axis_lines(target, source, columns, is_date, top, agg, order_name, reserved=(MARGIN_LABEL,)):
+def _axis_lines(target, source, columns, is_date, top, agg, order_name, reserved=(MARGIN_LABEL,), count_name=None):
     """Key + order of one axis of the cross table.
 
     Leaves `target` (a Series of text keys aligned with `source`, already
@@ -1033,6 +1213,7 @@ def _axis_lines(target, source, columns, is_date, top, agg, order_name, reserved
         f"    _otros = 'Otros (' + str(len({order_name}) - {top}) + ')'",
         f"    print({NOTICE_PREFIX!r} + 'Hay ' + str(len({order_name})) + ' valores de ' + {label!r} + "
         f"'; muestro los {top} con más {most} y el resto en «Otros».')",
+        *([f"    {count_name} = len({order_name}) - {top}"] if count_name else []),
         f"    {target} = {target}.where({target}.isin({order_name}[:{top}]), _otros)",
         f"    {order_name} = {order_name}[:{top}] + [_otros]",
     ]
@@ -1157,7 +1338,22 @@ def pivot_lines(
         lines.append(f"_pv_val = pd.to_numeric({source}[{values[0]!r}], errors='coerce')")
     else:
         lines.append(f"_pv_val = pd.to_numeric({source}[{value!r}], errors='coerce')")
-    lines += _axis_lines("_pv_f", source, rows, rows_are_dates, top_rows, agg, "_orden_f")
+    lines += _axis_lines(
+        "_pv_f", source, rows, rows_are_dates, top_rows, agg, "_orden_f", count_name=None if multi else "_cu_otro_n"
+    )
+    if not multi:
+        # The folded key of "Filas por" (before "Columnas por" reuses the
+        # same helper names): the cuadre's "otros" part.
+        if rows_are_dates:
+            lines += [
+                f"_cu_otro = _etq if len(_reales) > {int(top_rows)} else None",
+                f"_cu_otro_n = len(_reales) - {int(top_rows)} if _cu_otro is not None else 0",
+            ]
+        else:
+            lines += [
+                f"_cu_otro = _orden_f[-1] if len(_orden_f) > {int(top_rows)} else None",
+                "_cu_otro_n = _cu_otro_n if _cu_otro is not None else 0",
+            ]
     if multi:
         lines += _multi_value_lines(source, values, agg)
     elif columns:
@@ -1182,8 +1378,14 @@ def pivot_lines(
         f"_pv.index.name = {row_label!r}",
         f"_pv.columns.name = {columns!r}",
     ]
-    if show_percent and agg != "mean" and not multi:
+    percent = show_percent and agg != "mean" and not multi
+    if percent:
         lines += _pivot_percent_lines(row_label, value, rows_are_dates)
+    if not multi:
+        money = value is not None and agg != "count" and _looks_like_money(value)
+        # _filter_lines names the narrowed rows "_filtrado" (only with filters).
+        filtered = source == "_filtrado"
+        lines += _cuadre_pivot_lines(source, value, agg, rows_are_dates, percent, row_label, filtered, money)
     return lines
 
 
@@ -1214,6 +1416,8 @@ def build_pivot_code(
     lines = filter_lines + pivot_lines(
         source, rows, columns, value, agg, top_rows, top_cols, show_percent, date_columns, values=values
     )
+    if not multi:
+        lines.append(cuadre_print_line())
     if multi:
         money_cols = [] if agg == "count" else [v for v in values if _looks_like_money(v)]
         if money_cols and len(money_cols) == len(values) and agg == "sum":

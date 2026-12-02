@@ -234,6 +234,9 @@
           [clickable]="!result.error"
           (cellClick)="onCellClick($event)"
         ></app-cell-result>
+        @if (!result.error) {
+          <app-cuadre-line [cuadre]="result.cuadre" [dimension]="shown.rows" [valueKey]="result.valueColumn ?? null" />
+        }
       }
     </div>
   }

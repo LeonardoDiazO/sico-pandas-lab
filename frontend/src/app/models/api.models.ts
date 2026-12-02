@@ -90,6 +90,53 @@ export interface OutOfRanking {
   filas?: number | null;
 }
 
+// Cuadre al peso (13-2): how the rows and the value of one table add up to
+// the total of the (filtered) file - computed by the backend in the same
+// pandas code as the table and rounded ONCE there (the parts already add up
+// to `total`). The screen only shows it, never sums it.
+export interface CuadreParte {
+  tipo: 'mostrados' | 'neto' | 'otros' | 'vacio';
+  etiqueta: string;
+  grupos: number;
+  filas: number;
+  // null for an average (it does not add up) or a value that is not finite.
+  valor: number | null;
+}
+
+export interface Cuadre {
+  metrica?: string;
+  agg?: Aggregation;
+  dimension?: string;
+  // Filters narrowed the rows ("Total del archivo (con los filtros)").
+  filtrado?: boolean;
+  total: number | null;
+  filas: number;
+  dinero: boolean;
+  decimales: number;
+  // Rows whose value is not a number (they count 0).
+  sinNumero: number;
+  partes: CuadreParte[];
+}
+
+// The summary's cuadre: "Total del archivo = con los filtros + quitado por
+// los filtros", per summed metric.
+export interface CuadreResumenMetrica {
+  metrica: string;
+  dinero: boolean;
+  decimales: number;
+  archivo: number | null;
+  filtrado: number | null;
+  quitado: number | null;
+}
+
+export interface CuadreResumen {
+  filasArchivo: number;
+  filas: number;
+  filasQuitadas: number;
+  conFiltros: boolean;
+  metricas: CuadreResumenMetrica[];
+}
+
 export interface AnalysisBlock {
   // 'pareto' (dimension x métrica ranking) or 'tendencia' (monthly trend).
   // Optional: absent in responses from a backend that predates it.
@@ -111,6 +158,8 @@ export interface AnalysisBlock {
   // Exact pandas code the block ran ("Ver el código").
   codigo?: string;
   resultado: TableResult;
+  // Cuadre al peso (absent on trend blocks and older backends).
+  cuadre?: Cuadre | null;
 }
 
 // Executive-summary counts shown above the block grid - `filas` is null for
@@ -137,6 +186,8 @@ export interface AnalysisSummary {
   limiteAlcanzado?: boolean;
   maxBloques?: number;
   filtros?: ColumnFilter[];
+  // File = filtered + removed by the filters (13-2).
+  cuadre?: CuadreResumen | null;
 }
 
 export interface AutoAnalysisResult {
@@ -265,6 +316,8 @@ export interface TableResult extends CellResult {
   // Several values side by side (one column each), when asked for.
   values?: string[] | null;
   totalLabel?: string;
+  // Cuadre al peso (13-2): absent with several values or the detail view.
+  cuadre?: Cuadre | null;
 }
 
 // Manual builder (paso 4) - one "Armar análisis" request.

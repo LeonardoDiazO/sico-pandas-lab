@@ -308,6 +308,62 @@ def _out_of_ranking_rows(ws, fuera, value_column, styles, money):
         ws.append([_text_cell(ws, label) if isinstance(label, str) else label, v, _plain(reason)])
 
 
+def cuadre_total_label(cuadre):
+    """"Total del archivo" - "(con los filtros)" when filters narrowed it."""
+    return "Total del archivo (con los filtros)" if cuadre.get("filtrado") else "Total del archivo"
+
+
+def cuadre_table_rows(cuadre):
+    """[(Concepto, Filas, Valor)] of a cuadre (table_builder._cu_armar): the
+    total first, then every part with rows - the values already adjusted in
+    the worker, never summed here. Valor is None for an average."""
+    rows = [(cuadre_total_label(cuadre), cuadre.get("filas"), cuadre.get("total"))]
+    for part in cuadre.get("partes") or []:
+        if part.get("filas"):
+            rows.append((part.get("etiqueta"), part.get("filas"), part.get("valor")))
+    return rows
+
+
+def _cuadre_rows(ws, cuadre, styles, money):
+    """The "Cuadre" block under a table: Concepto, Filas, Valor - the same
+    line the screen shows below the table, plus the note on rows whose value
+    is not a number. Returns how many rows were written (0 without a
+    cuadre)."""
+    if not isinstance(cuadre, dict) or not cuadre.get("partes"):
+        return 0
+    # The worker's own flag wins: its values were rounded for it (pesos
+    # without decimals, other numbers with 2).
+    if "dinero" in cuadre:
+        money = bool(cuadre.get("dinero"))
+    number_format = MONEY_FORMAT if money else ("#,##0" if cuadre.get("decimales") == 0 else DECIMAL_FORMAT)
+    ws.append([])
+    title = WriteOnlyCell(ws, value="Cuadre")
+    title.font = styles.total_font
+    ws.append([title])
+    ws.append(_header_row(ws, ["Concepto", "Filas", "Valor"], styles))
+    written = 3
+    for position, (label, rows, value) in enumerate(cuadre_table_rows(cuadre)):
+        concept = _text_cell(ws, _plain(label))
+        count = WriteOnlyCell(ws, value=_plain(rows))
+        count.number_format = "#,##0"
+        amount = WriteOnlyCell(ws, value=_plain(value))
+        if amount.value is not None:
+            amount.number_format = number_format
+        if position == 0:
+            for cell in (concept, count, amount):
+                cell.font = styles.total_font
+        ws.append([concept, count, amount])
+        written += 1
+    missing = cuadre.get("sinNumero") or 0
+    if missing and cuadre.get("agg") == "sum":
+        what = "fila" if missing == 1 else "filas"
+        note = _text_cell(ws, f"{missing} {what} sin número en {cuadre.get('metrica')} (cuentan {'$ 0' if money else '0'}).")
+        note.font = styles.note_font
+        ws.append([note])
+        written += 1
+    return written
+
+
 def _chart_sheet(wb, resumen, label_column, value_column, money, styles, used):
     ws = wb.create_sheet(safe_sheet_name("Gráfica", used))
     top = resumen.head(MAX_CHART_GROUPS)
@@ -409,6 +465,7 @@ def _pivot_sheet(wb, pivot, meta, styles, used):
             cell.border = Border(top=Side(style="thin", color="000000"))
             row.append(cell)
         ws.append(row)
+    _cuadre_rows(ws, meta.get("cuadre"), styles, bool(meta.get("money")))
 
     n = len(body)
     if several:
@@ -499,6 +556,7 @@ def build_export_workbook(
         fuera = resumen_meta.get("fuera")
         if fuera is not None and len(fuera):
             _out_of_ranking_rows(ws, fuera, value_column, styles, value_column in resumen_money)
+        _cuadre_rows(ws, resumen_meta.get("cuadre"), styles, value_column in resumen_money)
 
     if detalle is not None:
         ws = wb.create_sheet(safe_sheet_name("Detalle", used))
@@ -636,6 +694,15 @@ def _board_table(out, frame, block, styles):
             row.append(cell)
         out.append(row)
     return header, body_rows
+
+
+def _board_cuadre(out, block, styles):
+    """The piece's "Cuadre" block under its table (see _cuadre_rows), keeping
+    the row counter in step."""
+    cuadre = block.get("cuadre")
+    if not isinstance(cuadre, dict):
+        return
+    out.row += _cuadre_rows(out.ws, cuadre, styles, bool(block.get("money")))
 
 
 def _board_chart(ws, frame, block, header_row, body_rows):
@@ -788,6 +855,7 @@ def build_board_workbook(
                     note_cell.font = styles.note_font
                     out.append([note_cell])
                 header_row, body_rows = _board_table(out, frame, block, styles)
+                _board_cuadre(out, block, styles)
                 if block["kind"] == "chart":
                     chart = _board_chart(ws, frame, block, header_row, body_rows)
                     if chart is not None:

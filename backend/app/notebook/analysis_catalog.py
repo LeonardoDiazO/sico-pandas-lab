@@ -32,6 +32,7 @@ from app.notebook.semantic_classifier import ROLE_DIMENSION, ROLE_FECHA, ROLE_ME
 from app.notebook.table_builder import (
     AGG_LABELS,
     AGGREGATIONS,
+    pop_cuadre_line,
     OUT_OF_RANKING_PREFIX,
     PIVOT_SCRATCH,
     _filter_lines,
@@ -260,18 +261,33 @@ def _by_readability(usable):
     return sorted(usable, key=lambda item: 0 if low <= item[1] <= high else 1)
 
 
-def filtered_totals(session_id, manager, variable, metrics, filters):
+def filtered_totals(session_id, manager, variable, metrics, filters, archivo=None):
     """(rows, {metric: net total}) over the filtered rows - the dashboard's
-    KPIs. (None, {}) when the worker can't answer."""
+    KPIs. (None, {}) when the worker can't answer.
+
+    `archivo` (optional dict, cuadre 13-2) is filled with the same figures
+    over the WHOLE file - "filasArchivo" and "totalesArchivo" - computed in
+    the same cell with the same expression, so "total del archivo = con los
+    filtros + quitado por los filtros" adds up."""
     filter_lines, source = _filter_lines(variable, filters or [])
+
+    def totals_expr(frame):
+        return (
+            f"{{_m: _tot(float(pd.to_numeric({frame}[_m], errors='coerce').sum())) "
+            f"for _m in {list(metrics)!r}}}"
+        )
+
     code = "\n".join(
         filter_lines
         + [
             "import json as _json",
             "_tot = lambda _x: _x if np.isfinite(_x) else None",
-            f"print({TOTALS_PREFIX!r} + _json.dumps({{'filas': int(len({source})), 'totales': "
-            f"{{_m: _tot(float(pd.to_numeric({source}[_m], errors='coerce').sum())) for _m in {list(metrics)!r}}}}}))",
-            scratch_cleanup_line(PIVOT_SCRATCH + ("_json", "_tot")),
+            f"_tt = {totals_expr(source)}",
+            # Without filters the whole file is the same frame: no second pass.
+            f"print({TOTALS_PREFIX!r} + _json.dumps({{'filas': int(len({source})), 'totales': _tt, "
+            f"'filasArchivo': int(len({variable})), "
+            f"'totalesArchivo': {'_tt' if source == variable else totals_expr(variable)}}}))",
+            scratch_cleanup_line(PIVOT_SCRATCH + ("_json", "_tot", "_tt")),
         ]
     )
     result = manager.execute(session_id, code)
@@ -279,6 +295,10 @@ def filtered_totals(session_id, manager, variable, metrics, filters):
     if not isinstance(data, dict) or not isinstance(data.get("filas"), int):
         return None, {}
     totals = data.get("totales") if isinstance(data.get("totales"), dict) else {}
+    if archivo is not None and isinstance(data.get("filasArchivo"), int):
+        archivo["filasArchivo"] = data["filasArchivo"]
+        file_totals = data.get("totalesArchivo")
+        archivo["totalesArchivo"] = file_totals if isinstance(file_totals, dict) else {}
     return data["filas"], totals
 
 
@@ -421,8 +441,14 @@ def build_catalog(session_id, manager, variable, classifications, report=None, f
             code = build_summary_code(variable, [dim], metric, filters=filters, agg=agg, top_n=top_n)
             codigo, resultado = _run_block(session_id, manager, title, code, filters)
             insight, fuera = None, []
-            if not resultado.get("error"):
-                insight, fuera, _rest = _split_stdout(resultado.get("stdout"))
+            # The CUADRE line leaves stdout even when the cell failed.
+            cuadre, stdout = pop_cuadre_line(resultado.get("stdout"))
+            if resultado.get("error"):
+                cuadre = None
+                if resultado.get("stdout") is not None:
+                    resultado = {**resultado, "stdout": stdout}
+            else:
+                insight, fuera, _rest = _split_stdout(stdout)
                 resultado = {
                     **resultado,
                     "stdout": None,
@@ -444,6 +470,7 @@ def build_catalog(session_id, manager, variable, classifications, report=None, f
                     "gruposRanking": grupos,
                     "codigo": codigo,
                     "resultado": resultado,
+                    "cuadre": cuadre,
                 }
             )
         if limit_hit:

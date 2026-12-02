@@ -33,6 +33,15 @@
         </div>
       </dl>
 
+      @if (cuadreLines.length > 0) {
+        <div class="cuadre-resumen" role="note" aria-label="Cuadre con el total del archivo">
+          @for (line of cuadreLines; track $index) {
+            <p class="tabular-nums">{{ line }}</p>
+          }
+          <p class="cuadre-hint">Cada tarjeta cuadra contra este total.</p>
+        </div>
+      }
+
       @if (omitidas.length > 0 || repetidas.length > 0 || textoLibre.length > 0 || resumen.limiteAlcanzado) {
         <div class="notice" role="note">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 8v5" /><path d="M12 16.5v.01" /></svg>

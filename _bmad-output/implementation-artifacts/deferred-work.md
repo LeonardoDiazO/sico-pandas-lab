@@ -28,3 +28,15 @@
 - source_spec: `epic-13-contadora/stories/13-1-ver-las-filas-detras-de-una-cifra.md`
   summary: test_chart_builder (heatmap) falla en local con «'DataFrame' object has no attribute 'map'».
   evidence: chart_builder.py no cambió en 13-1; DataFrame.map existe desde pandas 2.1 y el Python local tiene una versión anterior (revisar requirements vs entorno local).
+
+- source_spec: `epic-13-contadora/stories/13-2-cuadre-visible-al-peso.md`
+  summary: El cuadre del resumen del paso 3 («Total del archivo = con los filtros + quitado por los filtros») no sale en ninguna exportación (ni en la hoja «Filtros» del Excel).
+  evidence: Revisión 13-2, hallazgo B6; el spec pide el bloque Cuadre bajo cada tabla (resumen, tabla cruzada, tablero), no el del resumen del paso 3.
+
+- source_spec: `epic-13-contadora/stories/13-2-cuadre-visible-al-peso.md`
+  summary: Ninguna prueba muestra la línea de cuadre en el PDF ni en la imagen del tablero.
+  evidence: Revisión 13-2, hallazgo B8; usan la misma plantilla de pieza que Presentar (sí probado), pero no hay arnés de captura en las pruebas.
+
+- source_spec: `epic-13-contadora/stories/13-2-cuadre-visible-al-peso.md`
+  summary: Dejar una carpeta local durable con los .xls reales de prueba y apuntar ahí `SICO_PRUEBA_XLS_DIR`; sin ella `test_cuadre_con_los_archivos_reales` se salta (ahora lo dice).
+  evidence: Revisión 13-2, hallazgo V2; los archivos son datos del cliente y no van al repo.

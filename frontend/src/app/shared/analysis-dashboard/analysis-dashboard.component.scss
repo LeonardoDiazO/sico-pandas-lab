@@ -273,3 +273,20 @@
     }
   }
 }
+
+// Cuadre al peso (13-2): a quiet line under the summary figures.
+.cuadre-resumen {
+  margin: 8px 0 12px;
+
+  p {
+    margin: 0;
+    font-size: 0.8rem;
+    line-height: 1.45;
+    color: var(--ink-muted);
+    overflow-wrap: anywhere;
+  }
+
+  .cuadre-hint {
+    font-style: italic;
+  }
+}

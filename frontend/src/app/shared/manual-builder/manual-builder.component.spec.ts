@@ -6,6 +6,7 @@ import { TestBed } from '@angular/core/testing';
 import { ExcelProfileColumn, ManualFilter } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
 import { setMoneyColumns } from '../money-format';
+import { SharedModule } from '../shared-module';
 import { ManualBuilderComponent } from './manual-builder.component';
 
 const COLUMNS: ExcelProfileColumn[] = [
@@ -529,5 +530,67 @@ describe('ManualBuilderComponent: "Ver las filas"', () => {
   it('nothing is asked while there is no result', () => {
     c.onChartPick({ label: 'Ana', series: null });
     expect(asked).toEqual([]);
+  });
+});
+
+describe('ManualBuilderComponent: cuadre al peso (13-2)', () => {
+  const cuadre = {
+    total: 400,
+    filas: 6,
+    dinero: true,
+    decimales: 0,
+    sinNumero: 0,
+    partes: [
+      { tipo: 'mostrados' as const, etiqueta: 'Mostrados', grupos: 2, filas: 5, valor: 400 },
+      { tipo: 'vacio' as const, etiqueta: 'Sin Vendedor', grupos: 1, filas: 1, valor: 0 },
+    ],
+  };
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      imports: [SharedModule],
+      providers: [provideHttpClient(), provideHttpClientTesting()],
+    });
+  });
+
+  afterEach(() => {
+    TestBed.inject(HttpTestingController).match(() => true);
+    setMoneyColumns(null);
+  });
+
+  function buildWith(data: object): HTMLElement {
+    const fixture = TestBed.createComponent(ManualBuilderComponent);
+    const c = fixture.componentInstance;
+    c.profile = { variable: 'df', columns: COLUMNS };
+    c.ngOnChanges({ profile: new SimpleChange(null, c.profile, true) });
+    c.rowsBy = 'Vendedor';
+    c.build();
+    TestBed.inject(HttpTestingController)
+      .expectOne((r) => r.url.endsWith('/summary-table'))
+      .flush(
+        ok({
+          valueColumn: 'Saldo',
+          result_records: [
+            { Vendedor: 'Ana', Saldo: '$ 300', '% del total': 75, '% acumulado': 75, '80/20': '✓' },
+            { Vendedor: 'Luis', Saldo: '$ 100', '% del total': 25, '% acumulado': 100, '80/20': '' },
+          ],
+          ...data,
+        }),
+      );
+    fixture.detectChanges();
+    const host = fixture.nativeElement as HTMLElement;
+    fixture.destroy();
+    return host;
+  }
+
+  it('shows the line under the table when the backend sends a cuadre', () => {
+    const host = buildWith({ cuadre });
+    const text = host.querySelector('app-cuadre-line [role="note"]')?.textContent?.replace(/\s+/g, ' ') ?? '';
+    expect(text).toContain('Total del archivo $ 400 · 6 filas');
+    expect(text).toContain('Sin Vendedor $ 0 · 1 fila');
+  });
+
+  it('shows no line without a cuadre (several values, older backend)', () => {
+    expect(buildWith({}).querySelector('app-cuadre-line [role="note"]')).toBeNull();
   });
 });

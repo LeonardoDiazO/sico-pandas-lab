@@ -1450,7 +1450,8 @@ def test_export_excel_cross_table_matches_screen(client):
     header = [c.value for c in ws[1]]
     assert header[0] == "Nombre vendedor" and "Otros (3)" in header and "Total general" in header
     assert header[-2:] == ["% del total", "% acumulado"]
-    last = ws.max_row
+    # The "Cuadre" block (13-2) goes under the table: find its totals row.
+    last = next(r for r in range(1, ws.max_row + 1) if ws.cell(row=r, column=1).value == "Total general")
     assert last == 23  # header + 20 + Otros + Total general
     assert ws.cell(row=last, column=1).value == "Total general"
     total_col = header.index("Total general") + 1
@@ -1459,10 +1460,19 @@ def test_export_excel_cross_table_matches_screen(client):
     assert ws.cell(row=2, column=total_col).number_format == '"$ "#,##0'
     assert ws.cell(row=2, column=len(header) - 1).number_format == "0.0%"
     # Same numbers as the screen
-    screen = client.post(
+    screen_data = client.post(
         "/api/notebook/pivot-table",
         json={**{k: v for k, v in payload.items() if k != "groupColumns"}, "rows": ["Nombre vendedor"]},
-    ).get_json()["data"]["result_records"]
+    ).get_json()["data"]
+    screen = screen_data["result_records"]
+    # The route sends the screen's cuadre to the "Cuadre" block of the sheet.
+    cuadre = screen_data["cuadre"]
+    at = next(r for r in range(1, ws.max_row + 1) if ws.cell(row=r, column=1).value == "Cuadre")
+    assert [ws.cell(row=at + 2, column=c).value for c in (1, 2, 3)] == [
+        "Total del archivo (con los filtros)", cuadre["filas"], cuadre["total"]
+    ]
+    parts = [ws.cell(row=at + 3 + i, column=1).value for i in range(len(cuadre["partes"]))]
+    assert parts == [p["etiqueta"] for p in cuadre["partes"]]
     first_label = ws.cell(row=2, column=1).value
     assert screen[0]["Nombre vendedor"] == first_label
     on_screen = int(screen[0]["Total general"].replace("$ ", "").replace(".", ""))
@@ -1490,7 +1500,7 @@ def test_export_excel_summary_follows_top_n_and_percent_choice(client):
     )
     wb = load_workbook(io.BytesIO(response.data))
     resumen = wb["Resumen"]
-    assert [c.value for c in resumen[1]] == ["Nombre vendedor", "Saldo"]
+    assert [c.value for c in resumen[1]][:2] == ["Nombre vendedor", "Saldo"]
     assert resumen.cell(row=7, column=1).value == "Otros (20)"
     assert resumen.cell(row=8, column=1).value == "Total"
     assert len(wb["Gráfica"]._charts) == 1
@@ -1599,7 +1609,8 @@ def test_export_excel_count_rows_without_value(client):
     ).data))
     ws = cross["Tabla cruzada"]
     header = [c.value for c in ws[1]]
-    assert ws.cell(row=ws.max_row, column=header.index("Total general") + 1).value == 30
+    total_row = next(r for r in range(1, ws.max_row + 1) if ws.cell(row=r, column=1).value == "Total general")
+    assert ws.cell(row=total_row, column=header.index("Total general") + 1).value == 30
 
 
 # --- Mi tablero (paso 4) -----------------------------------------------------
@@ -2008,3 +2019,114 @@ def test_export_excel_with_group_filter_lists_the_group(client):
     assert wb["Datos"].max_row == 1 + 1  # C0 in February with Kilos >= 2: one row (Kilos 5)
     filtros = [row[0].value for row in wb["Filtros"].iter_rows()]
     assert "Cliente = C0" in filtros and "Fecha: 2026-02" in filtros
+
+
+# --- Cuadre al peso (historia 13-2) -------------------------------------------
+
+
+def _cierra(cuadre, filas, total):
+    assert cuadre["filas"] == filas and cuadre["total"] == total
+    assert sum(p["filas"] for p in cuadre["partes"]) == filas
+    if total is not None:
+        assert sum(p["valor"] for p in cuadre["partes"]) == total
+
+
+def test_summary_and_pivot_routes_return_the_cuadre(client):
+    _upload_aging(client)
+    summary = client.post(
+        "/api/notebook/summary-table",
+        json={"variable": "df", "columns": ["Nombre vendedor"], "valueColumn": "Saldo", "topN": 1},
+    ).get_json()["data"]
+    _cierra(summary["cuadre"], 5, 210)
+    assert [p["tipo"] for p in summary["cuadre"]["partes"]] == ["mostrados", "otros"]
+    assert "CUADRE=" not in (summary.get("stdout") or "")
+    pivot = client.post(
+        "/api/notebook/pivot-table",
+        json={"variable": "df", "rows": ["Nombre vendedor"], "columnsBy": "Zona", "valueColumn": "Saldo",
+              "filters": [{"column": "Zona", "values": ["Sur"]}]},
+    ).get_json()["data"]
+    assert pivot["cuadre"]["filtrado"] is True
+    _cierra(pivot["cuadre"], 3, 40)
+
+
+def test_no_cuadre_in_detail_or_several_values(client):
+    _upload_aging(client)
+    detail = client.post(
+        "/api/notebook/summary-table",
+        json={"variable": "df", "columns": ["Nombre vendedor"], "valueColumn": "Saldo", "detail": True},
+    ).get_json()["data"]
+    assert "cuadre" not in detail
+    several = client.post(
+        "/api/notebook/pivot-table",
+        json={"variable": "df", "rows": ["Nombre vendedor"], "values": _AGING, "agg": "sum"},
+    ).get_json()["data"]
+    assert "cuadre" not in several
+
+
+def test_auto_analysis_cards_and_summary_carry_the_cuadre(client):
+    _upload_aging(client)
+    classifications = [
+        {"name": "Nombre vendedor", "role": "dimension"},
+        {"name": "Zona", "role": "dimension"},
+        {"name": "Saldo", "role": "metrica"},
+    ]
+    data = client.post(
+        "/api/notebook/auto-analysis",
+        json={"classifications": classifications, "filters": [{"column": "Zona", "values": ["Sur"]}]},
+    ).get_json()["data"]
+    for block in data["bloques"]:
+        if block["tipo"] == "pareto":
+            _cierra(block["cuadre"], 3, 40)
+    cuadre = data["resumen"]["cuadre"]
+    assert (cuadre["filasArchivo"], cuadre["filas"], cuadre["filasQuitadas"], cuadre["conFiltros"]) == (5, 3, 2, True)
+    assert cuadre["metricas"] == [
+        {"metrica": "Saldo", "dinero": True, "decimales": 0, "archivo": 210, "filtrado": 40, "quitado": 170}
+    ]
+
+
+def test_export_excel_summary_and_board_have_the_cuadre_block(client):
+    from openpyxl import load_workbook
+
+    _upload_aging(client)
+    response = client.post(
+        "/api/notebook/export-excel",
+        json={"variable": "df", "groupColumns": ["Nombre vendedor"], "valueColumn": "Saldo", "agg": "sum"},
+    )
+    assert response.status_code == 200
+    rows = [r for r in load_workbook(io.BytesIO(response.data))["Resumen"].iter_rows(values_only=True)]
+    at = next(i for i, r in enumerate(rows) if r and r[0] == "Cuadre")
+    assert rows[at + 2][:3] == ("Total del archivo", 5, 210)
+    response = client.post(
+        "/api/notebook/export-excel",
+        json={
+            "variable": "df",
+            "pieces": [
+                {"kind": "table", "title": "Tabla", "groupColumns": ["Nombre vendedor"], "columnsBy": "Zona",
+                 "valueColumn": "Saldo", "agg": "sum"},
+                {"kind": "chart", "title": "Gráfica", "groupColumns": ["Nombre vendedor"], "valueColumn": "Saldo",
+                 "agg": "sum", "chart": "pareto"},
+                {"kind": "kpi", "title": "Cifra", "groupColumns": ["Nombre vendedor"], "valueColumn": "Saldo",
+                 "agg": "sum"},
+                # Several values side by side: no cuadre either.
+                {"kind": "table", "title": "Varios", "groupColumns": ["Nombre vendedor"], "values": _AGING,
+                 "agg": "sum"},
+            ],
+        },
+    )
+    assert response.status_code == 200
+    values = [r[0] for r in load_workbook(io.BytesIO(response.data))["Tablero"].iter_rows(values_only=True) if r]
+    assert "Varios" in values
+    assert values.count("Cuadre") == 2
+
+
+def test_pop_cuadre_strips_the_line_even_with_an_error_and_rounds_half_up():
+    from app.notebook.routes import _pop_cuadre, _round_once
+
+    ok = {'stdout': 'a' + chr(10) + 'CUADRE={"total": 3}', 'error': None}
+    assert _pop_cuadre(ok) == {'total': 3} and ok['stdout'] == 'a'
+    failed = {'stdout': 'CUADRE={"total": 3}' + chr(10) + 'b', 'error': 'KeyError'}
+    assert _pop_cuadre(failed) is None and failed['stdout'] == 'b'
+    broken = {'stdout': 'CUADRE={roto', 'error': None}
+    assert _pop_cuadre(broken) is None and broken['stdout'] == ''
+    assert _round_once(2.5, 0) == 3 and _round_once(0.125, 2) == 0.13
+    assert _round_once(float('nan'), 0) is None

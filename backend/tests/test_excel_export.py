@@ -383,3 +383,93 @@ def test_board_several_values_keep_their_columns_and_grouped_bars():
     chart = ws._charts[0]
     assert chart.grouping == "clustered" and len(chart.series) == 3
     assert chart.y_axis.title is None  # not "Corriente": the legend names each value
+
+
+# --- Cuadre al peso (historia 13-2) -------------------------------------------
+
+
+def _cuadre(filtrado=False, agg="sum", sin=0):
+    return {
+        "metrica": "Total", "agg": agg, "dimension": "Cliente", "filtrado": filtrado,
+        "total": 12345679401 if agg != "mean" else None, "filas": 4, "dinero": True, "decimales": 0, "sinNumero": sin,
+        "partes": [
+            {"tipo": "mostrados", "etiqueta": "Mostrados", "grupos": 2, "filas": 2,
+             "valor": 12345679901 if agg != "mean" else None},
+            {"tipo": "neto", "etiqueta": "Fuera del ranking (neto ≤ 0) (1)", "grupos": 1, "filas": 1,
+             "valor": -500 if agg != "mean" else None},
+            {"tipo": "vacio", "etiqueta": "Sin Cliente", "grupos": 1, "filas": 1, "valor": 0 if agg != "mean" else None},
+        ],
+    }
+
+
+def _cuadre_block(ws):
+    rows = [[c.value for c in row] for row in ws.iter_rows()]
+    start = next(i for i, r in enumerate(rows) if r and r[0] == "Cuadre")
+    return rows[start + 1:]
+
+
+def test_summary_sheet_has_the_cuadre_block_with_the_adjusted_values():
+    meta = {"label_column": "Cliente", "value_column": "Total", "agg": "sum", "overall": 1.0,
+            "cuadre": _cuadre(filtrado=True, sin=1)}
+    ws = _book(resumen_meta=meta)["Resumen"]
+    block = _cuadre_block(ws)
+    assert block[0][:3] == ["Concepto", "Filas", "Valor"]
+    assert block[1][:3] == ["Total del archivo (con los filtros)", 4, 12345679401]
+    assert block[2][:3] == ["Mostrados", 2, 12345679901]
+    assert block[3][:3] == ["Fuera del ranking (neto ≤ 0) (1)", 1, -500]
+    assert block[4][:3] == ["Sin Cliente", 1, 0]
+    # The same words as the screen: pesos say "$ 0".
+    assert block[5][0] == "1 fila sin número en Total (cuentan $ 0)."
+    assert sum(r[1] for r in block[2:5]) == block[1][1]
+    assert sum(r[2] for r in block[2:5]) == block[1][2]
+
+
+def test_cuadre_format_follows_the_worker_flag_not_the_caller():
+    """A cuadre rounded with 2 decimals (not money for the worker) keeps its
+    cents even if the caller marked the column as money - and vice versa."""
+    cuadre = {**_cuadre(), "dinero": False, "decimales": 2, "total": 10.5,
+              "partes": [{"tipo": "mostrados", "etiqueta": "Mostrados", "grupos": 1, "filas": 4, "valor": 10.5}]}
+    meta = {"label_column": "Cliente", "value_column": "Total", "agg": "sum", "overall": 1.0, "cuadre": cuadre}
+    ws = _book(resumen_meta=meta)["Resumen"]
+    rows = list(ws.iter_rows())
+    start = next(i for i, r in enumerate(rows) if r[0].value == "Cuadre")
+    assert rows[start + 2][2].value == 10.5
+    assert rows[start + 2][2].number_format == "#,##0.00"
+    pesos = {**_cuadre(), "dinero": True}
+    ws = _book(resumen_meta={**meta, "cuadre": pesos})["Resumen"]
+    rows = list(ws.iter_rows())
+    start = next(i for i, r in enumerate(rows) if r[0].value == "Cuadre")
+    assert rows[start + 2][2].number_format.startswith('"$ "')
+
+
+def test_average_cuadre_has_rows_only_and_no_cuadre_means_no_block():
+    meta = {"label_column": "Cliente", "value_column": "Total", "agg": "mean", "overall": 1.0,
+            "cuadre": _cuadre(agg="mean")}
+    block = _cuadre_block(_book(resumen_meta=meta)["Resumen"])
+    assert block[1][:3] == ["Total del archivo", 4, None]
+    plain = _book()["Resumen"]
+    assert "Cuadre" not in [row[0].value for row in plain.iter_rows()]
+
+
+def test_cross_table_and_board_pieces_carry_the_cuadre():
+    wb = load_workbook(
+        io.BytesIO(
+            build_export_workbook(
+                _datos(),
+                pivot=_pivot_frame(),
+                pivot_meta={"columns_by": "Zona", "value_column": "Saldo", "agg": "sum", "money": True,
+                            "total_label": "Total general", "cuadre": _cuadre()},
+                style=_STYLE,
+                money_columns=["Total"],
+            )
+        )
+    )
+    block = _cuadre_block(wb["Tabla cruzada"])
+    assert block[1][:3] == ["Total del archivo", 4, 12345679401]
+    board = _board([
+        _piece("table", "Tabla", frame=_pivot_frame(), pivot=True, columns_by="Zona", cuadre=_cuadre()),
+        _piece("chart", "Gráfica", frame=_months_frame(), pivot=True, chart="tendencia", cuadre=_cuadre()),
+    ])["Tablero"]
+    values = _rows(board)
+    assert values.count("Cuadre") == 2
+    assert values.count("Total del archivo") == 2

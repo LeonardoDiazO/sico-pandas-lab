@@ -116,4 +116,47 @@ describe('formatPct', () => {
     const trend = make(foldedBlock({ tipo: 'tendencia' }));
     expect(trend.canOpenRows(trend.rows[0])).toBeFalse();
   });
+
+  describe('cuadre al peso (13-2)', () => {
+    const cuadre = {
+      total: 50001,
+      filas: 120,
+      dinero: true,
+      decimales: 0,
+      sinNumero: 0,
+      partes: [
+        { tipo: 'mostrados' as const, etiqueta: 'Mostrados', grupos: 10, filas: 30, valor: 9951 },
+        { tipo: 'otros' as const, etiqueta: 'Otros (80)', grupos: 80, filas: 80, valor: 40000 },
+        { tipo: 'vacio' as const, etiqueta: 'Sin Cliente', grupos: 1, filas: 10, valor: 50 },
+      ],
+    };
+
+    it('the card total is what its table shows (Mostrados + Otros) from the backend, not a sum of the rounded rows', () => {
+      const c = make(foldedBlock({ cuadre }));
+      expect(c.total).toBe(49951);
+      // Two decimals: exact sum of the adjusted parts (no 0,1 + 0,2 drift).
+      const dec = make(
+        foldedBlock({
+          cuadre: {
+            ...cuadre,
+            dinero: false,
+            decimales: 2,
+            total: 0.3,
+            partes: [
+              { tipo: 'mostrados' as const, etiqueta: 'Mostrados', grupos: 1, filas: 1, valor: 0.1 },
+              { tipo: 'otros' as const, etiqueta: 'Otros (2)', grupos: 2, filas: 2, valor: 0.2 },
+            ],
+          },
+        }),
+      );
+      expect(dec.total).toBe(0.3);
+      // Without a cuadre (older backend) it still adds the rows on screen.
+      expect(make(foldedBlock()).total).toBe(49955);
+    });
+
+    it('an average has no card total', () => {
+      const c = make(foldedBlock({ agg: 'mean', cuadre: { ...cuadre, total: null } }));
+      expect(c.total).toBeNull();
+    });
+  });
 });

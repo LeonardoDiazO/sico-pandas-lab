@@ -185,7 +185,23 @@ export class AnalysisBlockComponent implements OnChanges {
     return this.bloque?.vitales ?? this.rows.filter((r) => r.vital).length;
   }
 
-  get total(): number {
+  // The card's total: what its table shows - the "Mostrados" groups plus the
+  // "Otros (k)" row - taken from the backend's cuadre (exact, rounded once and
+  // already adjusted, so the sum is exact) - never a sum of already-rounded
+  // rows. An average has no total (null). Without a cuadre (older backend),
+  // the previous sum.
+  get total(): number | null {
+    const cuadre = this.bloque?.cuadre;
+    if (cuadre && Array.isArray(cuadre.partes)) {
+      if ((this.bloque.agg ?? 'sum') === 'mean' || cuadre.total === null) {
+        return null;
+      }
+      const decimals = Math.max(0, Math.min(cuadre.decimales ?? 0, 4));
+      const units = cuadre.partes
+        .filter((p) => p.tipo === 'mostrados' || p.tipo === 'otros')
+        .reduce((sum, p) => sum + Math.round((p.valor ?? 0) * 10 ** decimals), 0);
+      return units / 10 ** decimals;
+    }
     return this.rows.reduce((sum, r) => (Number.isFinite(r.value) ? sum + r.value : sum), 0);
   }
 

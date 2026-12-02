@@ -542,6 +542,43 @@ describe('DashboardBoardComponent (rendered)', () => {
     fixture.destroy();
   });
 
+  it('a table piece shows its cuadre line under it (also when presenting); a figure piece does not', () => {
+    const store = TestBed.inject(BoardStoreService);
+    store.start(PROFILE, false);
+    store.add({ kind: 'table', title: 'Saldo por vendedor', selection: SUMMARY });
+    store.add({ kind: 'kpi', title: 'Total', selection: { ...SUMMARY, group: null } });
+    const fixture = TestBed.createComponent(DashboardBoardComponent);
+    fixture.componentInstance.profile = PROFILE;
+    fixture.componentInstance.narrow = false;
+    fixture.detectChanges();
+    const cuadre = {
+      total: 400,
+      filas: 6,
+      dinero: true,
+      decimales: 0,
+      sinNumero: 0,
+      partes: [
+        { tipo: 'mostrados' as const, etiqueta: 'Mostrados', grupos: 2, filas: 5, valor: 450 },
+        { tipo: 'neto' as const, etiqueta: 'Fuera del ranking (neto ≤ 0) (1)', grupos: 1, filas: 1, valor: -50 },
+      ],
+    };
+    const [table, kpi] = store.pieces;
+    const st = fixture.componentInstance.state(table.id);
+    st.result = { result_html: '<table class="dataframe"></table>', cuadre } as never;
+    const kst = fixture.componentInstance.state(kpi.id);
+    kst.result = { result_html: '', cuadre } as never;
+    kst.kpi = 400;
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    const lines = host.querySelectorAll('.piece-cuadre [role="note"]');
+    expect(lines.length).toBe(1);
+    expect(lines[0].textContent!.replace(/\s+/g, ' ')).toContain('Fuera del ranking (neto ≤ 0) (1) $ -50 · 1 fila');
+    fixture.componentRef.setInput('presenting', true);
+    fixture.detectChanges();
+    expect(host.querySelectorAll('.piece-cuadre [role="note"]').length).toBe(1);
+    fixture.destroy();
+  });
+
   it('presenting stretches the rows to the screen height and leaving restores them', () => {
     const store = TestBed.inject(BoardStoreService);
     store.start(PROFILE, false);

@@ -1,0 +1,35 @@
+// A block that keeps its height inside a flex piece of the board (it stays
+// under the chart/table, also in the PDF/image and in Presentar).
+:host {
+  display: block;
+  flex: none;
+}
+
+// A quiet line under the table: it backs the figures, it does not compete
+// with them (and never takes the conditional formatting of the table).
+.cuadre {
+  margin-top: 6px;
+}
+
+.cuadre-line,
+.cuadre-note {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+
+.cuadre-line strong {
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.cuadre-part {
+  white-space: nowrap;
+}
+
+.cuadre-note {
+  margin-top: 2px;
+  font-style: italic;
+}

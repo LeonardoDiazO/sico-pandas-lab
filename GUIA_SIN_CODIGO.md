@@ -186,6 +186,43 @@ tarjetas de tendencia por mes del paso 3 y las notas no abren filas. Con
 **Presentar**, la ventana se abre encima y **Esc** la cierra sin salir de la
 presentación.
 
+### El cuadre al peso
+
+Debajo de cada tarjeta del paso 3, de cada tabla o gráfica que armes y de cada
+pieza del tablero hay una línea que muestra que las cifras suman el total del
+archivo, sin que se pierda un peso:
+
+«Total del archivo $ 427.576.949 · 519 filas = Mostrados $ A · a filas + Fuera
+del ranking (neto ≤ 0) (3) $ B · b filas + Otros (12) $ C · c filas + Sin Subzona
+$ D · d filas»
+
+- **Mostrados**: los grupos que ves uno por uno en la tabla.
+- **Fuera del ranking**: los grupos con neto cero o negativo que salieron del 80/20.
+  En una tabla cruzada esta parte solo sale cuando la tabla muestra los %.
+- **Otros** (o **Antes de …** en una tabla por meses): los grupos que la tabla
+  junta en una sola fila.
+- El «total» de la tarjeta es lo que muestra su tabla: Mostrados más la fila
+  Otros. El botón Top 5 / Top 10 de la tarjeta solo cambia lo que se dibuja; no
+  cambia ni el total ni el cuadre.
+- **Sin ‹columna›**: las filas que no tienen dato en la columna por la que agrupas.
+- Si hay filtros dice «Total del archivo (con los filtros)».
+- Si alguna fila no trae un número en la columna de valor, se avisa: «4 filas sin
+  número en Saldo (cuentan $ 0)».
+- Con **Promedio** la línea solo cuadra filas (un promedio no se suma); con
+  **Contar filas** cuadra el conteo, sin $.
+
+Las cifras se redondean una sola vez (pesos sin decimales, otros números con 2) y
+las partes se ajustan para que sumen exactamente el total. El resumen de arriba
+trae una línea por cada columna que se suma, por ejemplo «Total del archivo
+(Saldo) $ 427.576.949 · 519 filas = con los filtros $ 306.378.857 · 386 filas +
+quitado por los filtros $ 121.198.092 · 133 filas» (sin filtros solo la primera
+parte), y cada tarjeta cuadra contra ese total. Las columnas que se promedian o
+se cuentan no tienen esa línea. La misma línea de cada tabla sale en el PDF, la
+imagen y **Presentar**; en Excel va un bloque **Cuadre** (Concepto, Filas, Valor)
+debajo de cada tabla, con las mismas cifras. No hay cuadre con varios valores
+a la vez, en el modo detalle, en la tendencia por mes ni en las cifras o notas
+del tablero.
+
 ---
 
 ## Preguntas frecuentes

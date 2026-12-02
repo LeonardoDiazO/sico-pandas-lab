@@ -7,8 +7,10 @@
           @if (isTrend) {
             {{ rows.length }} {{ rows.length === 1 ? 'mes' : 'meses' }}
           } @else {
-            {{ bloque.valoresDistintos ?? rows.length }} {{ (bloque.valoresDistintos ?? rows.length) === 1 ? 'categoría' : 'categorías' }} · total
-            <strong>{{ formatValue(total, bloque.metrica) }}</strong>
+            {{ bloque.valoresDistintos ?? rows.length }} {{ (bloque.valoresDistintos ?? rows.length) === 1 ? 'categoría' : 'categorías' }}
+            @if (total !== null) {
+              · total <strong>{{ formatValue(total, bloque.metrica) }}</strong>
+            }
           }
         </p>
         @for (note of outOfRankingNotes; track $index) {
@@ -158,6 +160,10 @@
           }
         </ul>
       </div>
+    }
+
+    @if (!isTrend) {
+      <app-cuadre-line [cuadre]="bloque.cuadre" [dimension]="bloque.dimension" [valueKey]="bloque.metrica" />
     }
 
     @if (bloque.resultado.explanation) {

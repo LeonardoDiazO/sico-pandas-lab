@@ -369,3 +369,96 @@ def test_structure_code_measures_a_real_dataframe_and_leaves_nothing_behind():
     assert data["info"]["Detalle"]["largo"] > 40
     assert data["info"]["Zn"]["numerico"] == pytest.approx(1.0)
     assert {k for k in namespace if k.startswith("_")} == before
+
+
+# --- Cuadre al peso (historia 13-2) -------------------------------------------
+
+
+def test_block_lifts_the_cuadre_out_of_stdout():
+    cuadre = (
+        'CUADRE={"total": 300, "filas": 4, "dinero": true, "decimales": 0, "sinNumero": 0, '
+        '"partes": [{"tipo": "mostrados", "etiqueta": "Mostrados", "grupos": 2, "filas": 4, "valor": 300}]}'
+    )
+    manager = _FakeManager(
+        unique_counts={"Vendedor": 5},
+        stdout="3 de 5 vendedores concentran el 82% del total.\n" + cuadre,
+    )
+    classifications = [{"name": "Vendedor", "role": "dimension"}, {"name": "Neto", "role": "metrica"}]
+    block = build_catalog("s1", manager, "df", classifications)[0]
+    assert block["cuadre"]["total"] == 300
+    assert block["insight"] == "3 de 5 vendedores concentran el 82% del total."
+    assert block["fueraDelRanking"] == []
+
+
+class _FailingAfterCuadre(_FakeManager):
+    """The summary cell prints its CUADRE line and then fails."""
+
+    def execute(self, session_id, code):
+        result = super().execute(session_id, code)
+        if "stdout" in result:
+            result = {**result, "error": "KeyError: 'x'"}
+        return result
+
+
+def test_block_with_error_drops_the_raw_cuadre_line():
+    manager = _FailingAfterCuadre(
+        unique_counts={"Vendedor": 5}, stdout='algo\nCUADRE={"total": 1, "partes": []}'
+    )
+    classifications = [{"name": "Vendedor", "role": "dimension"}, {"name": "Neto", "role": "metrica"}]
+    block = build_catalog("s1", manager, "df", classifications)[0]
+    assert block["cuadre"] is None
+    assert "CUADRE=" not in (block["resultado"].get("stdout") or "")
+    assert block["resultado"]["stdout"] == "algo"
+
+
+def test_block_without_cuadre_line_has_none():
+    manager = _FakeManager(unique_counts={"Vendedor": 5})
+    classifications = [{"name": "Vendedor", "role": "dimension"}, {"name": "Neto", "role": "metrica"}]
+    assert build_catalog("s1", manager, "df", classifications)[0]["cuadre"] is None
+
+
+class _RealManager:
+    """Runs the code in a real cell namespace (no worker process)."""
+
+    def __init__(self, df):
+        from app.notebook.execution import build_namespace
+
+        self.namespace = build_namespace()
+        self.namespace["df"] = df
+
+    def execute(self, session_id, code):
+        from app.notebook.execution import execute_code
+
+        return execute_code(code, self.namespace)
+
+
+def test_filtered_totals_also_gives_the_whole_file():
+    import pandas as pd
+
+    from app.notebook.analysis_catalog import filtered_totals
+
+    df = pd.DataFrame({"Zona 'x'": ["N", "N", "S"], "Saldo $": [10.5, "texto", -2.25]})
+    archivo = {}
+    rows, totals = filtered_totals(
+        "s1", _RealManager(df), "df", ["Saldo $"], [{"column": "Zona 'x'", "values": ["N"]}], archivo=archivo
+    )
+    assert (rows, totals) == (2, {"Saldo $": 10.5})
+    assert archivo == {"filasArchivo": 3, "totalesArchivo": {"Saldo $": 8.25}}
+
+
+def test_catalog_card_cuadre_matches_the_totals_with_real_code():
+    """The card's cuadre total is the same figure as the summary's total
+    (same expression over the same filtered rows)."""
+    import pandas as pd
+
+    from app.notebook.analysis_catalog import filtered_totals
+
+    df = pd.DataFrame({"Subzona": ["A", "A", "B", None, "C"], "Saldo": [0.4, 0.4, 0.4, 5.0, -3.0]})
+    manager = _RealManager(df)
+    classifications = [{"name": "Subzona", "role": "dimension"}, {"name": "Saldo", "role": "metrica"}]
+    block = _pareto(build_catalog("s1", manager, "df", classifications))[0]
+    _rows, totals = filtered_totals("s1", manager, "df", ["Saldo"], [])
+    cuadre = block["cuadre"]
+    assert cuadre["total"] == round(totals["Saldo"])
+    assert sum(p["valor"] for p in cuadre["partes"]) == cuadre["total"]
+    assert sum(p["filas"] for p in cuadre["partes"]) == len(df)

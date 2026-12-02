@@ -5,6 +5,7 @@ SICO ApiResponse contract. The worker lifecycle is delegated entirely to the
 WorkerManager stored on the Flask app.
 """
 import datetime
+import json
 import io
 import math
 
@@ -40,6 +41,7 @@ from app.notebook.table_builder import (
     AGG_LABELS,
     AGGREGATIONS,
     COUNT_COLUMN,
+    pop_cuadre_line,
     DETAIL_MAX_ROWS,
     MARGIN_LABEL,
     MAX_FILTER_VALUES,
@@ -47,6 +49,7 @@ from app.notebook.table_builder import (
     PIVOT_MAX_COLS,
     PIVOT_MAX_ROWS,
     PIVOT_SCRATCH,
+    _cuadre_summary_lines,
     _filter_lines,
     _pareto_marker_lines,
     _top_n_lines,
@@ -725,9 +728,12 @@ def summary_table():
         explanation = build_summary_explanation(
             columns, value_column, agg=agg, show_percent=show_percent, top_n=top_n
         )
+    cuadre = _pop_cuadre(result)
     data = _table_response_data(result, explanation=explanation)
     data["notices"] = notices
     data["valueColumn"] = value_column
+    if cuadre is not None and not detail:
+        data["cuadre"] = cuadre
     return api_response(
         data=data,
         message="Resumen generado." if not result.get("error") else "No se pudo generar el resumen.",
@@ -932,6 +938,7 @@ def pivot_table_route():
             values=values,
         )
     result = _manager().execute(_session_id(), code)
+    cuadre = _pop_cuadre(result)
     notices = _pop_notices(result)
     cap = _cap_notice(top_n)
     if cap and not result.get("error"):
@@ -951,6 +958,8 @@ def pivot_table_route():
     data["valueColumn"] = value_column or COUNT_COLUMN
     data["values"] = values
     data["totalLabel"] = MARGIN_LABEL
+    if cuadre is not None and not values:
+        data["cuadre"] = cuadre
     return api_response(
         data=data,
         message="Tabla armada." if not result.get("error") else "No se pudo armar la tabla.",
@@ -991,6 +1000,18 @@ def column_values():
         data=data,
         message="Valores obtenidos." if not result.get("error") else "No se pudieron obtener los valores.",
     )
+
+
+def _pop_cuadre(result):
+    """Takes the CUADRE_PREFIX line (how the table adds up to the total of
+    the filtered file, see table_builder._cuadre_summary_lines) out of a
+    result's stdout - always, even with an error, so the raw marker never
+    shows - and returns it as a dict, or None (an error, a table without
+    cuadre)."""
+    cuadre, rest = pop_cuadre_line(result.get("stdout"))
+    if result.get("stdout") is not None:
+        result["stdout"] = rest
+    return None if result.get("error") else cuadre
 
 
 def _pop_marker(result, prefix):
@@ -1232,7 +1253,10 @@ def auto_analysis_route():
         for c in classifications
         if c["role"] == "metrica" and ((aggregations or {}).get(c["name"]) or c.get("agg") or "sum") == "sum"
     ]
-    filtered_rows, totals = filtered_totals(_session_id(), _manager(), profile["variable"], summed, filters)
+    archivo = {}
+    filtered_rows, totals = filtered_totals(
+        _session_id(), _manager(), profile["variable"], summed, filters, archivo=archivo
+    )
     # Executive-summary panel (Story: "contextualizaciones amplias") - the
     # counts a user would want before diving into individual blocks. `rows`
     # can be None for a session profiled before this field existed (a
@@ -1256,12 +1280,58 @@ def auto_analysis_route():
         "maxBloques": MAX_AUTO_BLOCKS,
         "filtros": filters,
     }
+    if filtered_rows is not None and "filasArchivo" in archivo:
+        with money_columns(money):
+            resumen["cuadre"] = _summary_cuadre(filtered_rows, totals, archivo, bool(filters), summed)
     if not blocks:
         return api_response(
             data={"bloques": [], "resumen": resumen},
             message="No hay suficientes columnas de dimensión y métrica confirmadas para generar un análisis automático.",
         )
     return api_response(data={"bloques": blocks, "resumen": resumen}, message=f"{len(blocks)} análisis generados.")
+
+
+def _round_once(value, decimals):
+    """The cuadre's single rounding (same formula as the worker's
+    table_builder._cu_armar): None for a value that is not finite."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+        return None
+    scale = 10 ** decimals
+    units = int(math.floor(round(value * scale, 6) + 0.5))
+    return units / scale if decimals else units
+
+
+def _summary_cuadre(filtered_rows, totals, archivo, filtered, metrics):
+    """The summary's cuadre: "Total del archivo = con los filtros + quitado
+    por los filtros", per summed metric, rounded once (pesos without
+    decimals, other numbers with 2) - "quitado" is the difference of the
+    rounded figures, so the line adds up exactly."""
+    file_rows = archivo["filasArchivo"]
+    file_totals = archivo.get("totalesArchivo") or {}
+    lines = []
+    for metric in metrics:
+        money = _looks_like_money(metric)
+        decimals = 0 if money else 2
+        whole = _round_once(file_totals.get(metric), decimals)
+        kept = _round_once((totals or {}).get(metric), decimals)
+        removed = None
+        if whole is not None and kept is not None:
+            removed = _round_once(whole - kept, decimals)
+        lines.append({
+            "metrica": metric,
+            "dinero": money,
+            "decimales": decimals,
+            "archivo": whole,
+            "filtrado": kept,
+            "quitado": removed,
+        })
+    return {
+        "filasArchivo": file_rows,
+        "filas": filtered_rows,
+        "filasQuitadas": file_rows - filtered_rows,
+        "conFiltros": filtered,
+        "metricas": lines,
+    }
 
 
 def _valid_columns_payload(columns):
@@ -1439,6 +1509,7 @@ def _export_code(
         "_xl_detalle = None",
         "_xl_overall = None",
         "_xl_pivot = None",
+        "_xl_cuadre = None",
     ]
     if group_columns and value_column and (values or _is_pivot(group_columns, columns_by, date_columns)):
         lines += pivot_lines(
@@ -1454,6 +1525,8 @@ def _export_code(
             values=values,
         )
         lines += ["_xl_pivot = _pv.reset_index()"]
+        if not values:
+            lines += ["_xl_cuadre = _cuadre"]
     elif group_columns and value_column:
         lines += _summary_export_lines(source, group_columns, value_column, agg, top_n, count_rows)
     if sort_column:
@@ -1492,6 +1565,18 @@ def _summary_export_lines(source, group_columns, value_column, agg, top_n, count
     grouping = _grouping_expr(summary_source, group_columns)
     motivo = "promedio ≤ 0" if agg == "mean" else "neto ≤ 0"
     lines = _pareto_marker_lines(summary_source, grouping, value_column, agg=agg, negatives="separate")
+    # The same cuadre as the screen (before "Otros" folds the table).
+    lines += _cuadre_summary_lines(
+        summary_source,
+        grouping,
+        value_column,
+        agg,
+        top_n,
+        " - ".join(group_columns),
+        source == "_filtrado",
+        _looks_like_money(value_column) and agg != "count",
+    )
+    lines += ["_xl_cuadre = _cuadre"]
     lines += [
         f"_xl_overall = float(_t.mean()) if {agg == 'mean'!r} and len(_t) else float(_t.sum())",
         "_xl_fuera = pd.DataFrame({"
@@ -1528,12 +1613,16 @@ _SUMMARY_SCRATCH = (
     "_t", "_pct", "_acum", "_marca", "_cruce", "_n_cruce", "_pct_cruce", "_n_total", "_palabra",
     "_es_vacio", "_fuera", "_fuera_vacio", "_filas_g", "_n_filas", "_fmt_fuera", "_etq_fuera", "_k", "_v", "_motivo",
     "_resto", "_etiqueta", "_nombre_eje", "_marca_otros", "_serie",
-    "_xl_resumen", "_xl_fuera", "_xl_overall",
+    "_xl_resumen", "_xl_fuera", "_xl_overall", "_xl_cuadre",
 )
 
 
 def _board_piece_frame(i):
     return f"_xl_p{i}"
+
+
+def _board_piece_cuadre(i):
+    return f"_xl_c{i}"
 
 
 def _valid_board_pieces(pieces, variable):
@@ -1663,13 +1752,15 @@ def _board_code(variable, filters, pieces, date_columns):
                 values=piece.get("values"),
             )
             body.append(f"{_board_piece_frame(i)} = _pv.reset_index()")
+            body.append(f"{_board_piece_cuadre(i)} = None if {total_figure or bool(piece.get('values'))!r} else _cuadre")
         else:
             value_column = COUNT_COLUMN if count_rows else piece["value_column"]
             body += _summary_export_lines(
                 source, [piece["rows"]], value_column, piece["agg"], piece["top_n"], count_rows, announce=False
             )
             body.append(f"{_board_piece_frame(i)} = _xl_resumen")
-        collected.append(_board_piece_frame(i))
+            body.append(f"{_board_piece_cuadre(i)} = None if {total_figure!r} else _xl_cuadre")
+        collected += [_board_piece_frame(i), _board_piece_cuadre(i)]
     lines = ["try:"] + ["    " + line for line in body]
     lines += [
         "except BaseException:",
@@ -1706,6 +1797,7 @@ def _board_piece_blocks(pieces, frames, date_columns, money):
             "columns_by": piece["columns_by"],
             "total_label": MARGIN_LABEL,
             "frame": frame,
+            "cuadre": frames.get(_board_piece_cuadre(i)) if piece["kind"] != "kpi" else None,
         }
         if piece.get("values"):
             block.update(_values_money_meta(piece["values"], agg, money))
@@ -1744,7 +1836,10 @@ def _export_board(variable, filters, pieces, money, explicit_money, date_columns
     with money_columns(money if explicit_money else None):
         code = _board_code(variable, canonical_filters, pieces, date_columns)
     names = ("_xl_total", "_xl_datos") + tuple(
-        _board_piece_frame(i) for i, p in enumerate(pieces) if p["kind"] != "note"
+        name
+        for i, p in enumerate(pieces)
+        if p["kind"] != "note"
+        for name in (_board_piece_frame(i), _board_piece_cuadre(i))
     )
     try:
         result, frames = _manager().run_and_collect(_session_id(), code, names)
@@ -1828,6 +1923,7 @@ def _is_pivot(group_columns, columns_by, date_columns):
 
 _EXPORT_OBJECTS = (
     "_xl_datos", "_xl_resumen", "_xl_fuera", "_xl_detalle", "_xl_total", "_xl_overall", "_xl_pivot",
+    "_xl_cuadre",
 )
 # Helpers of _export_code: read back only to be deleted from the namespace.
 _EXPORT_SCRATCH = ("_xl_num", "_xl_orden", "_xl_suma")
@@ -1969,6 +2065,7 @@ def export_excel():
             "agg": agg,
             "overall": frames["_xl_overall"],
             "fuera": frames["_xl_fuera"],
+            "cuadre": frames["_xl_cuadre"],
         }
     pivot_frame = frames["_xl_pivot"]
     pivot_meta = None
@@ -1980,6 +2077,7 @@ def export_excel():
             "agg": pivot_agg,
             "money": pivot_agg != "count" and value_column in set(money),
             "total_label": MARGIN_LABEL,
+            "cuadre": None if values else frames["_xl_cuadre"],
         }
         if values:
             pivot_meta.update(_values_money_meta(values, pivot_agg, set(money)))

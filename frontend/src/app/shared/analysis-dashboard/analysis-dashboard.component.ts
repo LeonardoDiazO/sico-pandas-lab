@@ -2,6 +2,7 @@ import { Component, EventEmitter, Input, OnChanges, Output } from '@angular/core
 
 import { AnalysisBlock, AnalysisSummary, ColumnFilter } from '../../models/api.models';
 import { BLOCK_VIEWS, BlockView, FilterRequest } from '../analysis-block/analysis-block.component';
+import { formatCuadreValue, rowsText } from '../cuadre/cuadre-line.component';
 import { DetailRequest } from '../detail-rows/group-filters';
 import { buildParetoRows, formatValue } from '../pareto-data';
 
@@ -86,6 +87,11 @@ export class AnalysisDashboardComponent implements OnChanges {
   // so it can't stand for the whole métrica. Only a métrica that is added
   // up has one; an older backend without `totales` falls back to a card.
   private metricTotal(metrica: string, bloques: AnalysisBlock[]): number | null {
+    // Cuadre (13-2): the same figure rounded once by the backend.
+    const line = this.resumen?.cuadre?.metricas?.find((m) => m.metrica === metrica);
+    if (line && line.filtrado !== null && Number.isFinite(line.filtrado)) {
+      return line.filtrado;
+    }
     const totales = this.resumen?.totales;
     if (totales) {
       const value = totales[metrica];
@@ -101,6 +107,35 @@ export class AnalysisDashboardComponent implements OnChanges {
       }
     }
     return null;
+  }
+
+  // Cuadre al peso of the summary (13-2), one line per summed métrica:
+  // "Total del archivo $ X · 519 filas = con los filtros $ Y · 386 filas +
+  // quitado por los filtros $ Z · 133 filas" - every figure rounded once by
+  // the backend; nothing is added up here.
+  get cuadreLines(): string[] {
+    const cuadre = this.resumen?.cuadre;
+    if (!cuadre) {
+      return [];
+    }
+    const piece = (label: string, value: number | null, rows: number, dinero: boolean, decimales: number) =>
+      value === null || !Number.isFinite(value)
+        ? `${label} · ${rowsText(rows)}`
+        : `${label} ${formatCuadreValue(value, dinero, decimales)} · ${rowsText(rows)}`;
+    const metricas = cuadre.metricas?.length ? cuadre.metricas : [null];
+    return metricas.map((m) => {
+      const dinero = m?.dinero ?? false;
+      const decimales = m?.decimales ?? 0;
+      const name = m ? `Total del archivo (${m.metrica})` : 'Total del archivo';
+      const whole = piece(name, m?.archivo ?? null, cuadre.filasArchivo, dinero, decimales);
+      if (!cuadre.conFiltros) {
+        return whole;
+      }
+      return (
+        `${whole} = ${piece('con los filtros', m?.filtrado ?? null, cuadre.filas, dinero, decimales)} + ` +
+        piece('quitado por los filtros', m?.quitado ?? null, cuadre.filasQuitadas, dinero, decimales)
+      );
+    });
   }
 
   get visibleGroups(): MetricGroup[] {

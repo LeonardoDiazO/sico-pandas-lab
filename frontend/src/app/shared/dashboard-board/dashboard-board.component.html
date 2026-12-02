@@ -184,6 +184,14 @@
             ></app-cell-result>
           </div>
         }
+        @if (p.kind !== 'kpi') {
+          <app-cuadre-line
+            class="piece-cuadre"
+            [cuadre]="st.result.cuadre"
+            [dimension]="p.selection.rows"
+            [valueKey]="st.result.valueColumn ?? null"
+          />
+        }
       }
     </div>
   </article>

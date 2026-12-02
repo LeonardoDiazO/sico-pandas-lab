@@ -10,6 +10,7 @@ import { ChartCanvasComponent } from './chart-canvas/chart-canvas.component';
 import { ChartHelperComponent } from './chart-helper/chart-helper.component';
 import { CodeCellComponent } from './code-cell/code-cell.component';
 import { ColumnClassificationComponent } from './column-classification/column-classification.component';
+import { CuadreLineComponent } from './cuadre/cuadre-line.component';
 import { DashboardBoardComponent } from './dashboard-board/dashboard-board.component';
 import { DataSourcePanelComponent } from './data-source-panel/data-source-panel.component';
 import { DetailRowsDialogComponent } from './detail-rows/detail-rows-dialog.component';
@@ -38,6 +39,7 @@ import { SavedQueriesComponent } from './saved-queries/saved-queries.component';
     ManualBuilderComponent,
     DashboardBoardComponent,
     DetailRowsDialogComponent,
+    CuadreLineComponent,
   ],
   imports: [CommonModule, FormsModule, MonacoEditorModule],
   exports: [
@@ -57,6 +59,7 @@ import { SavedQueriesComponent } from './saved-queries/saved-queries.component';
     ManualBuilderComponent,
     DashboardBoardComponent,
     DetailRowsDialogComponent,
+    CuadreLineComponent,
     CommonModule,
     FormsModule,
   ],

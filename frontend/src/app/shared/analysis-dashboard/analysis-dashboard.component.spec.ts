@@ -8,6 +8,7 @@ import { AnalysisBlock, AnalysisSummary } from '../../models/api.models';
 import { AnalysisBlockComponent } from '../analysis-block/analysis-block.component';
 import { CellResultComponent } from '../cell-result/cell-result.component';
 import { ChartCanvasComponent } from '../chart-canvas/chart-canvas.component';
+import { CuadreLineComponent } from '../cuadre/cuadre-line.component';
 import { AnalysisDashboardComponent } from './analysis-dashboard.component';
 
 describe('AnalysisDashboardComponent', () => {
@@ -41,7 +42,13 @@ describe('AnalysisDashboardComponent', () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [FormsModule, RouterModule.forRoot([])],
-      declarations: [AnalysisDashboardComponent, AnalysisBlockComponent, CellResultComponent, ChartCanvasComponent],
+      declarations: [
+        AnalysisDashboardComponent,
+        AnalysisBlockComponent,
+        CellResultComponent,
+        ChartCanvasComponent,
+        CuadreLineComponent,
+      ],
     }).compileComponents();
 
     fixture = TestBed.createComponent(AnalysisDashboardComponent);
@@ -206,5 +213,52 @@ describe('AnalysisDashboardComponent', () => {
   it('keeps the filter chip visible when the filter leaves no cards', () => {
     const el = render([], { ...resumen, bloques: 0, filtros: [{ column: 'Vendedor', values: ['Ana'] }] });
     expect(el.querySelector('.filter-chip')?.textContent).toContain('Vendedor = Ana');
+  });
+
+  describe('cuadre al peso (13-2)', () => {
+    const cuadreResumen = {
+      filasArchivo: 519,
+      filas: 386,
+      filasQuitadas: 133,
+      conFiltros: true,
+      metricas: [{ metrica: 'Neto', dinero: true, decimales: 0, archivo: 427576949, filtrado: 306378857, quitado: 121198092 }],
+    };
+
+    it('the summary says file = with the filters + removed by the filters, and its total is the backend one', () => {
+      render([bloque], { ...resumen, totales: { Neto: 306378857.4 }, cuadre: cuadreResumen });
+      const text = (fixture.nativeElement as HTMLElement).querySelector('.cuadre-resumen')!.textContent!.replace(/\s+/g, ' ');
+      expect(text).toContain('Total del archivo (Neto) $ 427.576.949 · 519 filas');
+      expect(text).toContain('= con los filtros $ 306.378.857 · 386 filas');
+      expect(text).toContain('+ quitado por los filtros $ 121.198.092 · 133 filas');
+      expect(text).toContain('Cada tarjeta cuadra contra este total');
+      expect(component.groups[0].total).toBe(306378857);
+    });
+
+    it('a cuadre without a finite filtered total falls back to the backend totals', () => {
+      const sinTotal = { ...cuadreResumen, metricas: [{ ...cuadreResumen.metricas[0], filtrado: null, quitado: null }] };
+      render([bloque], { ...resumen, totales: { Neto: 1500 }, cuadre: sinTotal });
+      expect(component.groups[0].total).toBe(1500);
+    });
+
+    it('without filters only the file total, and no line without a cuadre', () => {
+      render([bloque], { ...resumen, cuadre: { ...cuadreResumen, conFiltros: false, filas: 519, filasQuitadas: 0 } });
+      expect(component.cuadreLines).toEqual(['Total del archivo (Neto) $ 427.576.949 · 519 filas']);
+      render([bloque], resumen);
+      expect((fixture.nativeElement as HTMLElement).querySelector('.cuadre-resumen')).toBeNull();
+    });
+
+    it('a card with a cuadre shows its line under it', () => {
+      const cuadre = {
+        total: 2000,
+        filas: 4,
+        dinero: true,
+        decimales: 0,
+        sinNumero: 0,
+        partes: [{ tipo: 'mostrados' as const, etiqueta: 'Mostrados', grupos: 2, filas: 4, valor: 2000 }],
+      };
+      render([blockWith({ cuadre })]);
+      const line = (fixture.nativeElement as HTMLElement).querySelector('app-analysis-block app-cuadre-line [role="note"]');
+      expect(line?.textContent).toContain('Total del archivo $ 2.000 · 4 filas');
+    });
   });
 });

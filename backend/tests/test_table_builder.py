@@ -9,6 +9,11 @@ from app.notebook.table_builder import (
 )
 
 
+def _sin_cuadre(stdout):
+    """stdout without the CUADRE= line every summary prints (13-2)."""
+    return "".join(line for line in stdout.splitlines(keepends=True) if not line.startswith("CUADRE="))
+
+
 def _assert_valid_python(code):
     ast.parse(code)  # raises SyntaxError if the generated code is malformed
 
@@ -345,7 +350,8 @@ def test_summary_with_zero_groups_does_not_crash_or_print_anything():
     code = build_summary_code("df", ["cliente"], "neto")
     result = execute_code(code, namespace)
     assert result["error"] is None
-    assert result["stdout"] == ""
+    # Only the cuadre line (13-2): no sentence, no "Fuera del ranking".
+    assert _sin_cuadre(result["stdout"]) == ""
 
 
 def test_summary_pareto_count_is_correct_when_crossing_happens_on_the_last_row():
@@ -422,7 +428,7 @@ def test_summary_pareto_matches_the_canonical_abcde_example():
     code = build_summary_code("df", ["cliente"], "facturacion")
     result = execute_code(code, namespace)
     assert result["error"] is None
-    assert result["stdout"] == "3 de 5 categorías concentran el 85% del total.\n"
+    assert _sin_cuadre(result["stdout"]) == "3 de 5 categorías concentran el 85% del total.\n"
     html = result["result_html"]
     assert html.count("✓ ← 80% aquí") == 1
     # User feedback: a single arrow buried in a long table (80+ real rows)
@@ -1645,3 +1651,237 @@ def test_detail_rows_quoted_columns_text_value_and_cap():
     # A text column has no sum; no value column either.
     assert _detail(df, [{"column": name, "group": "z"}], "Texto")[2] is None
     assert _detail(df, [], None)[:3] == (155, 155, None)
+
+
+# --- Cuadre al peso (historia 13-2) -------------------------------------------
+
+import json as _json  # noqa: E402
+import os as _os  # noqa: E402
+
+from app.notebook.table_builder import CUADRE_PREFIX, CUADRE_SCRATCH, build_pivot_code  # noqa: E402
+
+# Folder with the two real client reports (not in the repo: client data).
+# Without SICO_PRUEBA_XLS_DIR the real-file test says so when it skips.
+_SCRATCH_XLS = _os.environ.get("SICO_PRUEBA_XLS_DIR")
+
+
+def _cuadre_de(code, df):
+    result, namespace = _run_cell(code, df)
+    lines = [l for l in result["stdout"].splitlines() if l.startswith(CUADRE_PREFIX)]
+    assert len(lines) == 1, result["stdout"]
+    # No helper of the cuadre stays in the session.
+    assert not [n for n in CUADRE_SCRATCH if n in namespace]
+    return _json.loads(lines[0][len(CUADRE_PREFIX):])
+
+
+def _assert_cierra(cuadre, filas):
+    assert cuadre["filas"] == filas
+    assert sum(p["filas"] for p in cuadre["partes"]) == filas
+    assert all(p["filas"] > 0 for p in cuadre["partes"])
+    if cuadre["total"] is not None:
+        decimales = cuadre["decimales"]
+        suma = round(sum(p["valor"] for p in cuadre["partes"]), decimales)
+        assert suma == cuadre["total"]
+
+
+def _partes(cuadre):
+    return {p["tipo"]: p for p in cuadre["partes"]}
+
+
+def _raro():
+    """Names nobody would program for: quotes, spaces, a «Total general» value."""
+    return _pd.DataFrame(
+        {
+            "Cliente 'raro' \"x\"": ["Total general", "B", "B", "C", None, "D", " "],
+            "Valor neto $": [100.4, 50.3, 50.3, -20.0, 7.0, 3.3, 1.0],
+        }
+    )
+
+
+def test_cuadre_del_resumen_cierra_con_nombres_raros():
+    df = _raro()
+    dim, val = df.columns
+    cuadre = _cuadre_de(build_summary_code("df", [dim], val, top_n=2), df)
+    _assert_cierra(cuadre, len(df))
+    partes = _partes(cuadre)
+    # Exact total of the rows, rounded once (pesos: no decimals).
+    assert cuadre["total"] == round(_pd.to_numeric(df[val]).sum())
+    assert cuadre["dinero"] is True and cuadre["decimales"] == 0
+    assert partes["neto"]["etiqueta"] == "Fuera del ranking (neto ≤ 0) (1)" and partes["neto"]["valor"] == -20
+    assert partes["vacio"]["filas"] == 1 and partes["vacio"]["etiqueta"] == f"Sin {dim}"
+    assert partes["otros"]["etiqueta"].startswith("Otros (")
+    assert partes["mostrados"]["grupos"] == 2
+
+
+def test_cuadre_ajusta_por_mayor_residuo():
+    """0,4 + 0,4 + 0,4 = 1,2 -> $ 1: the parts are adjusted so they add up
+    to the rounded total, never to 0 (each one rounded alone)."""
+    df = _pd.DataFrame({"Grupo": ["A", "B", None], "Saldo": [0.4, 0.4, 0.4]})
+    cuadre = _cuadre_de(build_summary_code("df", ["Grupo"], "Saldo", top_n=1), df)
+    assert cuadre["total"] == 1
+    assert sorted(p["valor"] for p in cuadre["partes"]) == [0, 0, 1]
+    _assert_cierra(cuadre, 3)
+
+
+def test_cuadre_no_dinero_lleva_dos_decimales():
+    df = _pd.DataFrame({"Grupo": ["A", "B", "C"], "Kilos": [0.333, 0.333, 0.334]})
+    cuadre = _cuadre_de(build_summary_code("df", ["Grupo"], "Kilos"), df)
+    assert cuadre["dinero"] is False and cuadre["decimales"] == 2
+    assert cuadre["total"] == 1.0
+    _assert_cierra(cuadre, 3)
+
+
+def test_cuadre_promedio_solo_cuadra_filas_y_conteo_sin_pesos():
+    df = _raro()
+    dim, val = df.columns
+    promedio = _cuadre_de(build_summary_code("df", [dim], val, agg="mean"), df)
+    assert promedio["total"] is None and all(p["valor"] is None for p in promedio["partes"])
+    assert _partes(promedio)["neto"]["etiqueta"].startswith("Fuera del ranking (promedio ≤ 0)")
+    _assert_cierra(promedio, len(df))
+    conteo = _cuadre_de(build_summary_code("df", [dim], val, agg="count"), df)
+    assert conteo["dinero"] is False and conteo["total"] == len(df)
+    _assert_cierra(conteo, len(df))
+
+
+def test_cuadre_con_filtros_y_metrica_sin_numeros():
+    df = _pd.DataFrame({"Zona": ["N", "N", "S"], "Valor": [float("nan")] * 3})
+    cuadre = _cuadre_de(
+        build_summary_code("df", ["Zona"], "Valor", filters=[{"column": "Zona", "values": ["N"]}]), df
+    )
+    assert cuadre["filtrado"] is True and cuadre["filas"] == 2
+    assert cuadre["total"] == 0 and cuadre["sinNumero"] == 2
+    _assert_cierra(cuadre, 2)
+
+
+def test_cuadre_valor_no_finito_queda_sin_valor():
+    df = _pd.DataFrame({"Zona": ["N", "S"], "Valor": [float("inf"), 1.0]})
+    cuadre = _cuadre_de(build_summary_code("df", ["Zona"], "Valor"), df)
+    assert cuadre["total"] is None
+    assert all(p["valor"] is None for p in cuadre["partes"])
+    assert "NaN" not in _json.dumps(cuadre) and "Infinity" not in _json.dumps(cuadre)
+
+
+def test_cuadre_de_la_tabla_cruzada_con_fechas():
+    fechas = [f"2026-{m:02d}-15" for m in range(1, 13)] + [None, None]
+    df = _pd.DataFrame({"Fecha x": fechas, "Saldo": [10.5] * 12 + [3.0, 4.0]})
+    df["Fecha x"] = _pd.to_datetime(df["Fecha x"])
+    cuadre = _cuadre_de(build_pivot_code("df", ["Fecha x"], None, "Saldo", top_rows=6, date_columns=["Fecha x"]), df)
+    partes = _partes(cuadre)
+    assert partes["otros"]["etiqueta"].startswith("Antes de 2026-07") and partes["otros"]["grupos"] == 6
+    assert partes["vacio"]["filas"] == 2 and partes["vacio"]["etiqueta"] == "Sin Fecha x"
+    assert cuadre["total"] == 133
+    _assert_cierra(cuadre, len(df))
+
+
+def test_cuadre_de_la_tabla_cruzada_con_otros_y_neto():
+    df = _raro()
+    dim, val = df.columns
+    cuadre = _cuadre_de(build_pivot_code("df", [dim], None, val, top_rows=3), df)
+    partes = _partes(cuadre)
+    assert partes["otros"]["grupos"] >= 1
+    _assert_cierra(cuadre, len(df))
+    # Without % the rows <= 0 stay in "Mostrados".
+    sin_pct = _cuadre_de(build_pivot_code("df", [dim], None, val, top_rows=10, show_percent=False), df)
+    assert "neto" not in _partes(sin_pct)
+    _assert_cierra(sin_pct, len(df))
+    con_pct = _cuadre_de(build_pivot_code("df", [dim], None, val, top_rows=10), df)
+    assert _partes(con_pct)["neto"]["valor"] == -20
+
+
+def test_cuadre_cruzada_otros_negativo_no_cuenta_como_fuera_del_ranking():
+    """A folded "Otros (k)" with a total <= 0 is the "otros" part only: the
+    "Fuera del ranking (n)" label counts the real groups (n == grupos)."""
+    df = _pd.DataFrame(
+        {
+            "Tercero «x»": ["A", "B", "C", "D", "E"],
+            "Saldo $": [100.0, 50.0, -5.0, -10.0, -20.0],
+        }
+    )
+    dim, val = df.columns
+    cuadre = _cuadre_de(build_pivot_code("df", [dim], None, val, top_rows=3), df)
+    partes = _partes(cuadre)
+    assert partes["otros"]["valor"] < 0
+    neto = partes["neto"]
+    assert neto["etiqueta"] == f"Fuera del ranking (neto ≤ 0) ({neto['grupos']})"
+    assert neto["grupos"] == 1 and neto["valor"] == -5
+    _assert_cierra(cuadre, len(df))
+
+
+def test_cuadre_cruzada_contar_filas_llave_compuesta_y_columnas_con_filtros():
+    df = _raro()
+    dim, val = df.columns
+    df["Zona 'z'"] = ["N", "N", "S", "S", "N", "S", "N"]
+    # "Contar filas" without a value column: the count is the rows.
+    conteo = _cuadre_de(build_pivot_code("df", [dim], None, None, agg="count"), df)
+    assert conteo["dinero"] is False and conteo["total"] == len(df)
+    _assert_cierra(conteo, len(df))
+    # Two "Filas por" columns: one key per pair.
+    compuesta = _cuadre_de(build_pivot_code("df", [dim, "Zona 'z'"], None, val), df)
+    assert compuesta["total"] == round(_pd.to_numeric(df[val]).sum())
+    _assert_cierra(compuesta, len(df))
+    # "Columnas por" and a filter at once: over the filtered rows.
+    filtros = [{"column": "Zona 'z'", "values": ["N"]}]
+    cruzada = _cuadre_de(build_pivot_code("df", [dim], "Zona 'z'", val, filters=filtros), df)
+    norte = df[df["Zona 'z'"] == "N"]
+    assert cruzada["filtrado"] is True and cruzada["filas"] == len(norte)
+    assert cruzada["total"] == round(norte[val].sum())
+    _assert_cierra(cruzada, len(norte))
+
+
+def test_cuadre_redondea_la_mitad_hacia_arriba():
+    """$ 2,5 -> $ 3 (never Python's half-to-even $ 2)."""
+    df = _pd.DataFrame({"Grupo": ["A", "B"], "Saldo": [1.25, 1.25]})
+    cuadre = _cuadre_de(build_summary_code("df", ["Grupo"], "Saldo"), df)
+    assert cuadre["total"] == 3
+    _assert_cierra(cuadre, 2)
+
+
+def test_pop_cuadre_line_quita_toda_linea_cuadre():
+    from app.notebook.table_builder import pop_cuadre_line
+
+    cuadre, rest = pop_cuadre_line('antes\nCUADRE={"total": 1}\ndespués')
+    assert cuadre == {"total": 1} and rest == "antes\ndespués"
+    # Not JSON / not a dict: no cuadre, and the raw line never stays.
+    assert pop_cuadre_line("CUADRE={roto\nok") == (None, "ok")
+    assert pop_cuadre_line("CUADRE=[1]") == (None, "")
+    assert pop_cuadre_line(None) == (None, "")
+
+
+def test_varios_valores_no_lleva_cuadre():
+    df = _pd.DataFrame({"Zona": ["N", "S"], "Corriente": [1.0, 2.0], "1 - 30": [3.0, 4.0]})
+    result, _ns = _run_cell(build_pivot_code("df", ["Zona"], None, "Corriente", values=["Corriente", "1 - 30"]), df)
+    assert CUADRE_PREFIX not in result["stdout"]
+
+
+@pytest.mark.parametrize(
+    "archivo, dimension, metrica, top_n, total",
+    [
+        ("cxc_rptvzd_ADMON.xls", "Subzona", "Saldo", None, 427576949),
+        ("est_proveedorvdart_admon.xls", "Proveedor Descripcion", "N E T O", 10, 381544535),
+    ],
+)
+def test_cuadre_con_los_archivos_reales(archivo, dimension, metrica, top_n, total):
+    import io
+
+    if not _SCRATCH_XLS:
+        pytest.skip("SICO_PRUEBA_XLS_DIR no está configurada (carpeta con los .xls reales de prueba)")
+    path = _os.path.join(_SCRATCH_XLS, archivo)
+    if not _os.path.exists(path):
+        pytest.fail(f"SICO_PRUEBA_XLS_DIR está configurada pero falta {archivo}")
+    from app.data_access.excel_profiler import profile_excel
+
+    class _Subida:
+        def __init__(self, name, stream):
+            self.filename = name
+            self._stream = stream
+
+        def __getattr__(self, name):
+            return getattr(self._stream, name)
+
+    with open(path, "rb") as fh:
+        df = profile_excel(_Subida(archivo, io.BytesIO(fh.read())))["dataframe"]
+    cuadre = _cuadre_de(build_summary_code("df", [dimension], metrica, top_n=top_n), df)
+    assert cuadre["total"] == total
+    _assert_cierra(cuadre, len(df))
+    if top_n:
+        assert "otros" in _partes(cuadre)

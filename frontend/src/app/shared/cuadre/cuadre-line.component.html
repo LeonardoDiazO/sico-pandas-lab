@@ -1,0 +1,17 @@
+@if (visible) {
+  <div class="cuadre" role="note" aria-label="Cuadre con el total del archivo">
+    <p class="cuadre-line tabular-nums">
+      <strong>{{ totalText }}</strong>
+      <span class="cuadre-eq"> = </span>
+      @for (part of partTexts; track $index) {
+        @if ($index > 0) {
+          <span class="cuadre-plus"> + </span>
+        }
+        <span class="cuadre-part">{{ part }}</span>
+      }
+    </p>
+    @if (missingNote) {
+      <p class="cuadre-note">{{ missingNote }}</p>
+    }
+  </div>
+}
