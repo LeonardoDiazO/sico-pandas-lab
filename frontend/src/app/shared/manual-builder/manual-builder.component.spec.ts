@@ -333,4 +333,117 @@ describe('ManualBuilderComponent', () => {
       expect(pins.length).toBe(0);
     });
   });
+
+  describe('varios valores', () => {
+    const AGING: ExcelProfileColumn[] = [
+      { name: 'Vendedor', type: 'categorica' },
+      { name: 'Zona', type: 'categorica' },
+      { name: 'Saldo', type: 'numerica' },
+      { name: 'Corriente', type: 'numerica' },
+      { name: '1 - 30', type: 'numerica' },
+      { name: '31 - 60', type: 'numerica' },
+      { name: '61 - 90', type: 'numerica' },
+      { name: 'Más de 90', type: 'numerica' },
+      { name: 'Dias', type: 'numerica' },
+    ];
+
+    beforeEach(() => {
+      setMoneyColumns(['Saldo', 'Corriente', '1 - 30', '31 - 60', '61 - 90', 'Más de 90']);
+      c.profile = { variable: 'df', columns: AGING };
+      c.ngOnChanges({ profile: new SimpleChange(null, c.profile, true) });
+    });
+
+    function armAging(): void {
+      c.rowsBy = 'Vendedor';
+      c.valueColumn = 'Corriente';
+      for (const v of ['1 - 30', '31 - 60', '61 - 90', 'Más de 90']) {
+        c.addValue();
+        c.setExtraValue(c.extraValues.length - 1, v);
+      }
+    }
+
+    it('edades de cartera: one column per value, grouped bars, no %, pinned and exported the same', () => {
+      armAging();
+      expect(c.buildBlockedReason).toBeNull();
+      c.build();
+      const req = http.expectOne((r) => r.url.endsWith('/pivot-table'));
+      expect(req.request.body).toEqual(
+        jasmine.objectContaining({
+          rows: ['Vendedor'],
+          columnsBy: null,
+          values: ['Corriente', '1 - 30', '31 - 60', '61 - 90', 'Más de 90'],
+          showPercent: false,
+        }),
+      );
+      req.flush(
+        ok({
+          valueColumn: 'Corriente',
+          values: ['Corriente', '1 - 30', '31 - 60', '61 - 90', 'Más de 90'],
+          totalLabel: 'Total general',
+          result_records: [
+            { Vendedor: 'Ana', Corriente: '$ 10', '1 - 30': '$ 5', '31 - 60': '$ 0', '61 - 90': '$ 0', 'Más de 90': '$ 1', 'Total general': '$ 16' },
+            { Vendedor: 'Total general', Corriente: '$ 10', '1 - 30': '$ 5', '31 - 60': '$ 0', '61 - 90': '$ 0', 'Más de 90': '$ 1', 'Total general': '$ 16' },
+          ],
+        }),
+      );
+      expect(c.activeChart).toBe('agrupadas');
+      expect(c.seriesKeys).toEqual(['Corriente', '1 - 30', '31 - 60', '61 - 90', 'Más de 90']);
+      expect(c.chartRecords.length).toBe(1);
+      expect(c.cards).toEqual([]);
+      expect(c.resultTitle).toBe('Suma de Corriente, 1 - 30, 31 - 60, 61 - 90 y Más de 90 por Vendedor');
+      expect(c.chartOptions.map((o) => o.value)).toEqual(['auto', 'agrupadas', 'apiladas']);
+
+      let pinned: unknown = null;
+      c.pin.subscribe((p) => (pinned = p));
+      c.pinAs('table');
+      expect(pinned).toEqual(
+        jasmine.objectContaining({
+          selection: jasmine.objectContaining({ values: ['Corriente', '1 - 30', '31 - 60', '61 - 90', 'Más de 90'] }),
+        }),
+      );
+      expect(c.exportSelection?.values).toEqual(['Corriente', '1 - 30', '31 - 60', '61 - 90', 'Más de 90']);
+    });
+
+    it('a 7th value is not offered and says why', () => {
+      armAging();
+      c.addValue();
+      expect(c.extraValues.length).toBe(5);
+      expect(c.addValueBlockedReason).toContain('6');
+      c.addValue();
+      expect(c.extraValues.length).toBe(5);
+    });
+
+    it('never together with «Columnas por»: the button is off with its reason', () => {
+      c.rowsBy = 'Vendedor';
+      c.columnsBy = 'Zona';
+      expect(c.addValueBlockedReason).toContain('Columnas por');
+      c.addValue();
+      expect(c.extraValues).toEqual([]);
+      c.columnsBy = null;
+      c.addValue();
+      c.columnsBy = 'Zona';
+      expect(c.buildBlockedReason).toContain('Columnas por');
+    });
+
+    it('a repeated value blocks the build with a plain reason (no silent single-value table)', () => {
+      c.rowsBy = 'Vendedor';
+      c.valueColumn = 'Corriente';
+      c.extraValues = ['Corriente'];
+      expect(c.buildBlockedReason).toBe('Ese valor ya está elegido: elige otra columna o quítalo.');
+      c.extraValues = ['1 - 30', '1 - 30'];
+      expect(c.buildBlockedReason).toBe('Ese valor ya está elegido: elige otra columna o quítalo.');
+      c.build();
+      http.expectNone(() => true);
+      c.extraValues = ['1 - 30'];
+      expect(c.buildBlockedReason).toBeNull();
+    });
+
+    it('an added value without a column blocks the build until chosen or removed', () => {
+      c.rowsBy = 'Vendedor';
+      c.extraValues = [null];
+      expect(c.buildBlockedReason).toContain('Elige la columna');
+      c.removeValue(0);
+      expect(c.buildBlockedReason).toBeNull();
+    });
+  });
 });

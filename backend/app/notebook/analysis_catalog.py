@@ -24,20 +24,23 @@ Auditoría 2026-11-18 additions:
 - `filters` (dashboard cross-filter): every card - and the cardinality used
   to pick dimensions - is computed over the filtered rows.
 """
+import json
 import re
 
-from app.notebook.chart_builder import HIGH_CARDINALITY_THRESHOLD, _looks_like_money
+from app.notebook.chart_builder import HIGH_CARDINALITY_THRESHOLD, _looks_like_money, looks_like_money_by_name
 from app.notebook.semantic_classifier import ROLE_DIMENSION, ROLE_FECHA, ROLE_METRICA
 from app.notebook.table_builder import (
     AGG_LABELS,
     AGGREGATIONS,
     OUT_OF_RANKING_PREFIX,
+    PIVOT_SCRATCH,
     _filter_lines,
     _money_format_expr,
     agg_title,
     build_summary_code,
     describe_filter,
     normalize_filters,
+    scratch_cleanup_line,
 )
 from app.notebook.table_explanation import build_summary_explanation
 
@@ -52,6 +55,27 @@ MAX_TREND_BLOCKS = 2
 TOP_N = HIGH_CARDINALITY_THRESHOLD
 
 _OUT_OF_RANKING_LINE = re.compile(rf"^{re.escape(OUT_OF_RANKING_PREFIX)} (.*) = (.*) \((.*)\)$")
+# "<motivo>; 34 filas" - the rows behind a group out of the ranking.
+_ROWS_SUFFIX = re.compile(r"^(.*); (\d+) filas?$")
+
+# Dimensions with this many distinct values read best on a card: they go first.
+FEW_VALUES = (2, 30)
+# Two columns whose values map one to one on at least this share of the rows
+# (Zn <-> Zona, Vd <-> Nombre vendedor) are the same dimension: one card.
+PAIR_MIN_SHARE = 0.95
+# Free text (a "Detalle" sentence per row) is not a dimension: at least this
+# share of distinct values and texts this long on average...
+FREE_TEXT_UNIQUE = 0.5
+FREE_TEXT_LENGTH = 20
+# ...or a name that says it (address, description, note) with long texts.
+FREE_TEXT_NAMES = re.compile(r"(direcci[oó]n|detalle|descripci[oó]n|observaci[oó]n|comentario|nota)", re.I)
+FREE_TEXT_NAMED_LENGTH = 15
+STRUCTURE_PREFIX = "ESTRUCTURA="
+TOTALS_PREFIX = "TOTALES="
+_STRUCTURE_SCRATCH = (
+    "_json", "_info", "_claves", "_d", "_s", "_k", "_llenas", "_pares", "_filas", "_i", "_a", "_b",
+    "_na", "_nb", "_cc", "_ab", "_ba",
+)
 # "<n> de <total> categorías concentran el X% del total." (_pareto_marker_lines)
 _VITAL_SENTENCE = re.compile(r"^(\d+) de (\d+) ")
 
@@ -75,9 +99,13 @@ def _prioritized_metrics(metric_names):
     business user cares about most, so when MAX_AUTO_BLOCKS caps the
     catalog, those survive first rather than whatever column happened to
     come first in the file."""
-    money = [m for m in metric_names if _looks_like_money(m)]
-    other = [m for m in metric_names if m not in money]
-    return money + other
+    # A money name (Saldo, Valor) leads; columns only marked as money (aging
+    # buckets: Corriente, 1 - 30...) come next - a bucket that is all zeros
+    # must not spend the whole catalog.
+    named = [m for m in metric_names if _looks_like_money(m) and looks_like_money_by_name(m)]
+    money = [m for m in metric_names if _looks_like_money(m) and m not in named]
+    other = [m for m in metric_names if m not in named and m not in money]
+    return named + money + other
 
 
 def _metric_aggregations(classifications, aggregations):
@@ -135,6 +163,125 @@ def _dimension_cardinalities(session_id, manager, variable, dimensions, filters,
     return usable
 
 
+def _structure_code(variable, dimensions, filters):
+    """One worker call that measures, over the filtered rows, what the
+    catalog needs to skip repeated and free-text dimensions: per dimension
+    its distinct values, filled cells, average text length and share of
+    digit-only values; per pair of dimensions with a similar number of
+    values, the share of rows that follow a one-to-one mapping. Prints
+    STRUCTURE_PREFIX + JSON and leaves nothing in the session."""
+    filter_lines, source = _filter_lines(variable, filters or [])
+    dims = list(dimensions)
+    lines = filter_lines + [
+        "import json as _json",
+        "_info, _claves, _pares = {}, {}, []",
+        f"_filas = len({source})",
+        f"for _d in {dims!r}:",
+        f"    _s = {source}[_d]",
+        "    _k = _s.map(lambda v: '' if pd.isna(v) else str(v).strip())",
+        "    _claves[_d] = _k.where(_k != '', '(vacío)')",
+        "    _llenas = _k[_k != '']",
+        "    _info[_d] = {'distintos': int(_llenas.nunique()), 'llenas': int(len(_llenas)), "
+        "'largo': float(_llenas.str.len().mean()) if len(_llenas) else 0.0, "
+        r"'numerico': float(_llenas.str.fullmatch(r'-?\d+(\.0+)?').mean()) if len(_llenas) else 0.0}",
+        f"for _i, _a in enumerate({dims!r}):",
+        f"    for _b in {dims!r}[_i + 1:]:",
+        "        _na, _nb = _info[_a]['distintos'], _info[_b]['distintos']",
+        "        if not _filas or min(_na, _nb) < 2 or min(_na, _nb) < 0.8 * max(_na, _nb):",
+        "            continue",
+        "        _cc = pd.DataFrame({'a': _claves[_a].values, 'b': _claves[_b].values}).groupby(['a', 'b']).size()",
+        "        _ab = _cc.groupby(level=0).max().sum() / _filas",
+        "        _ba = _cc.groupby(level=1).max().sum() / _filas",
+        "        _pares.append([_a, _b, float(min(_ab, _ba))])",
+        f"print({STRUCTURE_PREFIX!r} + _json.dumps({{'info': _info, 'pares': _pares}}))",
+        scratch_cleanup_line(PIVOT_SCRATCH + _STRUCTURE_SCRATCH),
+    ]
+    return "\n".join(lines)
+
+
+def _read_marker(stdout, prefix):
+    for line in (stdout or "").splitlines():
+        line = line.strip()
+        if line.startswith(prefix):
+            try:
+                return json.loads(line[len(prefix):])
+            except ValueError:
+                return None
+    return None
+
+
+def _is_free_text(name, info):
+    filled = info.get("llenas") or 0
+    if not filled:
+        return False
+    length = info.get("largo") or 0.0
+    if info.get("distintos", 0) / filled >= FREE_TEXT_UNIQUE and length >= FREE_TEXT_LENGTH:
+        return True
+    return bool(FREE_TEXT_NAMES.search(str(name))) and length >= FREE_TEXT_NAMED_LENGTH
+
+
+def _drop_repeated_and_free_text(session_id, manager, variable, usable, filters, report=None):
+    """`usable` without free-text dimensions and with one column of each
+    one-to-one pair (the text/name one: Zona over Zn). What was left out
+    goes to report["textoLibre"] / report["repetidas"]. If the measurement
+    fails, `usable` is returned as it is."""
+    if len(usable) == 0:
+        return usable
+    names = [dim for dim, _count in usable]
+    result = manager.execute(session_id, _structure_code(variable, names, filters))
+    data = None if result.get("error") else _read_marker(result.get("stdout"), STRUCTURE_PREFIX)
+    if not isinstance(data, dict) or not isinstance(data.get("info"), dict):
+        return usable
+    info = data["info"]
+    dropped = set()
+    for name in names:
+        if name in info and _is_free_text(name, info[name]):
+            dropped.add(name)
+            if report is not None:
+                report["textoLibre"].append({"dimension": name})
+    pairs = sorted((p for p in data.get("pares") or [] if len(p) == 3), key=lambda p: -p[2])
+    for a, b, share in pairs:
+        if share < PAIR_MIN_SHARE or a in dropped or b in dropped or a not in info or b not in info:
+            continue
+        # Keep the text/name column: fewer digit-only values, then longer texts.
+        def textiness(n):
+            return (info[n].get("numerico", 0.0), -info[n].get("largo", 0.0))
+
+        keep, drop = (a, b) if textiness(a) <= textiness(b) else (b, a)
+        dropped.add(drop)
+        if report is not None:
+            report["repetidas"].append({"dimension": drop, "igualA": keep})
+    return [(dim, count) for dim, count in usable if dim not in dropped]
+
+
+def _by_readability(usable):
+    """Dimensions with FEW_VALUES distinct values first (stable)."""
+    low, high = FEW_VALUES
+    return sorted(usable, key=lambda item: 0 if low <= item[1] <= high else 1)
+
+
+def filtered_totals(session_id, manager, variable, metrics, filters):
+    """(rows, {metric: net total}) over the filtered rows - the dashboard's
+    KPIs. (None, {}) when the worker can't answer."""
+    filter_lines, source = _filter_lines(variable, filters or [])
+    code = "\n".join(
+        filter_lines
+        + [
+            "import json as _json",
+            "_tot = lambda _x: _x if np.isfinite(_x) else None",
+            f"print({TOTALS_PREFIX!r} + _json.dumps({{'filas': int(len({source})), 'totales': "
+            f"{{_m: _tot(float(pd.to_numeric({source}[_m], errors='coerce').sum())) for _m in {list(metrics)!r}}}}}))",
+            scratch_cleanup_line(PIVOT_SCRATCH + ("_json", "_tot")),
+        ]
+    )
+    result = manager.execute(session_id, code)
+    data = None if result.get("error") else _read_marker(result.get("stdout"), TOTALS_PREFIX)
+    if not isinstance(data, dict) or not isinstance(data.get("filas"), int):
+        return None, {}
+    totals = data.get("totales") if isinstance(data.get("totales"), dict) else {}
+    return data["filas"], totals
+
+
 def _split_stdout(stdout):
     """(insight, fuera_del_ranking, other_lines) from a summary cell's stdout."""
     insight = None
@@ -146,7 +293,11 @@ def _split_stdout(stdout):
             continue
         match = _OUT_OF_RANKING_LINE.match(line)
         if match:
-            fuera.append({"grupo": match.group(1), "valor": match.group(2), "motivo": match.group(3)})
+            motivo, filas = match.group(3), None
+            rows = _ROWS_SUFFIX.match(motivo)
+            if rows:
+                motivo, filas = rows.group(1), int(rows.group(2))
+            fuera.append({"grupo": match.group(1), "valor": match.group(2), "motivo": motivo, "filas": filas})
         elif insight is None and ("concentra" in line):
             insight = line
         else:
@@ -233,11 +384,16 @@ def build_catalog(session_id, manager, variable, classifications, report=None, f
     For a trend block `dimension` is the date column.
 
     `report` (optional dict) is filled with what the catalog left out:
-    `omitidas` (dimensions with fewer than 2 distinct values) and
-    `limite_alcanzado` (True when MAX_AUTO_BLOCKS cut the catalog short).
+    `omitidas` (dimensions with fewer than 2 distinct values),
+    `repetidas` ({"dimension", "igualA"}: one column of a one-to-one pair,
+    e.g. Zn repeats Zona), `textoLibre` ({"dimension"}: free text such as
+    "Detalle") and `limite_alcanzado` (True when MAX_AUTO_BLOCKS cut the
+    catalog short). Dimensions with 2-30 values are analyzed first.
     """
     if report is not None:
         report.setdefault("omitidas", [])
+        report.setdefault("repetidas", [])
+        report.setdefault("textoLibre", [])
         report.setdefault("limite_alcanzado", False)
     filters = filters or []
     dimensions = _names_with_role(classifications, ROLE_DIMENSION)
@@ -250,6 +406,7 @@ def build_catalog(session_id, manager, variable, classifications, report=None, f
     usable = _dimension_cardinalities(
         session_id, manager, variable, dimensions, filters, report["omitidas"] if report is not None else None
     )
+    usable = _by_readability(_drop_repeated_and_free_text(session_id, manager, variable, usable, filters, report))
 
     blocks = []
     limit_hit = False

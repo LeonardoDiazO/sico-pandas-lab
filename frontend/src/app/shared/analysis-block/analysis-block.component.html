@@ -11,6 +11,9 @@
             <strong>{{ formatValue(total, bloque.metrica) }}</strong>
           }
         </p>
+        @for (note of outOfRankingNotes; track $index) {
+          <p class="block-meta out-note tabular-nums">{{ note }}</p>
+        }
       }
     </div>
     @if (hasData) {
@@ -106,7 +109,6 @@
           <span class="swatch" [class.vital]="row.vital"></span>
           <strong class="readout-name">{{ row.label }}</strong>
           <span class="tabular-nums">{{ formatValue(row.value, bloque.metrica) }}</span>
-          <span class="readout-sep">·</span>
           @if (!isTrend) {
             <span class="readout-sep">·</span>
             <span class="tabular-nums">{{ formatPct(row.pct) }} del total</span>

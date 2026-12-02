@@ -17,13 +17,15 @@ from app.data_access.excel_profiler import (
     stack_sheets,
 )
 from app.data_access.excel_style import capture_styles, money_columns_from_style
-from app.notebook.analysis_catalog import MAX_AUTO_BLOCKS, build_catalog
+from app.notebook.analysis_catalog import MAX_AUTO_BLOCKS, build_catalog, filtered_totals
 from app.notebook.chart_builder import (
     CHART_TYPES,
     HIGH_CARDINALITY_THRESHOLD,
     build_cardinality_check_code,
     _grouping_expr,
     build_chart_code,
+    _looks_like_money,
+    looks_like_aging_bucket,
     looks_like_money_by_name,
     money_columns,
     needs_cardinality_check,
@@ -97,11 +99,18 @@ def _mark_money(profile):
     currency sign in the uploaded file. The user can correct it in step 2;
     from then on the explicit list (`moneyColumns`) is what counts."""
     by_format = money_columns_from_style(profile.get("style"))
+    numeric = [c for c in profile.get("columns") or [] if c.get("type") == TYPE_NUMERICA]
     for column in profile.get("columns") or []:
         name = column.get("name")
         column["money"] = bool(
             column.get("type") == TYPE_NUMERICA and (looks_like_money_by_name(name) or name in by_format)
         )
+    # Aging buckets ("Corriente", "1 - 30", "Más de 90") are pesos when the
+    # file already has a money column (a receivables report).
+    if any(c["money"] for c in numeric):
+        for column in numeric:
+            if looks_like_aging_bucket(column.get("name")):
+                column["money"] = True
     return profile
 
 
@@ -630,9 +639,15 @@ def summary_table():
     # Manual builder (paso 4): "Top N + Otros" and whether the % columns show.
     top_ok, top_n = _top_n_value(payload)
     show_percent = payload.get("showPercent") is not False
+    # Several values side by side (`values`): the same table as /pivot-table.
+    values_problem, values = _values_list(payload)
+    if values:
+        value_column = values[0]
 
     if not isinstance(variable, str) or not variable.strip():
         return api_response(message="Falta la variable del DataFrame.", success=False, status=400)
+    if values_problem:
+        return api_response(message=values_problem, success=False, status=400)
     if agg not in AGGREGATIONS:
         return api_response(message="La forma de resumir no es válida.", success=False, status=400)
     if not _valid_columns_list(columns) or not columns:
@@ -648,6 +663,35 @@ def summary_table():
     money_ok, money = _money_list(payload)
     if not money_ok:
         return api_response(message=_INVALID_MONEY_MESSAGE, success=False, status=400)
+
+    if values:
+        problem = _values_problem(variable, columns, values)
+        if problem:
+            return api_response(message=problem, success=False, status=400)
+        with money_columns(money):
+            code = build_pivot_code(
+                variable,
+                columns,
+                None,
+                values[0],
+                agg,
+                filters=filters,
+                top_rows=min(top_n or PIVOT_MAX_ROWS, PIVOT_MAX_ROWS),
+                show_percent=False,
+                values=values,
+            )
+            result = _manager().execute(_session_id(), code)
+            notices = _pop_notices(result)
+            explanation = None if result.get("error") else _values_explanation(columns, values, agg)
+        data = _table_response_data(result, explanation=explanation)
+        data["notices"] = notices
+        data["valueColumn"] = values[0]
+        data["values"] = values
+        data["totalLabel"] = MARGIN_LABEL
+        return api_response(
+            data=data,
+            message="Resumen generado." if not result.get("error") else "No se pudo generar el resumen.",
+        )
 
     prefix, source = "", variable
     if count_rows:
@@ -753,6 +797,21 @@ def _builder_columns_problem(variable, rows, columns_by, value_column):
     return None
 
 
+def _values_explanation(rows, values, agg):
+    """Plain words for a table with several values side by side."""
+    how = AGG_LABELS[agg].lower()
+    row_label = " - ".join(rows)
+    with_total = agg == "sum" and all(_looks_like_money(v) for v in values)
+    text = (
+        f"Cada fila es un valor de {row_label}; cada columna, la {how} de "
+        f"{', '.join(values[:-1])} y {values[-1]} en esas filas. La última fila, «{MARGIN_LABEL}», "
+        "es la de todas las filas."
+    )
+    if with_total:
+        text += f" La columna «{MARGIN_LABEL}» suma los valores de cada fila."
+    return text
+
+
 def _cap_notice(top_n):
     """The cross table shows at most PIVOT_MAX_ROWS rows: say so when more
     were asked for."""
@@ -761,6 +820,38 @@ def _cap_notice(top_n):
             f"La tabla cruzada muestra como máximo {PIVOT_MAX_ROWS} filas; pediste {top_n}, "
             "así que el resto va a «Otros»."
         )
+    return None
+
+
+MAX_VALUES = 6
+
+
+def _values_list(payload, columns_by=None):
+    """(None, list|None): the optional `values` - 2 to MAX_VALUES distinct
+    columns shown side by side (aging buckets: Corriente, 1 - 30, ...) - or
+    (message, None) when they are not valid. One value is the same as
+    `valueColumn`. Never together with "Columnas por"."""
+    values = payload.get("values")
+    if values is None:
+        return None, None
+    if not isinstance(values, list) or not all(isinstance(v, str) and v.strip() for v in values):
+        return "La lista de valores no es válida.", None
+    if len(set(values)) != len(values):
+        return "Un mismo valor está repetido en la lista.", None
+    if len(values) > MAX_VALUES:
+        return f"Puedes mostrar como máximo {MAX_VALUES} valores a la vez.", None
+    if len(values) < 2:
+        return None, None
+    if columns_by:
+        return "Varios valores no se pueden combinar con «Columnas por»: quita una de las dos cosas.", None
+    return None, values
+
+
+def _values_problem(variable, rows, values):
+    for value in values or []:
+        problem = _builder_columns_problem(variable, rows, None, value)
+        if problem:
+            return problem
     return None
 
 
@@ -783,9 +874,14 @@ def pivot_table_route():
         filters = []
     show_percent = payload.get("showPercent") is not False
     top_ok, top_n = _top_n_value(payload)
+    values_problem, values = _values_list(payload, columns_by)
+    if values:
+        value_column = values[0]
 
     if not isinstance(variable, str) or not variable.strip():
         return api_response(message="Falta la variable del DataFrame.", success=False, status=400)
+    if values_problem:
+        return api_response(message=values_problem, success=False, status=400)
     if not _valid_columns_list(rows) or not rows:
         return api_response(message="Falta elegir la columna de «Filas por».", success=False, status=400)
     if columns_by is not None and not isinstance(columns_by, str):
@@ -810,7 +906,9 @@ def pivot_table_route():
     dates_ok, date_columns = _date_columns(payload, variable)
     if not dates_ok:
         return api_response(message="La lista de columnas de fecha no es válida.", success=False, status=400)
-    problem = _builder_columns_problem(variable, rows, columns_by, value_column)
+    problem = _builder_columns_problem(variable, rows, columns_by, value_column) or _values_problem(
+        variable, rows, values
+    )
     if problem:
         return api_response(message=problem, success=False, status=400)
 
@@ -826,6 +924,7 @@ def pivot_table_route():
             top_cols=PIVOT_MAX_COLS,
             show_percent=show_percent,
             date_columns=date_columns,
+            values=values,
         )
     result = _manager().execute(_session_id(), code)
     notices = _pop_notices(result)
@@ -835,12 +934,17 @@ def pivot_table_route():
     explanation = None
     if not result.get("error"):
         by_month = len(rows) == 1 and rows[0] in set(date_columns)
-        explanation = build_pivot_explanation(
-            rows, columns_by, value_column, agg=agg, show_percent=show_percent, by_month=by_month
-        )
+        if values:
+            with money_columns(money):
+                explanation = _values_explanation(rows, values, agg)
+        else:
+            explanation = build_pivot_explanation(
+                rows, columns_by, value_column, agg=agg, show_percent=show_percent, by_month=by_month
+            )
     data = _table_response_data(result, explanation=explanation)
     data["notices"] = notices
     data["valueColumn"] = value_column or COUNT_COLUMN
+    data["values"] = values
     data["totalLabel"] = MARGIN_LABEL
     return api_response(
         data=data,
@@ -1063,17 +1167,34 @@ def auto_analysis_route():
             filters=filters,
             aggregations=aggregations,
         )
+    # KPIs of the dashboard: rows and net total of every summed metric, over
+    # the FILTERED rows (the cards' own totals leave out what is outside
+    # their ranking).
+    summed = [
+        c["name"]
+        for c in classifications
+        if c["role"] == "metrica" and ((aggregations or {}).get(c["name"]) or c.get("agg") or "sum") == "sum"
+    ]
+    filtered_rows, totals = filtered_totals(_session_id(), _manager(), profile["variable"], summed, filters)
     # Executive-summary panel (Story: "contextualizaciones amplias") - the
     # counts a user would want before diving into individual blocks. `rows`
     # can be None for a session profiled before this field existed (a
     # pre-existing in-memory session that never re-uploaded) - the frontend
     # already treats a missing/null rows as "not shown", not an error.
+    file_rows = profile.get("rows")
     resumen = {
-        "filas": profile.get("rows"),
+        # The worker couldn't count: with filters the rows are unknown (never
+        # the whole file's under "con los filtros"), and no totals (the
+        # screen falls back to a card's total).
+        "filas": filtered_rows if filtered_rows is not None else (None if filters else file_rows),
+        "filasArchivo": file_rows,
+        "totales": totals if filtered_rows is not None else None,
         "dimensiones": sum(1 for c in classifications if c["role"] == "dimension"),
         "metricas": sum(1 for c in classifications if c["role"] == "metrica"),
         "bloques": len(blocks),
         "omitidas": report.get("omitidas", []),
+        "repetidas": report.get("repetidas", []),
+        "textoLibre": report.get("textoLibre", []),
         "limiteAlcanzado": report.get("limite_alcanzado", False),
         "maxBloques": MAX_AUTO_BLOCKS,
         "filtros": filters,
@@ -1235,6 +1356,7 @@ def _export_code(
     top_n=None,
     date_columns=(),
     count_rows=False,
+    values=None,
 ):
     """Worker code that leaves the export's numeric DataFrames in the
     namespace (the _EXPORT_OBJECTS names) - read back and deleted with
@@ -1261,7 +1383,7 @@ def _export_code(
         "_xl_overall = None",
         "_xl_pivot = None",
     ]
-    if group_columns and value_column and _is_pivot(group_columns, columns_by, date_columns):
+    if group_columns and value_column and (values or _is_pivot(group_columns, columns_by, date_columns)):
         lines += pivot_lines(
             source,
             group_columns,
@@ -1272,6 +1394,7 @@ def _export_code(
             top_cols=PIVOT_MAX_COLS,
             show_percent=show_percent,
             date_columns=date_columns,
+            values=values,
         )
         lines += ["_xl_pivot = _pv.reset_index()"]
     elif group_columns and value_column:
@@ -1346,7 +1469,7 @@ BOARD_KPI_TOP = 20
 # Helpers the summary lines leave in the session (removed after the board).
 _SUMMARY_SCRATCH = (
     "_t", "_pct", "_acum", "_marca", "_cruce", "_n_cruce", "_pct_cruce", "_n_total", "_palabra",
-    "_es_vacio", "_fuera", "_fuera_vacio", "_fmt_fuera", "_etq_fuera", "_k", "_v", "_motivo",
+    "_es_vacio", "_fuera", "_fuera_vacio", "_filas_g", "_n_filas", "_fmt_fuera", "_etq_fuera", "_k", "_v", "_motivo",
     "_resto", "_etiqueta", "_nombre_eje", "_marca_otros", "_serie",
     "_xl_resumen", "_xl_fuera", "_xl_overall",
 )
@@ -1383,6 +1506,11 @@ def _valid_board_pieces(pieces, variable):
         columns_by = piece.get("columnsBy") or None
         value_column = piece.get("valueColumn") or None
         agg = piece.get("agg") or "sum"
+        values_problem, values = _values_list(piece, columns_by)
+        if values_problem:
+            return None, f"Pieza {number}: {values_problem}"
+        if values:
+            value_column = values[0]
         if columns_by is not None and (not isinstance(columns_by, str) or columns_by in rows):
             return None, f"La columna de «Columnas por» de la pieza {number} no es válida."
         if value_column is not None and not isinstance(value_column, str):
@@ -1403,7 +1531,9 @@ def _valid_board_pieces(pieces, variable):
             not isinstance(piece_dates, list) or not all(isinstance(c, str) for c in piece_dates)
         ):
             return None, f"Las columnas de fecha de la pieza {number} no son válidas."
-        problem = _builder_columns_problem(variable, rows, columns_by, value_column)
+        problem = _builder_columns_problem(variable, rows, columns_by, value_column) or _values_problem(
+            variable, rows, values
+        )
         if problem:
             return None, f"Pieza «{title or number}»: {problem}"
         clean.append({
@@ -1421,6 +1551,8 @@ def _valid_board_pieces(pieces, variable):
             "group": group,
             # The dates the screen used for this piece (None: the request's).
             "date_columns": piece_dates,
+            # Several values side by side (None: one value).
+            "values": values if piece["kind"] != "kpi" else None,
         })
     return clean, None
 
@@ -1437,6 +1569,8 @@ def _board_uses_pivot(piece, date_columns):
     summary."""
     if piece["kind"] == "kpi":
         return piece["group"] is None
+    if piece.get("values"):
+        return True
     return _is_pivot([piece["rows"]], piece["columns_by"], _piece_dates(piece, date_columns))
 
 
@@ -1469,6 +1603,7 @@ def _board_code(variable, filters, pieces, date_columns):
                 top_cols=PIVOT_MAX_COLS,
                 show_percent=False if total_figure else piece["show_percent"],
                 date_columns=dates,
+                values=piece.get("values"),
             )
             body.append(f"{_board_piece_frame(i)} = _pv.reset_index()")
         else:
@@ -1515,6 +1650,8 @@ def _board_piece_blocks(pieces, frames, date_columns, money):
             "total_label": MARGIN_LABEL,
             "frame": frame,
         }
+        if piece.get("values"):
+            block.update(_values_money_meta(piece["values"], agg, money))
         if piece["kind"] == "kpi":
             block["value"] = _board_kpi_value(piece, frame, value_label)
             block["frame"] = None
@@ -1545,7 +1682,10 @@ def _board_kpi_value(piece, frame, value_label):
 def _export_board(variable, filters, pieces, money, explicit_money, date_columns):
     """The "Mi tablero" download: sheets Tablero, Datos and Filtros."""
     canonical_filters = normalize_filters(filters)
-    code = _board_code(variable, canonical_filters, pieces, date_columns)
+    # The same "Es dinero" marks as the screen: a table of several values
+    # gets its "Total general" column only when every value is money.
+    with money_columns(money if explicit_money else None):
+        code = _board_code(variable, canonical_filters, pieces, date_columns)
     names = ("_xl_total", "_xl_datos") + tuple(
         _board_piece_frame(i) for i, p in enumerate(pieces) if p["kind"] != "note"
     )
@@ -1613,6 +1753,16 @@ def _export_board(variable, filters, pieces, money, explicit_money, date_columns
     )
 
 
+def _values_money_meta(values, agg, money):
+    """Excel meta of a table with several values: which columns are pesos
+    (and "Total general" when every value is money and they add up)."""
+    money_cols = [] if agg == "count" else [v for v in values if v in money]
+    all_money = bool(money_cols) and len(money_cols) == len(values)
+    if all_money and agg == "sum":
+        money_cols.append(MARGIN_LABEL)
+    return {"values": list(values), "money_columns": money_cols, "money": all_money}
+
+
 def _is_pivot(group_columns, columns_by, date_columns):
     """The manual builder shows a cross table (not the Pareto summary) when
     there is a "Columnas por" or the rows are a date (grouped by month)."""
@@ -1649,9 +1799,14 @@ def export_excel():
     columns_by = payload.get("columnsBy") or None
     show_percent = payload.get("showPercent") is not False
     top_ok, top_n = _top_n_value(payload)
+    values_problem, values = _values_list(payload, columns_by)
+    if values:
+        value_column = values[0]
 
     if not isinstance(variable, str) or not variable.strip():
         return api_response(message="Falta la variable del DataFrame.", success=False, status=400)
+    if values_problem:
+        return api_response(message=values_problem, success=False, status=400)
     if not _valid_filters_list(filters):
         return api_response(message="Los filtros no son válidos.", success=False, status=400)
     if not _valid_columns_list(group_columns):
@@ -1683,7 +1838,9 @@ def export_excel():
             message="Para usar «Columnas por» falta elegir «Filas por».", success=False, status=400
         )
     if group_columns:
-        problem = _builder_columns_problem(variable, group_columns, columns_by, value_column)
+        problem = _builder_columns_problem(variable, group_columns, columns_by, value_column) or _values_problem(
+            variable, group_columns, values
+        )
         if problem:
             return api_response(message=problem, success=False, status=400)
     # Counting rows needs no value column (an explicit flag: a real column
@@ -1693,20 +1850,22 @@ def export_excel():
         value_column = COUNT_COLUMN
 
     canonical_filters = normalize_filters(filters)
-    code = _export_code(
-        variable,
-        canonical_filters,
-        group_columns,
-        value_column,
-        agg,
-        sort_column,
-        ascending,
-        columns_by=columns_by,
-        show_percent=show_percent,
-        top_n=top_n,
-        date_columns=date_columns,
-        count_rows=count_rows,
-    )
+    with money_columns(money):
+        code = _export_code(
+            variable,
+            canonical_filters,
+            group_columns,
+            value_column,
+            agg,
+            sort_column,
+            ascending,
+            columns_by=columns_by,
+            show_percent=show_percent,
+            top_n=top_n,
+            date_columns=date_columns,
+            count_rows=count_rows,
+            values=values,
+        )
     try:
         result, frames = _manager().run_and_collect(_session_id(), code, _EXPORT_OBJECTS + _EXPORT_SCRATCH)
     except TimeoutError:
@@ -1765,13 +1924,16 @@ def export_excel():
             "money": pivot_agg != "count" and value_column in set(money),
             "total_label": MARGIN_LABEL,
         }
+        if values:
+            pivot_meta.update(_values_money_meta(values, pivot_agg, set(money)))
     info = [
         f"Filas después de los filtros: {total_rows:,}".replace(",", "."),
         f"Filas del archivo: {int(profile['rows']):,}".replace(",", ".") if profile.get("rows") else None,
     ]
     if pivot_meta:
         by = f" y {columns_by}" if columns_by else ""
-        what = "cantidad de filas" if pivot_meta["agg"] == "count" else f"{AGG_LABELS[agg].lower()} de {value_column}"
+        shown = ", ".join(values) if values else value_column
+        what = "cantidad de filas" if pivot_meta["agg"] == "count" else f"{AGG_LABELS[agg].lower()} de {shown}"
         info.append(f"Tabla: {what} por {', '.join(group_columns)}{by}.")
     elif value_column and resumen_meta:
         info.append(f"Resumen: {AGG_LABELS[agg].lower()} de {value_column} por {', '.join(group_columns)}.")

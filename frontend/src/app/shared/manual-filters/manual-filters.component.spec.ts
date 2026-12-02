@@ -4,7 +4,14 @@ import { of, throwError } from 'rxjs';
 
 import { ManualFilter } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
-import { FilterState, filterChip, filterPayload, ManualFiltersComponent, SHORT_SCREEN_QUERY } from './manual-filters.component';
+import {
+  FilterState,
+  filterChip,
+  filterPayload,
+  ManualFiltersComponent,
+  SHORT_SCREEN_QUERY,
+  validSavedFilters,
+} from './manual-filters.component';
 
 function state(partial: Partial<FilterState>): FilterState {
   return {
@@ -197,6 +204,78 @@ describe('ManualFiltersComponent', () => {
     expect(emitted!).toEqual([]);
   }));
 
+});
+
+describe('ManualFiltersComponent restoring saved filters', () => {
+  const PROFILE = {
+    variable: 'df',
+    rows: 10,
+    columns: [
+      { name: 'Zona', type: 'categorica' as const },
+      { name: 'Total', type: 'numerica' as const },
+      { name: 'Fecha', type: 'fecha' as const },
+    ],
+  };
+
+  function make(saved: unknown) {
+    const notebook = {
+      columnValues: () =>
+        of({
+          success: true,
+          status: 200,
+          message: '',
+          data: { result_records: [{ Zona: 'COSTA NORTE' }, { Zona: 'CENTRO' }], totalValues: 2, truncated: false },
+        }),
+      columnRange: () => of({ success: true, status: 200, message: '', data: { min: 1, max: 9, invalid: 0, error: null } }),
+      filteredCount: jasmine
+        .createSpy('filteredCount')
+        .and.returnValue(of({ success: true, status: 200, message: '', data: { rows: 386, total: 519, notes: [], error: null } })),
+    };
+    const c = new ManualFiltersComponent(notebook as unknown as NotebookService, { run: (f: () => void) => f() } as never);
+    const emitted: ManualFilter[][] = [];
+    const rows: unknown[] = [];
+    c.filtersChange.subscribe((f) => emitted.push(f));
+    c.rowsChange.subscribe((r) => rows.push(r));
+    c.profile = PROFILE;
+    c.savedFilters = saved as ManualFilter[];
+    c.ngOnChanges({ profile: { currentValue: c.profile, previousValue: null, firstChange: true, isFirstChange: () => true } });
+    return { c, notebook, emitted, rows };
+  }
+
+  it('brings back the saved filters and their chips, announced once', () => {
+    const { c, notebook, emitted, rows } = make([
+      { column: 'Zona', values: ['COSTA NORTE'] },
+      { column: 'Total', min: 2 },
+    ]);
+    expect(c.chips.map((x) => x.text)).toEqual(['Zona: COSTA NORTE', 'Total: desde $ 2']);
+    expect(emitted).toEqual([[{ column: 'Zona', values: ['COSTA NORTE'] }, { column: 'Total', min: 2 }]]);
+    expect(rows).toEqual([{ rows: 386, total: 519 }]);
+    expect(notebook.filteredCount).toHaveBeenCalledTimes(1);
+  });
+
+  it('a damaged or foreign saved list gives no filters', () => {
+    expect(make('basura').c.filters).toEqual([]);
+    expect(make([{ column: 'NoExiste', values: ['x'] }]).c.filters).toEqual([]);
+    expect(make([{ column: 'Total', values: ['x'] }]).c.filters).toEqual([]);
+    expect(make([{ column: 'Fecha', from: '31/01/2026' }]).c.filters).toEqual([]);
+  });
+
+  it('validSavedFilters keeps only shapes that fit their column', () => {
+    expect(
+      validSavedFilters(
+        [
+          { column: 'Zona', values: ['A'], exclude: true },
+          { column: 'Zona', values: ['B'] },
+          { column: 'Fecha', to: '2026-02-01' },
+          { column: 'Total' },
+        ],
+        PROFILE,
+      ),
+    ).toEqual([
+      { column: 'Zona', values: ['A'], exclude: true },
+      { column: 'Fecha', to: '2026-02-01' },
+    ]);
+  });
 });
 
 describe('ManualFiltersComponent sticky host', () => {

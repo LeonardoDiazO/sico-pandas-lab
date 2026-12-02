@@ -3,6 +3,7 @@ import { Router } from '@angular/router';
 
 import { NotebookDraftService } from '../../core/notebook-draft.service';
 import { AnalysisBlock } from '../../models/api.models';
+import { formatPct } from '../pareto-data';
 import { AnalysisBlockComponent } from './analysis-block.component';
 
 // A 90-value dimension folded by the backend into Top 10 + "Otros (80)".
@@ -69,5 +70,30 @@ describe('AnalysisBlockComponent', () => {
       foldedBlock({ topN: null, valoresDistintos: 12, vitales: 8, resultado: { result_records: records } as never }),
     );
     expect(c.topNOptions.map((o) => o.label)).toEqual(['Top 5', 'Top 10', 'Todas (12)']);
+  });
+
+  it('says how many rows and how much the blank group leaves out of the ranking', () => {
+    const c = make(
+      foldedBlock({
+        dimension: 'Representante legal',
+        fueraDelRanking: [{ grupo: '(vacío)', valor: '$ 69.142.907', motivo: 'sin valor en la columna', filas: 34 }],
+      }),
+    );
+    expect(c.outOfRankingNotes).toEqual(['34 filas sin Representante legal: $ 69.142.907 fuera del ranking']);
+  });
+
+  it('says why a negative group is out of the ranking', () => {
+    const c = make(
+      foldedBlock({ fueraDelRanking: [{ grupo: '0', valor: '-$ 18.000.000', motivo: 'neto ≤ 0', filas: 1 }] }),
+    );
+    expect(c.outOfRankingNotes).toEqual(['0 (neto ≤ 0, 1 fila): -$ 18.000.000 fuera del ranking']);
+  });
+});
+
+describe('formatPct', () => {
+  it('uses the Spanish comma and never shows 0 for a share above zero', () => {
+    expect(formatPct(71.66)).toBe('71,7%');
+    expect(formatPct(0.04)).toBe('<0,1 %');
+    expect(formatPct(0)).toBe('0%');
   });
 });

@@ -26,7 +26,11 @@ import { ColumnClassificationComponent } from '../../shared/column-classificatio
 import { BoardStoreService, SavedBoard } from '../../shared/dashboard-board/board-store.service';
 import { BOARD_FULL_REASON, BoardPin, exportPiece, fileKeyOf, readingOrder } from '../../shared/dashboard-board/board.models';
 import { boardFileLibs, DashboardBoardComponent } from '../../shared/dashboard-board/dashboard-board.component';
-import { FilteredRows, ManualFiltersComponent } from '../../shared/manual-filters/manual-filters.component';
+import {
+  FilteredRows,
+  ManualFiltersComponent,
+  validSavedFilters,
+} from '../../shared/manual-filters/manual-filters.component';
 import { parseMoneyValue, setMoneyColumns } from '../../shared/money-format';
 import { ManualBuilderComponent } from '../../shared/manual-builder/manual-builder.component';
 
@@ -78,6 +82,57 @@ export function savedRoles(profile: ScreenProfile): ColumnClassification[] | nul
 function forgetRoles(): void {
   try {
     localStorage.removeItem(ROLES_STORAGE_KEY);
+  } catch {
+    // nothing saved
+  }
+}
+
+// The step-4 filters of the file, same key family: a reload brings them
+// (and their chips) back; another file forgets them.
+export const FILTERS_STORAGE_KEY = 'sico-pandas-lab-board-filters';
+
+interface SavedFilters {
+  fileKey: string;
+  filters: ManualFilter[];
+}
+
+function saveFilters(profile: ScreenProfile, filters: ManualFilter[]): void {
+  try {
+    if (!filters.length) {
+      localStorage.removeItem(FILTERS_STORAGE_KEY);
+      return;
+    }
+    const saved: SavedFilters = { fileKey: fileKeyOf(profile), filters };
+    localStorage.setItem(FILTERS_STORAGE_KEY, JSON.stringify(saved));
+  } catch {
+    // Storage blocked: the filters live only in this tab.
+  }
+}
+
+/**
+ * The filters saved for this file, or [] (none, another file, damaged).
+ * Each filter's shape is checked again against the columns by the panel
+ * (validSavedFilters).
+ */
+export function savedFilters(profile: ScreenProfile): ManualFilter[] {
+  try {
+    const raw = localStorage.getItem(FILTERS_STORAGE_KEY);
+    if (!raw) {
+      return [];
+    }
+    const parsed = JSON.parse(raw) as SavedFilters;
+    if (!parsed || parsed.fileKey !== fileKeyOf(profile) || !Array.isArray(parsed.filters)) {
+      return [];
+    }
+    return validSavedFilters(parsed.filters, profile);
+  } catch {
+    return [];
+  }
+}
+
+function forgetFilters(): void {
+  try {
+    localStorage.removeItem(FILTERS_STORAGE_KEY);
   } catch {
     // nothing saved
   }
@@ -229,6 +284,8 @@ export class NoCodeHomeComponent implements OnDestroy {
   // Step 4 ("Análisis a mano"): the filter panel feeds the builder and the
   // Excel download.
   manualFilters: ManualFilter[] = [];
+  // The filters saved for this file, handed to the panel to bring back.
+  filtersToRestore: ManualFilter[] = [];
   filteredRows: FilteredRows | null = null;
   exporting = false;
   // Last download failure, shown next to the button with "Reintentar".
@@ -272,6 +329,7 @@ export class NoCodeHomeComponent implements OnDestroy {
     // Step 4 comes back with the roles confirmed before the reload.
     this.effectiveProfile = profileWithRoles(this.excelProfile, savedRoles(this.excelProfile));
     this.fileLabel = `${saved.profile.rows.toLocaleString('es-CO')} filas · ${saved.profile.columns.length} columnas`;
+    this.filtersToRestore = savedFilters(this.excelProfile);
     setMoneyColumns(saved.money);
     this.boardStore.resume(saved);
     this.activeStep = 4;
@@ -292,6 +350,22 @@ export class NoCodeHomeComponent implements OnDestroy {
   onManualFilters(filters: ManualFilter[]): void {
     this.manualFilters = filters;
     this.filterChips = this.filtersPanel?.chips.map((c) => c.text) ?? [];
+    if (this.excelProfile) {
+      saveFilters(this.excelProfile, filters);
+    }
+  }
+
+  /**
+   * The board's header (screen, presentation, PDF, image): the rows the
+   * filters leave ("386 de 519 filas · 20 columnas"), the file's otherwise.
+   */
+  get boardFileLabel(): string | null {
+    const rows = this.filteredRows;
+    const profile = this.excelProfile;
+    if (!profile || !rows || !this.manualFilters.length || rows.rows === rows.total) {
+      return this.fileLabel;
+    }
+    return `${rows.rows.toLocaleString('es-CO')} de ${rows.total.toLocaleString('es-CO')} filas · ${profile.columns.length} columnas`;
   }
 
   // --- Mi tablero ----------------------------------------------------------
@@ -523,6 +597,7 @@ export class NoCodeHomeComponent implements OnDestroy {
         showPercent: selection?.showPercent ?? true,
         topN: selection?.topN ?? null,
         dateColumns: selection?.dateColumns ?? [],
+        ...(selection?.values ? { values: selection.values } : {}),
       })
       .subscribe({
         next: (blob) => {
@@ -641,6 +716,8 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.excelProfile = null;
     this.effectiveProfile = null;
     forgetRoles();
+    forgetFilters();
+    this.filtersToRestore = [];
     this.fileLabel = null;
     this.quality = null;
     this.sheetsUsed = [];
@@ -761,8 +838,13 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.quality = excel.quality;
     this.sheetsUsed = excel.sheetsUsed;
     this.excelProfile = { variable: excel.variable, columns: excel.columns, rows: excel.rows, uploadId: excel.uploadId };
-    // The same file opened again (board kept) keeps its confirmed roles.
+    // The same file opened again (board kept) keeps its confirmed roles and
+    // its filters; another file forgets the previous one's filters.
     this.effectiveProfile = profileWithRoles(this.excelProfile, first ? savedRoles(this.excelProfile) : null);
+    if (!first) {
+      forgetFilters();
+    }
+    this.filtersToRestore = first ? savedFilters(this.excelProfile) : [];
     this.fileLabel = `${excel.rows.toLocaleString('es-CO')} filas · ${excel.columns.length} columnas`;
     if (this.activeStep > 1) {
       this.activeStep = 1;
@@ -790,6 +872,8 @@ export class NoCodeHomeComponent implements OnDestroy {
       this.manualFilters = [];
       this.filterChips = [];
       this.filteredRows = null;
+      this.filtersToRestore = [];
+      forgetFilters();
     }
   }
 

@@ -384,7 +384,12 @@ def _pivot_sheet(wb, pivot, meta, styles, used):
     body = pivot.iloc[:-1] if has_total else pivot
     totals = pivot.iloc[-1:] if has_total else pivot.iloc[0:0]
     value_names = [str(c) for c in pivot.columns[1:] if str(c) not in PERCENT_COLUMNS]
-    money = set(value_names) if meta.get("money") else set()
+    several = [str(v) for v in meta.get("values") or [] if str(v) in value_names]
+    if meta.get("money_columns") is not None:
+        # Several values: each column in pesos only when it is money.
+        money = {str(c) for c in meta["money_columns"]} & set(value_names)
+    else:
+        money = set(value_names) if meta.get("money") else set()
     _write_frame(ws, body, styles, money)
     if len(totals):
         row = []
@@ -406,7 +411,12 @@ def _pivot_sheet(wb, pivot, meta, styles, used):
         ws.append(row)
 
     n = len(body)
-    series = [c for c in value_names if c != total_label] if columns_by else [total_label]
+    if several:
+        series = several
+    elif columns_by:
+        series = [c for c in value_names if c != total_label]
+    else:
+        series = [total_label]
     if len(series) > MAX_PIVOT_SERIES:
         # Keep "Otros (k)" (the screen draws it) within the cap.
         others = [c for c in series if c.startswith("Otros (")]
@@ -414,15 +424,19 @@ def _pivot_sheet(wb, pivot, meta, styles, used):
     if n == 0 or not series:
         return
     positions = [list(map(str, pivot.columns)).index(c) + 1 for c in series]
-    chart = BarChart() if columns_by else LineChart()
-    if columns_by:
+    chart = BarChart() if columns_by or several else LineChart()
+    if several:
+        chart.type = "col"
+        chart.grouping = "clustered"
+        chart.title = f"{', '.join(several)} por {label_column}"
+    elif columns_by:
         chart.type = "col"
         chart.grouping = "clustered"
         chart.title = f"{meta.get('value_column')} por {label_column} y {columns_by}"
     else:
         chart.title = f"{meta.get('value_column')} por {label_column}"
-    chart.y_axis.title = meta.get("value_column")
-    chart.y_axis.numFmt = MONEY_FORMAT if meta.get("money") else "#,##0"
+    chart.y_axis.title = None if several else meta.get("value_column")
+    chart.y_axis.numFmt = MONEY_FORMAT if (meta.get("money") or (several and set(several) <= money)) else "#,##0"
     for col in positions:
         chart.add_data(Reference(ws, min_col=col, min_row=1, max_row=n + 1), titles_from_data=True)
     chart.set_categories(Reference(ws, min_col=1, min_row=2, max_row=n + 1))
@@ -577,7 +591,10 @@ def _column_number_formats(frame, block):
         if index == 0 or str(name) in PERCENT_COLUMNS:
             continue
         values = [_plain(v) for v in frame.iloc[:, index]]
-        formats[index] = _value_format(block.get("money"), block.get("agg"), values)
+        money = block.get("money")
+        if block.get("money_columns") is not None:
+            money = str(name) in {str(c) for c in block["money_columns"]}
+        formats[index] = _value_format(money, block.get("agg"), values)
     return formats
 
 
@@ -633,7 +650,16 @@ def _board_chart(ws, frame, block, header_row, body_rows):
     value_names = [n for n in names[1:] if n not in PERCENT_COLUMNS and n != "80/20"]
     chart_kind = block.get("chart")
     last = header_row + body_rows
-    if block.get("pivot") and block.get("columns_by"):
+    several = [n for n in (str(v) for v in block.get("values") or []) if n in value_names]
+    if several:
+        # Several values side by side: grouped bars, one series per value.
+        series = several
+        chart = BarChart()
+        chart.type = "col"
+        chart.grouping = "stacked" if chart_kind == "apiladas" else "clustered"
+        if chart_kind == "apiladas":
+            chart.overlap = 100
+    elif block.get("pivot") and block.get("columns_by"):
         series = [n for n in value_names if n != total_label]
         if len(series) > MAX_PIVOT_SERIES:
             others = [c for c in series if c.startswith("Otros (")]
@@ -669,7 +695,8 @@ def _board_chart(ws, frame, block, header_row, body_rows):
     chart.title = block.get("title")
     if not isinstance(chart, DoughnutChart):
         chart.y_axis.numFmt = MONEY_FORMAT if block.get("money") else "#,##0"
-        chart.y_axis.title = block.get("value_column")
+        # Several values: no single value names the axis (the legend does).
+        chart.y_axis.title = None if several else block.get("value_column")
         for axis in (chart.x_axis, chart.y_axis):
             axis.delete = False
         if chart_kind == "pareto" and "% acumulado" in names:

@@ -193,7 +193,7 @@ def test_summary_single_column_with_null_category_does_not_drop_rows():
     result = execute_code(build_summary_code("df", ["cliente"], "neto"), namespace)
     assert result["error"] is None
     assert "(vacío)" not in result["result_html"]
-    assert "Fuera del ranking: (vacío) = $ 50 (sin valor en la columna)" in result["stdout"]
+    assert "Fuera del ranking: (vacío) = $ 50 (sin valor en la columna; 1 fila)" in result["stdout"]
 
 
 def test_summary_multiple_columns_uses_composite_grouping_key():
@@ -1209,7 +1209,9 @@ def _pivot(df, rows, columns=None, value=None, agg="sum", money=None, filters=No
     result, ns = _run_cell(code, df)
     assert not [n for n in PIVOT_SCRATCH + DISPLAY_SCRATCH if n in ns], "helpers left in the session"
     lines, source = _filter_lines("df", filters or [])
-    _r, numeric = _run_cell("\n".join(lines + pivot_lines(source, rows, columns, value, agg, **kwargs)), df)
+    with money_columns(money):
+        numeric_code = "\n".join(lines + pivot_lines(source, rows, columns, value, agg, **kwargs))
+    _r, numeric = _run_cell(numeric_code, df)
     return result, numeric
 
 
@@ -1384,3 +1386,110 @@ def test_tiny_values_never_print_minus_zero():
         result, _ = _run_cell(build_summary_code("df", ["Vendedor"], "Saldo", negatives=None), df)
     tiny = next(r for r in result["result_records"] if r["Vendedor"] == "A")
     assert tiny["Saldo"] == "$ 0"
+
+
+# --- Ronda 2 (2026-12): negativos en la cruzada, varios valores, "<0,1 %" ---
+
+
+def test_pivot_negative_and_blank_rows_leave_the_percentages():
+    df = _pd.DataFrame(
+        {
+            "Vendedor": ["A", "A", "B", "0", None, "C"],
+            "Zona": ["N", "S", "N", "S", "N", "S"],
+            "Saldo": [60.0, 20.0, 15.0, -18.0, 7.0, 5.0],
+        }
+    )
+    result, ns = _pivot(df, ["Vendedor"], "Zona", "Saldo", "sum", money=["Saldo"])
+    pv = ns["_pv"]
+    labels = list(pv.index)
+    # Rows > 0 first, then the ones out of the % (blank and <= 0), then the total.
+    assert labels[:3] == ["A", "B", "C"]
+    assert set(labels[3:5]) == {"0", "(vacío)"} and labels[-1] == MARGIN_LABEL
+    # Shares over the rows > 0 (100): the running share ends at exactly 100.
+    assert abs(pv.loc["C", "% acumulado"] - 100.0) < 1e-9
+    assert pv["% acumulado"].max() <= 100.0 + 1e-9
+    for k in ("0", "(vacío)", MARGIN_LABEL):
+        assert _pd.isna(pv.loc[k, "% acumulado"])
+    assert _pd.isna(pv.loc["0", "% del total"]) and _pd.isna(pv.loc[MARGIN_LABEL, "% del total"])
+    notices = [line for line in result["stdout"].splitlines() if line.startswith(NOTICE_PREFIX)]
+    assert any("1 valor de Vendedor con Saldo neto ≤ 0" in n and "no entra en los %" in n for n in notices)
+    assert any("filas sin Vendedor" in n for n in notices)
+    # On screen: empty cells, never "NaN".
+    assert "NaN" not in result["result_html"] and "nan" not in result["result_html"]
+    total = result["result_records"][-1]
+    assert total["Vendedor"] == MARGIN_LABEL and total["% acumulado"] == ""
+
+
+def test_pivot_total_row_has_no_running_share():
+    df = _cartera(40)
+    result, ns = _pivot(df, ["Vendedor"], None, "Saldo", "sum")
+    assert _pd.isna(ns["_pv"].loc[MARGIN_LABEL, "% acumulado"])
+    assert ns["_pv"].loc[MARGIN_LABEL, "% del total"] == 100.0
+    assert result["result_records"][-1]["% acumulado"] == ""
+
+
+def test_tiny_positive_share_reads_less_than_a_tenth():
+    df = _pd.DataFrame({"Zona": ["A", "B"], "Saldo": [100000.0, 40.0]})
+    result, _ns = _pivot(df, ["Zona"], None, "Saldo", "sum")
+    assert result["result_records"][1]["% del total"] == "<0,1 %"
+    summary, _ = _run_cell(build_summary_code("df", ["Zona"], "Saldo"), df)
+    assert summary["result_records"][1]["% del total"] == "<0,1 %"
+
+
+def test_pivot_several_values_one_column_each_with_money_total():
+    df = _pd.DataFrame(
+        {
+            "Vendedor": ["A", "A", "B", "C"],
+            "Corriente": [10.0, 0.0, 5.0, 1.0],
+            "1 - 30": [0.0, 20.0, 0.0, 1.0],
+            "Más de 90": [3.0, 0.0, 50.0, 0.0],
+        }
+    )
+    values = ["Corriente", "1 - 30", "Más de 90"]
+    result, ns = _pivot(df, ["Vendedor"], None, None, "sum", money=values, values=values)
+    pv = ns["_pv"]
+    assert list(pv.columns) == values + [MARGIN_LABEL]
+    assert "% del total" not in pv.columns
+    # Ranked by every value together: B (55), A (33), C (2).
+    assert list(pv.index) == ["B", "A", "C", MARGIN_LABEL]
+    assert pv.loc["A", MARGIN_LABEL] == 33.0
+    assert list(pv.loc[MARGIN_LABEL, values]) == [16.0, 21.0, 53.0]
+    first = result["result_records"][0]
+    assert first["Corriente"] == "$ 5" and first[MARGIN_LABEL] == "$ 55"
+
+
+def test_pivot_several_values_without_all_money_has_no_row_total():
+    df = _pd.DataFrame({"Vendedor": ["A", "B"], "Saldo": [10.0, 5.0], "Dias": [30.0, 60.0]})
+    result, ns = _pivot(df, ["Vendedor"], None, None, "sum", money=["Saldo"], values=["Saldo", "Dias"])
+    assert MARGIN_LABEL not in ns["_pv"].columns
+    # Pesos + días don't add up: rows ranked by the first value (Saldo).
+    assert list(ns["_pv"].index) == ["A", "B", MARGIN_LABEL]
+    first = result["result_records"][0]
+    assert first["Vendedor"] == "A" and first["Saldo"] == "$ 10" and first["Dias"] == "30"
+
+
+def test_pivot_several_values_averaged_are_ranked_by_the_first_value():
+    df = _pd.DataFrame({"Vendedor": ["A", "B", "C"], "Saldo": [10.0, 30.0, 20.0], "Dias": [90.0, 1.0, 5.0]})
+    _result, ns = _pivot(df, ["Vendedor"], None, None, "mean", money=["Saldo", "Dias"], values=["Saldo", "Dias"])
+    assert list(ns["_pv"].index) == ["B", "C", "A", MARGIN_LABEL]
+
+
+def test_pivot_date_rows_leave_blank_dates_and_negative_months_out_of_the_percent():
+    import math
+
+    df = _pd.DataFrame(
+        {
+            "Fecha": [_pd.Timestamp("2026-01-10"), _pd.Timestamp("2026-02-10"), _pd.Timestamp("2026-03-10"), None],
+            "Saldo": [300.0, -50.0, 100.0, 40.0],
+        }
+    )
+    result, ns = _pivot(df, ["Fecha"], None, "Saldo", "sum", date_columns=["Fecha"])
+    pv = ns["_pv"]
+    pct = pv["% del total"]
+    assert math.isnan(pct["(sin fecha)"])
+    assert math.isnan(pct["2026-02"])
+    assert math.isnan(pct[MARGIN_LABEL])
+    assert pct["2026-01"] + pct["2026-03"] == pytest.approx(100.0)
+    assert "% acumulado" not in pv.columns
+    assert NOTICE_PREFIX + "1 valor de Fecha con Saldo neto ≤ 0" in result["stdout"]
+    assert NOTICE_PREFIX + "Las filas sin Fecha (sin fecha) no entran en los %." in result["stdout"]

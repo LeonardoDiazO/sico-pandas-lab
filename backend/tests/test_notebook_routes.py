@@ -1764,3 +1764,160 @@ def test_export_board_without_percent_and_rows_by_month_per_piece(client):
     assert month_header[0] == "Fecha" and "Total general" in month_header
     assert str(rows[first.index("Por mes") + 2][0]).startswith("2026-0")
     assert type(ws._charts[0]).__name__ == "LineChart"
+
+
+# --- Ronda 2 (2026-12): varios valores, resumen filtrado, rangos de cartera --
+
+
+def _aging_xlsx():
+    buf = io.BytesIO()
+    pd.DataFrame(
+        {
+            "Nombre vendedor": ["Ana", "Ana", "Luis", "Marta", "Marta"],
+            "Zona": ["Norte", "Sur", "Norte", "Sur", "Sur"],
+            "Dias": [10, 40, 95, 5, 70],
+            "Corriente": [100.0, 0.0, 0.0, 50.0, 0.0],
+            "1 - 30": [0.0, 0.0, 0.0, 0.0, 0.0],
+            "31 - 60": [0.0, 30.0, 0.0, 0.0, 0.0],
+            "Más de 90": [0.0, 0.0, 70.0, 0.0, 20.0],
+            "Saldo": [100.0, 30.0, 70.0, 50.0, -40.0],
+        }
+    ).to_excel(buf, index=False)
+    buf.seek(0)
+    return buf
+
+
+_AGING = ["Corriente", "1 - 30", "31 - 60", "Más de 90"]
+
+
+def _upload_aging(client):
+    body = client.post(
+        "/api/notebook/upload-excel",
+        data={"file": (_aging_xlsx(), "cartera.xlsx")},
+        content_type="multipart/form-data",
+    ).get_json()
+    assert body["data"]["bound"] is True
+    return body
+
+
+def test_upload_marks_aging_buckets_as_money_when_the_file_has_money(client):
+    body = _upload_aging(client)
+    money = {c["name"]: c.get("money") for c in body["data"]["profile"]["columns"]}
+    assert money["Saldo"] is True
+    assert all(money[name] is True for name in _AGING)
+    assert money["Dias"] is False
+
+
+def test_pivot_table_several_values_side_by_side(client):
+    _upload_aging(client)
+    data = client.post(
+        "/api/notebook/pivot-table",
+        json={"variable": "df", "rows": ["Nombre vendedor"], "values": _AGING, "agg": "sum", "moneyColumns": _AGING},
+    ).get_json()["data"]
+    assert data["error"] is None
+    assert data["values"] == _AGING
+    records = data["result_records"]
+    # The JSON keys come sorted (Flask): the column order is the values' own.
+    assert set(records[0]) == {"Nombre vendedor", *_AGING, "Total general"}
+    assert records[-1]["Nombre vendedor"] == "Total general"
+    assert records[-1]["Total general"] == "$ 270"
+    assert "% del total" not in records[0]
+
+
+def test_summary_table_accepts_several_values(client):
+    _upload_aging(client)
+    data = client.post(
+        "/api/notebook/summary-table",
+        json={"variable": "df", "columns": ["Nombre vendedor"], "values": _AGING, "moneyColumns": _AGING},
+    ).get_json()["data"]
+    assert data["values"] == _AGING
+    assert data["result_records"][-1]["Total general"] == "$ 270"
+
+
+def test_several_values_are_validated(client):
+    _upload_aging(client)
+    for bad in (
+        {"values": _AGING, "columnsBy": "Zona"},
+        {"values": _AGING + ["Saldo", "Dias", "Corriente"]},
+        {"values": ["Saldo", "Saldo"]},
+        {"values": ["Saldo", "Zona"]},  # not a number
+        {"values": "Saldo"},
+    ):
+        payload = {"variable": "df", "rows": ["Nombre vendedor"], "agg": "sum", **bad}
+        assert client.post("/api/notebook/pivot-table", json=payload).status_code == 400, bad
+
+
+def test_export_and_board_with_several_values(client):
+    _upload_aging(client)
+    response = client.post(
+        "/api/notebook/export-excel",
+        json={"variable": "df", "groupColumns": ["Nombre vendedor"], "values": _AGING, "agg": "sum",
+              "moneyColumns": _AGING + ["Saldo"]},
+    )
+    assert response.status_code == 200
+    from openpyxl import load_workbook
+
+    ws = load_workbook(io.BytesIO(response.data))["Resumen"]
+    assert [c.value for c in ws[1]] == ["Nombre vendedor"] + _AGING + ["Total general"]
+    response = client.post(
+        "/api/notebook/export-excel",
+        json={
+            "variable": "df",
+            "moneyColumns": _AGING + ["Saldo"],
+            "pieces": [{"kind": "chart", "title": "Edades", "groupColumns": ["Nombre vendedor"], "values": _AGING,
+                        "valueColumn": "Corriente", "agg": "sum", "chart": "agrupadas"}],
+        },
+    )
+    assert response.status_code == 200
+    ws = load_workbook(io.BytesIO(response.data))["Tablero"]
+    header = next(r for r in ws.iter_rows(values_only=True) if r and r[0] == "Nombre vendedor")
+    assert list(header[:6]) == ["Nombre vendedor"] + _AGING + ["Total general"]
+    # Same numbers as the screen, every value column (and the row total) in pesos.
+    rows = list(ws.iter_rows())
+    at = next(i for i, r in enumerate(rows) if r[0].value == "Nombre vendedor")
+    ana = next(r for r in rows[at + 1:] if r[0].value == "Ana")
+    assert [c.value for c in ana[1:6]] == [100, 0, 30, 0, 130]
+    assert all("$" in c.number_format for c in ana[1:6])
+
+
+def test_auto_analysis_summary_counts_filtered_rows_and_net_totals(client):
+    _upload_aging(client)
+    classifications = [
+        {"name": "Nombre vendedor", "role": "dimension"},
+        {"name": "Zona", "role": "dimension"},
+        {"name": "Saldo", "role": "metrica"},
+        {"name": "Dias", "role": "metrica", "agg": "mean"},
+    ]
+    resumen = client.post("/api/notebook/auto-analysis", json={"classifications": classifications}).get_json()[
+        "data"
+    ]["resumen"]
+    assert resumen["filas"] == 5 and resumen["filasArchivo"] == 5
+    assert resumen["totales"] == {"Saldo": 210.0}  # net: includes the -40
+    filtered = client.post(
+        "/api/notebook/auto-analysis",
+        json={"classifications": classifications, "filters": [{"column": "Zona", "values": ["Sur"]}]},
+    ).get_json()["data"]["resumen"]
+    assert filtered["filas"] == 3 and filtered["filasArchivo"] == 5
+    assert filtered["totales"] == {"Saldo": 40.0}
+
+
+def test_auto_analysis_summary_when_the_filtered_count_fails(client, monkeypatch):
+    import app.notebook.routes as routes
+
+    _upload_aging(client)
+    monkeypatch.setattr(routes, "filtered_totals", lambda *a, **k: (None, {}))
+    classifications = [
+        {"name": "Nombre vendedor", "role": "dimension"},
+        {"name": "Saldo", "role": "metrica"},
+    ]
+    plain = client.post("/api/notebook/auto-analysis", json={"classifications": classifications}).get_json()[
+        "data"
+    ]["resumen"]
+    assert plain["totales"] is None
+    assert plain["filas"] == 5  # no filters: the file's rows
+    filtered = client.post(
+        "/api/notebook/auto-analysis",
+        json={"classifications": classifications, "filters": [{"column": "Zona", "values": ["Sur"]}]},
+    ).get_json()["data"]["resumen"]
+    assert filtered["totales"] is None
+    assert filtered["filas"] is None  # never the file's rows under "con los filtros"

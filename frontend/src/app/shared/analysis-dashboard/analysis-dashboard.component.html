@@ -5,7 +5,12 @@
         @if (resumen.filas !== null) {
           <div class="stat">
             <dt>Filas analizadas</dt>
-            <dd class="tabular-nums">{{ resumen.filas | number: '1.0-0' }}</dd>
+            <dd class="tabular-nums">
+              {{ resumen.filas | number: '1.0-0' }}
+              @if (filtered && resumen.filasArchivo != null) {
+                <span class="stat-sub">de {{ resumen.filasArchivo | number: '1.0-0' }}, con los filtros</span>
+              }
+            </dd>
           </div>
         }
         @for (g of groups; track g.metrica) {
@@ -28,7 +33,7 @@
         </div>
       </dl>
 
-      @if (omitidas.length > 0 || resumen.limiteAlcanzado) {
+      @if (omitidas.length > 0 || repetidas.length > 0 || textoLibre.length > 0 || resumen.limiteAlcanzado) {
         <div class="notice" role="note">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" /><path d="M12 8v5" /><path d="M12 16.5v.01" /></svg>
           <div>
@@ -46,8 +51,26 @@
                 @for (o of unValor; track o.dimension; let last = $last) {
                   <strong>{{ o.dimension }}</strong>{{ last ? '' : ', ' }}
                 }
-                {{ unValor.length === 1 ? 'tiene' : 'tienen' }} un solo valor en todo el archivo, así que no hay nada que
+                {{ unValor.length === 1 ? 'tiene' : 'tienen' }} un solo valor
+                {{ filtered ? 'con estos filtros' : 'en todo el archivo' }}, así que no hay nada que
                 comparar — {{ unValor.length === 1 ? 'se omitió' : 'se omitieron' }}.
+              </p>
+            }
+            @if (repetidas.length > 0) {
+              <p class="repeated-note">
+                @for (r of repetidas; track r.dimension; let last = $last) {
+                  <strong>{{ r.dimension }}</strong> repite <strong>{{ r.igualA }}</strong>{{ last ? '' : ', ' }}
+                }
+                (cada valor de una va siempre con el mismo de la otra): se analiza una sola vez.
+              </p>
+            }
+            @if (textoLibre.length > 0) {
+              <p class="free-text-note">
+                @for (t of textoLibre; track t.dimension; let last = $last) {
+                  <strong>{{ t.dimension }}</strong>{{ last ? '' : ', ' }}
+                }
+                {{ textoLibre.length === 1 ? 'es texto libre' : 'son texto libre' }} (casi cada fila dice algo distinto): no
+                se {{ textoLibre.length === 1 ? 'analiza' : 'analizan' }} como categoría.
               </p>
             }
             @if (resumen.limiteAlcanzado) {

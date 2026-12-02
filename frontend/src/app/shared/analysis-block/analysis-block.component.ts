@@ -102,6 +102,22 @@ export class AnalysisBlockComponent implements OnChanges {
     return this.bloque.fueraDelRanking ?? [];
   }
 
+  // The card's total leaves out the groups outside the ranking: one plain
+  // line per group says how many rows and how much, and why
+  // ("34 filas sin Representante legal: $ 69.142.907 fuera del ranking").
+  get outOfRankingNotes(): string[] {
+    return this.fueraDelRanking.map((item) => {
+      const rows = typeof item.filas === 'number' ? item.filas : null;
+      const rowsText = rows === null ? '' : `${rows.toLocaleString('es-CO')} ${rows === 1 ? 'fila' : 'filas'}`;
+      if (item.motivo === 'sin valor en la columna') {
+        const who = rowsText ? `${rowsText} sin ${this.bloque.dimension}` : `Las filas sin ${this.bloque.dimension}`;
+        return `${who}: ${item.valor} fuera del ranking`;
+      }
+      const detail = rowsText ? `${item.motivo}, ${rowsText}` : item.motivo;
+      return `${item.grupo} (${detail}): ${item.valor} fuera del ranking`;
+    });
+  }
+
   // Trend records are keyed by month ("Mes"), not by the date column name
   // the block reports as its dimension.
   get categoryKey(): string {

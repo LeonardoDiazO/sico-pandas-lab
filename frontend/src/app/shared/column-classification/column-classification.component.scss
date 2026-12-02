@@ -220,6 +220,14 @@ $roles: (
   color: var(--ink-faint);
 }
 
+.col-examples {
+  font-size: 0.72rem;
+  color: var(--ink-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 select {
   max-width: 55%;
   min-height: 34px;

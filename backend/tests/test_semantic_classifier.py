@@ -115,3 +115,22 @@ def test_api_error_falls_back():
     client = _FakeClient(exc=errors.APIError(500, {"message": "boom"}, response=None))
     result = classify_columns(COLUMNS, client=client)
     assert result["usedAssistant"] is False
+
+
+# --- Ronda 2 (2026-12): texto libre -> identificador -------------------------
+
+
+def test_fallback_free_text_and_address_columns_are_identifiers(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    columns = [
+        {"name": "Detalle", "type": "categorica", "uniqueRatio": 0.79,
+         "sampleValues": ["PERIODO FACTURADO DEL 13 DE MAYO AL 12 DE JUNIO DEL 2026"]},
+        {"name": "Direccion", "type": "categorica", "uniqueRatio": 0.19, "sampleValues": ["CALLE 4A No. 20-31"]},
+        {"name": "Zona", "type": "categorica", "uniqueRatio": 0.006, "sampleValues": ["COSTA NORTE"]},
+        {"name": "Ciudad", "type": "categorica", "uniqueRatio": 0.6, "sampleValues": ["Cali", "Bogotá"]},
+    ]
+    roles = {c["name"]: c["role"] for c in classify_columns(columns)["classifications"]}
+    assert roles["Detalle"] == ROLE_IDENTIFICADOR
+    assert roles["Direccion"] == ROLE_IDENTIFICADOR
+    assert roles["Zona"] == ROLE_DIMENSION
+    assert roles["Ciudad"] == ROLE_DIMENSION  # many values but short texts

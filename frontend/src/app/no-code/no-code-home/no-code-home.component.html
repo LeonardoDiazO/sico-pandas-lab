@@ -161,6 +161,7 @@
         <app-manual-filters
           [profile]="effectiveProfile"
           [sticky]="true"
+          [savedFilters]="filtersToRestore"
           (filtersChange)="onManualFilters($event)"
           (rowsChange)="onFilteredRows($event)"
         ></app-manual-filters>
@@ -270,7 +271,7 @@
               [blockedReason]="manualBlockedReason"
               [visible]="activeStep === 4 && step4Tab === 'board'"
               [presenting]="presenting"
-              [fileLabel]="fileLabel"
+              [fileLabel]="boardFileLabel"
               [filterChips]="filterChips"
             ></app-dashboard-board>
           </div>

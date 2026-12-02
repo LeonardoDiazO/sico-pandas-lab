@@ -26,6 +26,8 @@ runs FIRST, and the LLM result (when available) replaces it only for the
 columns the model actually returned a valid answer for.
 """
 import json
+import re
+
 from app.utils.secrets import get_secret
 
 from google import genai
@@ -48,6 +50,22 @@ ROLES = (ROLE_DIMENSION, ROLE_METRICA, ROLE_FECHA, ROLE_IDENTIFICADOR, ROLE_DESC
 # spirit as chart_builder.py's HIGH_CARDINALITY_THRESHOLD, but expressed as a
 # ratio here since it applies before any row count is known.
 _IDENTIFIER_UNIQUE_RATIO = 0.9
+# Free text (one sentence per row: "PERIODO FACTURADO DEL 13 DE MAYO...") is
+# not something to group by either: at least half the values distinct and
+# long texts. An address/description/note column is free text by its name.
+_FREE_TEXT_UNIQUE_RATIO = 0.5
+_FREE_TEXT_LENGTH = 20
+_FREE_TEXT_NAME = re.compile(r"(direcci[oó]n|detalle|descripci[oó]n|observaci[oó]n|comentario)", re.I)
+
+
+def _looks_like_free_text(column):
+    if _FREE_TEXT_NAME.search(str(column.get("name") or "")):
+        return True
+    samples = [str(v).strip() for v in column.get("sampleValues") or [] if str(v).strip()]
+    if not samples:
+        return False
+    length = sum(len(v) for v in samples) / len(samples)
+    return column.get("uniqueRatio", 0) >= _FREE_TEXT_UNIQUE_RATIO and length >= _FREE_TEXT_LENGTH
 
 _client_singleton = None
 
@@ -74,7 +92,7 @@ def _fallback_role(column):
     if column["type"] == TYPE_NUMERICA:
         return ROLE_METRICA
     if column["type"] == TYPE_CATEGORICA:
-        if column.get("uniqueRatio", 0) >= _IDENTIFIER_UNIQUE_RATIO:
+        if column.get("uniqueRatio", 0) >= _IDENTIFIER_UNIQUE_RATIO or _looks_like_free_text(column):
             return ROLE_IDENTIFICADOR
         return ROLE_DIMENSION
     return ROLE_DESCARTAR
@@ -96,7 +114,8 @@ _SYSTEM_PROMPT = (
     "'identificador'; tipo 'categorica' con uniqueRatio bajo -> 'dimension'; "
     "tipo 'descartable' -> 'descartar'. Solo recibes el nombre y el tipo de cada "
     "columna: usa el NOMBRE para refinar casos ambiguos (por ejemplo una columna "
-    "categórica llamada 'Factura', 'NIT' o 'Código' suele ser 'identificador'), sin "
+    "categórica llamada 'Factura', 'NIT' o 'Código' suele ser 'identificador', y una "
+    "de texto libre como 'Dirección', 'Detalle', 'Descripción' u 'Observación' también), sin "
     "contradecir el tipo del perfil sin una razón clara en el nombre. Nunca inventes "
     "un nombre de columna que no esté en la lista dada."
 )

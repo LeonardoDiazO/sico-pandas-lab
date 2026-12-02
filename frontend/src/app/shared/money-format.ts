@@ -177,6 +177,17 @@ export function looksLikeMoneyByName(columnName: string | null | undefined): boo
   return tokens.some((t) => MONEY_KEYWORDS.some((k) => t === k || t === `${k}s` || t === `${k}es`));
 }
 
+// Aging buckets of a receivables report ("Corriente", "1 - 30", "31 - 60",
+// "Más de 90", "Vencido"): pesos when the file has another money column
+// (alone, "1 - 30" could be anything). Same pattern as chart_builder.py's
+// _AGING_BUCKET - keep both in sync.
+const AGING_BUCKET =
+  /^\s*(corriente|vencid[oa]s?|por vencer|sin vencer|(m[aá]s de|mayor a|mayores a|\+)\s*\d+(\s*d[ií]as)?|(de\s+)?\d+\s*(-|–|a)\s*\d+(\s*d[ií]as)?)\s*$/i;
+
+export function looksLikeAgingBucket(columnName: string | null | undefined): boolean {
+  return !!columnName && AGING_BUCKET.test(columnName);
+}
+
 // A money-looking value column (see looksLikeMoney) arrives from the
 // backend already formatted for display, not as a raw number - table_
 // builder.py's _money_format_expr renders it as "$ 12.345" ("$ " prefix +

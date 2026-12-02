@@ -13,9 +13,14 @@ const SVG_CHARTS = ['histograma', 'heatmap', 'dispersion'];
 export const SESSION_LOST_MESSAGE = 'La sesión se reinició: vuelve a subir el archivo.';
 export const NO_ROWS_MESSAGE = 'Sin datos con estos filtros';
 
-/** Cross table (/pivot-table): with "Columnas por" or rows by month. */
+/** Several values side by side (one column each), or null. */
+export function multiValues(s: { values?: string[] | null }): string[] | null {
+  return s.values && s.values.length > 1 ? s.values : null;
+}
+
+/** Cross table (/pivot-table): with "Columnas por", rows by month or several values. */
 export function isPivotSelection(s: PieceSelection): boolean {
-  return !!s.columnsBy || s.dateColumns.includes(s.rows);
+  return !!s.columnsBy || s.dateColumns.includes(s.rows) || !!multiValues(s);
 }
 
 /** A total figure is read from the cross table's "Total general". */
@@ -51,6 +56,12 @@ export function bodyRecords(kind: string, s: PieceSelection, result: TableResult
 
 export function seriesKeys(s: PieceSelection, result: TableResult): string[] {
   const first = bodyRecords('chart', s, result)[0];
+  const values = multiValues(s);
+  if (first && values) {
+    // One series per value, in the order chosen (the record's keys come
+    // sorted from the server).
+    return values.filter((v) => v in first);
+  }
   if (!first || !s.columnsBy) {
     return [];
   }
@@ -60,12 +71,20 @@ export function seriesKeys(s: PieceSelection, result: TableResult): string[] {
 
 /** A count is never pesos: it uses "Cantidad de filas" even over a money column. */
 export function chartValueKey(s: PieceSelection, result: TableResult): string {
-  return s.agg === 'count' ? COUNT_LABEL : valueKey(s, result);
+  if (s.agg === 'count') {
+    return COUNT_LABEL;
+  }
+  // Several values: the axis is in pesos only when every value is money.
+  const values = multiValues(s);
+  if (values) {
+    return values.find((v) => !looksLikeMoney(v)) ?? values[0];
+  }
+  return valueKey(s, result);
 }
 
 export function chartRecords(s: PieceSelection, result: TableResult): Record<string, unknown>[] {
   const body = bodyRecords('chart', s, result);
-  if (s.columnsBy) {
+  if (s.columnsBy || multiValues(s)) {
     return body;
   }
   const key = chartValueKey(s, result);
@@ -81,6 +100,10 @@ export function chartRecords(s: PieceSelection, result: TableResult): Record<str
 }
 
 export function valueIsMoney(s: PieceSelection, result: TableResult | null): boolean {
+  const values = multiValues(s);
+  if (values) {
+    return s.agg !== 'count' && values.every((v) => looksLikeMoney(v));
+  }
   const key = result ? valueKey(s, result) : (s.valueColumn ?? '');
   return s.agg !== 'count' && !!s.valueColumn && looksLikeMoney(key);
 }

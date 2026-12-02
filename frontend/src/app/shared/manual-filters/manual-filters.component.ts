@@ -63,6 +63,8 @@ export interface FilterState {
   hintMin: number | string | null;
   hintMax: number | string | null;
   invalid: number;
+  // A saved filter being brought back (applied once its values load).
+  restore?: ManualFilter;
 }
 
 const KIND_BY_TYPE: Partial<Record<ExcelProfileColumn['type'], FilterKind>> = {
@@ -115,6 +117,46 @@ export function filterPayload(f: FilterState): ManualFilter | null {
   return { column: f.column, ...(f.from ? { from: f.from } : {}), ...(f.to ? { to: f.to } : {}) };
 }
 
+const isStr = (v: unknown): v is string => typeof v === 'string';
+const isNumOrNull = (v: unknown) => v === undefined || v === null || (typeof v === 'number' && Number.isFinite(v));
+const isDateOrNull = (v: unknown) => v === undefined || v === null || (isStr(v) && /^\d{4}-\d{2}-\d{2}$/.test(v));
+
+/**
+ * Filters read back from storage that still fit `profile`: each one names
+ * a column of the file whose kind matches the saved shape (values for a
+ * category, min/max for a number, from/to for a date). Anything else is
+ * dropped; a damaged list gives [].
+ */
+export function validSavedFilters(saved: unknown, profile: FilterProfile | null): ManualFilter[] {
+  if (!Array.isArray(saved) || !profile) {
+    return [];
+  }
+  const kinds = new Map(profile.columns.map((c) => [c.name, KIND_BY_TYPE[c.type]]));
+  const seen = new Set<string>();
+  const out: ManualFilter[] = [];
+  for (const raw of saved) {
+    const f = raw as Record<string, unknown>;
+    if (!f || !isStr(f['column']) || seen.has(f['column'])) {
+      continue;
+    }
+    const kind = kinds.get(f['column']);
+    const ok =
+      kind === 'values'
+        ? Array.isArray(f['values']) && (f['values'] as unknown[]).every(isStr) &&
+          (f['exclude'] === undefined || typeof f['exclude'] === 'boolean')
+        : kind === 'range'
+          ? isNumOrNull(f['min']) && isNumOrNull(f['max']) && (f['min'] != null || f['max'] != null)
+          : kind === 'date'
+            ? isDateOrNull(f['from']) && isDateOrNull(f['to']) && (!!f['from'] || !!f['to'])
+            : false;
+    if (ok) {
+      seen.add(f['column']);
+      out.push(f as unknown as ManualFilter);
+    }
+  }
+  return out;
+}
+
 /** Short chip text for an active filter. */
 export function filterChip(f: FilterState): string | null {
   const payload = filterPayload(f);
@@ -164,6 +206,9 @@ export class ManualFiltersComponent implements OnChanges, OnDestroy {
   // Paso 4: the panel (count, active chips, "Limpiar todo") stays pinned
   // at the top while the builder's result scrolls under it.
   @Input() @HostBinding('class.is-sticky') sticky = false;
+  // Filters saved for this file (a reload): brought back whenever a new
+  // profile arrives, then announced like any other change.
+  @Input() savedFilters: ManualFilter[] | null = null;
   @Output() filtersChange = new EventEmitter<ManualFilter[]>();
   @Output() rowsChange = new EventEmitter<FilteredRows | null>();
 
@@ -248,7 +293,71 @@ export class ManualFiltersComponent implements OnChanges, OnDestroy {
       this.total = this.profile?.rows ?? null;
       this.rows = this.total;
       this.lastEmitted = '[]';
+      this.restore(validSavedFilters(this.savedFilters, this.profile));
     }
+  }
+
+  /** Brings back saved filters (closed); announced once every list loaded. */
+  private restore(saved: ManualFilter[]): void {
+    if (!saved.length || !this.profile) {
+      return;
+    }
+    this.filters = saved.map((f) => {
+      const column = this.profile!.columns.find((c) => c.name === f.column)!;
+      const kind = KIND_BY_TYPE[column.type]!;
+      const state = this.newFilter(column.name, kind);
+      state.open = false;
+      if (kind === 'values') {
+        state.restore = f;
+      } else if (kind === 'range') {
+        const r = f as { min?: number | null; max?: number | null };
+        state.min = r.min ?? null;
+        state.max = r.max ?? null;
+      } else {
+        const d = f as { from?: string | null; to?: string | null };
+        state.from = d.from ?? null;
+        state.to = d.to ?? null;
+      }
+      return state;
+    });
+    for (const filter of this.filters) {
+      if (filter.kind === 'values') {
+        this.loadValues(filter);
+      } else {
+        this.loadRange(filter);
+      }
+    }
+    this.applyWhenLoaded();
+  }
+
+  // A restored category filter takes its saved choice once its values are here.
+  private applyRestore(filter: FilterState): void {
+    const saved = filter.restore as { values: string[]; exclude?: boolean } | undefined;
+    filter.restore = undefined;
+    if (!saved) {
+      return;
+    }
+    if (saved.exclude) {
+      filter.mode = 'exclude';
+      filter.excluded = new Set(saved.values);
+      if (!filter.truncated) {
+        filter.selected = new Set(filter.available.filter((v) => !filter.excluded.has(v)));
+      }
+    } else if (filter.truncated) {
+      filter.mode = 'include';
+      filter.selected = new Set(saved.values);
+    } else {
+      const keep = new Set(saved.values);
+      filter.selected = new Set(filter.available.filter((v) => keep.has(v)));
+    }
+  }
+
+  // Restored filters are announced together, never one list at a time.
+  private applyWhenLoaded(): void {
+    if (this.filters.some((f) => f.kind === 'values' && f.loading)) {
+      return;
+    }
+    this.apply();
   }
 
   ngOnDestroy(): void {
@@ -278,8 +387,19 @@ export class ManualFiltersComponent implements OnChanges, OnDestroy {
       return;
     }
     this.columnToAdd = null;
-    const filter: FilterState = {
-      column: column.name,
+    const filter = this.newFilter(column.name, kind);
+    this.filters.forEach((f) => (f.open = false));
+    this.filters = [...this.filters, filter];
+    if (kind === 'values') {
+      this.loadValues(filter);
+    } else {
+      this.loadRange(filter);
+    }
+  }
+
+  private newFilter(column: string, kind: FilterKind): FilterState {
+    return {
+      column,
       kind,
       open: true,
       loading: true,
@@ -301,13 +421,6 @@ export class ManualFiltersComponent implements OnChanges, OnDestroy {
       hintMax: null,
       invalid: 0,
     };
-    this.filters.forEach((f) => (f.open = false));
-    this.filters = [...this.filters, filter];
-    if (kind === 'values') {
-      this.loadValues(filter);
-    } else {
-      this.loadRange(filter);
-    }
   }
 
   private loadValues(filter: FilterState): void {
@@ -324,10 +437,18 @@ export class ManualFiltersComponent implements OnChanges, OnDestroy {
           if (res.data?.error) {
             filter.error = res.data.error.message;
           }
+          if (filter.restore) {
+            this.applyRestore(filter);
+            this.applyWhenLoaded();
+          }
         },
         error: (err: HttpErrorResponse) => {
           filter.loading = false;
           filter.error = this.backendMessage(err) ?? `No se pudieron cargar los valores de «${filter.column}».`;
+          if (filter.restore) {
+            filter.restore = undefined;
+            this.applyWhenLoaded();
+          }
         },
       }),
     );

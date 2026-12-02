@@ -252,3 +252,44 @@
     animation: none;
   }
 }
+
+// PDF / image capture: nothing scrolls, so no scroll bar is drawn. Charts
+// take exactly the piece's height (their legend stays inside it) and a
+// table shows every column (scaled down in snapshot()) and says how many
+// rows did not fit.
+.is-capturing {
+  .piece-body {
+    overflow: hidden;
+    scrollbar-width: none;
+
+    &::-webkit-scrollbar {
+      display: none;
+    }
+  }
+
+  .piece-body:has(app-chart-canvas) {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .piece-body app-chart-canvas {
+    display: block;
+    flex: 1;
+    min-height: 0;
+
+    ::ng-deep .chart-canvas-wrap {
+      height: 100% !important;
+    }
+  }
+
+  .piece-table ::ng-deep {
+    .table-wrap,
+    .result-block {
+      overflow: hidden;
+    }
+
+    table.dataframe th {
+      position: static;
+    }
+  }
+}

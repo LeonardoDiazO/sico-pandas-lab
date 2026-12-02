@@ -119,7 +119,7 @@ describe('ChartCanvasComponent', () => {
     expect((component as any).formatTooltipLabel(nonMoneyContext)).toBe('Promedio: 1.234,56');
 
     const lineContext = { dataset: { type: 'line', label: '% acumulado' }, parsed: { y: 82.5 } } as any;
-    expect((component as any).formatTooltipLabel(lineContext)).toBe('% acumulado: 82.5%');
+    expect((component as any).formatTooltipLabel(lineContext)).toBe('% acumulado: 82,5%');
 
     const missingContext = { dataset: { type: 'bar', label: 'Promedio' }, parsed: { y: null } } as any;
     expect((component as any).formatTooltipLabel(missingContext)).toBe('Promedio: sin dato');

@@ -153,8 +153,13 @@ def format_es_number(value, decimals=0, trim=False):
 
 
 def pct_label_code(expr):
-    """Code: "46,3 %" for the percentage `expr` (one decimal, Spanish comma)."""
-    return f"f'{{({expr} if abs({expr}) >= 0.05 else 0):.1f}}'.replace('.', ',') + ' %'"
+    """Code: "46,3 %" for the percentage `expr` (one decimal, Spanish comma).
+    A share above zero that would round to "0,0 %" reads "<0,1 %" - it is
+    not nothing."""
+    return (
+        f"('<0,1 %' if 0 < {expr} < 0.05 else "
+        f"f'{{({expr} if abs({expr}) >= 0.05 else 0):.1f}}'.replace('.', ',') + ' %')"
+    )
 
 
 # Generated-code line defining _pct_txt (used inside other f-strings, where
@@ -234,6 +239,22 @@ def looks_like_money_by_name(column_name):
             if token == keyword or token == keyword + "s" or token == keyword + "es":
                 return True
     return False
+
+
+# Aging buckets of a receivables report ("Corriente", "1 - 30", "31 - 60",
+# "Más de 90", "Vencido"): pesos when the file has another money column
+# (alone, "1 - 30" could be anything). Mirrored in money-format.ts.
+_AGING_BUCKET = re.compile(
+    r"^\s*(corriente|vencid[oa]s?|por vencer|sin vencer|"
+    r"(m[aá]s de|mayor a|mayores a|\+)\s*\d+(\s*d[ií]as)?|"
+    r"(de\s+)?\d+\s*(-|–|a)\s*\d+(\s*d[ií]as)?)\s*$",
+    re.IGNORECASE,
+)
+
+
+def looks_like_aging_bucket(column_name):
+    """Is this header an aging bucket ("1 - 30", "Más de 90", "Corriente")?"""
+    return isinstance(column_name, str) and bool(_AGING_BUCKET.match(column_name))
 
 
 def needs_cardinality_check(chart_type):

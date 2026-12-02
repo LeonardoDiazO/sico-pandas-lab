@@ -69,7 +69,7 @@ export class AnalysisDashboardComponent implements OnChanges {
     this.groups = Array.from(byMetric.entries()).map(([metrica, bloques]) => ({
       metrica,
       bloques,
-      total: this.metricTotal(bloques),
+      total: this.metricTotal(metrica, bloques),
     }));
     // A single métrica needs no tabs; several start on the first (the
     // headline money metric) instead of every chart at once.
@@ -78,9 +78,16 @@ export class AnalysisDashboardComponent implements OnChanges {
     }
   }
 
-  // Every block of one métrica sums the same rows, just grouped differently -
-  // any successful block's total is the métrica's grand total.
-  private metricTotal(bloques: AnalysisBlock[]): number | null {
+  // The net total of the filtered rows, computed by the backend: a card's
+  // own total leaves out the groups outside its ranking (blank, net <= 0),
+  // so it can't stand for the whole métrica. Only a métrica that is added
+  // up has one; an older backend without `totales` falls back to a card.
+  private metricTotal(metrica: string, bloques: AnalysisBlock[]): number | null {
+    const totales = this.resumen?.totales;
+    if (totales) {
+      const value = totales[metrica];
+      return typeof value === 'number' && Number.isFinite(value) ? value : null;
+    }
     for (const b of bloques) {
       if (b.resultado.error) {
         continue;
@@ -103,6 +110,18 @@ export class AnalysisDashboardComponent implements OnChanges {
 
   get activeFilters(): ColumnFilter[] {
     return this.resumen?.filtros ?? [];
+  }
+
+  get filtered(): boolean {
+    return this.activeFilters.length > 0;
+  }
+
+  get repetidas() {
+    return this.resumen?.repetidas ?? [];
+  }
+
+  get textoLibre() {
+    return this.resumen?.textoLibre ?? [];
   }
 
   onFilterRequested(req: FilterRequest): void {

@@ -81,6 +81,11 @@ export function formatCompact(value: number, valueKey: string): string {
   return looksLikeMoney(valueKey) ? `$ ${compact}` : compact;
 }
 
+// "71,7%" (Spanish comma). A share above zero that would round to "0%"
+// reads "<0,1 %" - it is not nothing.
 export function formatPct(value: number): string {
+  if (Number.isFinite(value) && value > 0 && value < 0.05) {
+    return '<0,1 %';
+  }
   return `${Number.isFinite(value) ? value.toLocaleString('es-CO', { maximumFractionDigits: 1 }) : '0'}%`;
 }

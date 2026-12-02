@@ -144,6 +144,41 @@ describe('AnalysisDashboardComponent', () => {
     expect(emitted).toEqual([]);
   });
 
+  it('with filters, rows and totals are those of the filtered rows (the backend net total)', () => {
+    const el = render([bloque], {
+      ...resumen,
+      filas: 386,
+      filasArchivo: 519,
+      totales: { Neto: -500 },
+      filtros: [{ column: 'Zona', values: ['COSTA NORTE'] }],
+    });
+    const stats = Array.from(el.querySelectorAll('.summary .stat')).map((s) => s.textContent?.replace(/\s+/g, ' ').trim());
+    expect(stats[0]).toContain('386');
+    expect(stats[0]).toContain('de 519, con los filtros');
+    // The net total, not the card's own (which leaves negatives out).
+    expect(component.groups[0].total).toBe(-500);
+  });
+
+  it('says "con estos filtros" for a dimension with a single value under the filters', () => {
+    const el = render([bloque], {
+      ...resumen,
+      omitidas: [{ dimension: 'Zona', valores: 1 }],
+      filtros: [{ column: 'Zona', values: ['COSTA NORTE'] }],
+    });
+    expect(el.querySelector('.notice')?.textContent).toContain('con estos filtros');
+  });
+
+  it('says in one line which columns repeat another and which are free text', () => {
+    const el = render([bloque], {
+      ...resumen,
+      repetidas: [{ dimension: 'Zn', igualA: 'Zona' }],
+      textoLibre: [{ dimension: 'Detalle' }],
+    });
+    const text = el.querySelector('.notice')?.textContent?.replace(/\s+/g, ' ') ?? '';
+    expect(text).toContain('Zn repite Zona');
+    expect(text).toContain('Detalle es texto libre');
+  });
+
   it('a trend block offers the line view and never a "Filtrar" action', () => {
     const trend = blockWith({
       tipo: 'tendencia',

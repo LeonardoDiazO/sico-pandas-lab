@@ -334,3 +334,52 @@ def test_board_number_format_is_chosen_per_column():
     ws = _board([_piece("table", "Promedio", mean, value_column="Kilos", money=False, agg="mean")])["Tablero"]
     header = _rows(ws).index("Vendedor") + 1
     assert ws.cell(row=header + 1, column=2).number_format == "#,##0.00"
+
+
+# --- Ronda 2 (2026-12): varios valores ----------------------------------------
+
+
+def _aging_frame():
+    return pd.DataFrame(
+        {
+            "Vendedor": ["Ana", "Luis", "Total general"],
+            "Corriente": [10.0, 0.0, 10.0],
+            "1 - 30": [5.0, 20.0, 25.0],
+            "Más de 90": [1.0, 2.0, 3.0],
+            "Total general": [16.0, 22.0, 38.0],
+        }
+    )
+
+
+_AGING_META = {"values": ["Corriente", "1 - 30", "Más de 90"],
+               "money_columns": ["Corriente", "1 - 30", "Más de 90", "Total general"], "money": True}
+
+
+def test_several_values_sheet_money_per_column_and_grouped_bars():
+    wb = load_workbook(io.BytesIO(build_export_workbook(
+        _datos(),
+        pivot=_aging_frame(),
+        pivot_meta={"columns_by": None, "value_column": "Corriente", "agg": "sum", "total_label": "Total general",
+                    **_AGING_META},
+        style=_STYLE,
+        money_columns=["Total"],
+    )))
+    ws = wb["Resumen"]
+    assert [c.value for c in ws[1]] == ["Vendedor", "Corriente", "1 - 30", "Más de 90", "Total general"]
+    for col in "BCDE":
+        assert ws[f"{col}2"].number_format == MONEY_FORMAT
+    assert ws["E4"].value == 38 and ws["E4"].font.bold
+    chart = ws._charts[0]
+    assert chart.grouping == "clustered" and len(chart.series) == 3
+    assert chart.y_axis.title is None  # not "Corriente": the legend names each value
+
+
+def test_board_several_values_keep_their_columns_and_grouped_bars():
+    wb = _board([_piece("chart", "Edades de cartera", _aging_frame(), "agrupadas", pivot=True,
+                        value_column="Corriente", **_AGING_META)])
+    ws = wb["Tablero"]
+    assert [c.value for c in ws[5]][:5] == ["Vendedor", "Corriente", "1 - 30", "Más de 90", "Total general"]
+    assert ws["C6"].value == 5 and ws["C6"].number_format == MONEY_FORMAT
+    chart = ws._charts[0]
+    assert chart.grouping == "clustered" and len(chart.series) == 3
+    assert chart.y_axis.title is None  # not "Corriente": the legend names each value

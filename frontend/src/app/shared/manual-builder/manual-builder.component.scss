@@ -269,3 +269,41 @@ select {
   font-size: 12px;
   padding: 2px 8px;
 }
+
+.extra-value {
+  display: flex;
+  gap: 0.3rem;
+  align-items: center;
+
+  select {
+    flex: 1;
+    min-width: 0;
+  }
+}
+
+.btn-remove-value,
+.btn-add-value {
+  min-height: 32px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+
+  &:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+}
+
+.btn-remove-value {
+  width: 32px;
+  flex: none;
+}
+
+.btn-add-value {
+  align-self: flex-start;
+  padding: 0.2rem 0.6rem;
+}

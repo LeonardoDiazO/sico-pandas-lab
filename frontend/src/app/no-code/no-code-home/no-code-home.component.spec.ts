@@ -11,7 +11,13 @@ import { ToastService } from '../../core/toast.service';
 import { LoadResult } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
 import { setMoneyColumns } from '../../shared/money-format';
-import { blankShare, NoCodeHomeComponent, profileWithRoles, ROLES_STORAGE_KEY } from './no-code-home.component';
+import {
+  blankShare,
+  FILTERS_STORAGE_KEY,
+  NoCodeHomeComponent,
+  profileWithRoles,
+  ROLES_STORAGE_KEY,
+} from './no-code-home.component';
 
 const EXCEL: LoadResult = {
   variable: 'df',
@@ -25,6 +31,7 @@ const board = () => new BoardStoreService(new SessionService());
 const clearBoard = () => {
   try {
     localStorage.removeItem('sico-pandas-lab-board');
+    localStorage.removeItem('sico-pandas-lab-board-filters');
   } catch {
     // storage blocked
   }
@@ -294,6 +301,40 @@ describe('NoCodeHomeComponent "Mi tablero"', () => {
     expect(c.excelProfile?.variable).toBe('df');
     expect(store.pieces.map((p) => p.title)).toEqual(['Mi tabla', 'Nota']);
     expect(store.pieces[1]).toEqual(jasmine.objectContaining({ x: 6, y: 3, text: 'Hola' }));
+  });
+
+  it('after a reload the filters of step 4 come back for the same file; another file forgets them', () => {
+    const first = make();
+    first.dataset.registerLoad(EXCEL, 'sin-codigo');
+    first.c.onPin({ kind: 'table', title: 'Mi tabla', selection: SELECTION });
+    first.c.onManualFilters([{ column: 'a', values: ['x'] }]);
+    expect(localStorage.getItem(FILTERS_STORAGE_KEY)).toContain('"a"');
+
+    const { c, dataset } = make(board(), new DatasetService());
+    expect(c.filtersToRestore).toEqual([{ column: 'a', values: ['x'] }]);
+
+    dataset.registerLoad({ ...EXCEL, rows: 9 }, 'sin-codigo');
+    expect(c.filtersToRestore).toEqual([]);
+    expect(localStorage.getItem(FILTERS_STORAGE_KEY)).toBeNull();
+  });
+
+  it('damaged saved filters are ignored', () => {
+    const first = make();
+    first.dataset.registerLoad(EXCEL, 'sin-codigo');
+    first.c.onPin({ kind: 'table', title: 'Mi tabla', selection: SELECTION });
+    localStorage.setItem(FILTERS_STORAGE_KEY, '{"fileKey": 3, "filters": "x"}');
+    expect(make(board(), new DatasetService()).c.filtersToRestore).toEqual([]);
+    localStorage.setItem(FILTERS_STORAGE_KEY, 'no es json');
+    expect(make(board(), new DatasetService()).c.filtersToRestore).toEqual([]);
+  });
+
+  it('the board header counts the filtered rows ("386 de 519 filas")', () => {
+    const { c, dataset } = make();
+    dataset.registerLoad({ ...EXCEL, rows: 519 }, 'sin-codigo');
+    expect(c.boardFileLabel).toBe('519 filas · 1 columnas');
+    c.onManualFilters([{ column: 'a', values: ['x'] }]);
+    c.onFilteredRows({ rows: 386, total: 519 });
+    expect(c.boardFileLabel).toBe('386 de 519 filas · 1 columnas');
   });
 
   it('a session restart clears the board', () => {

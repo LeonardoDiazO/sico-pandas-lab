@@ -15,6 +15,16 @@ describe('ColumnClassificationComponent aggregation', () => {
     expect(suggestAggregation('Valor neto')).toBe('sum');
   });
 
+  it('averages days, ages and terms, but adds up aging buckets', () => {
+    expect(suggestAggregation('Dias')).toBe('mean');
+    expect(suggestAggregation('Días mora')).toBe('mean');
+    expect(suggestAggregation('Edad')).toBe('mean');
+    expect(suggestAggregation('Plazo')).toBe('mean');
+    expect(suggestAggregation('1 - 30 días')).toBe('sum');
+    expect(suggestAggregation('Más de 90')).toBe('sum');
+    expect(suggestAggregation('Vendedor')).toBe('sum');
+  });
+
   it('gives every suggested métrica an aggregation and sends it on confirm', () => {
     const notebook = {
       classifyColumns: () =>
@@ -98,5 +108,51 @@ describe('ColumnClassificationComponent "Es dinero"', () => {
     expect(c.dirty).toBeTrue();
     c.resetToSuggestion();
     expect(looksLikeMoney('Kilos')).toBeFalse();
+  });
+});
+
+describe('ColumnClassificationComponent aging buckets and examples', () => {
+  afterEach(() => setMoneyColumns(null));
+
+  function make(columns: { name: string; type: 'categorica' | 'numerica'; money?: boolean; sampleValues?: string[] }[]) {
+    const notebook = {
+      classifyColumns: () =>
+        of({
+          success: true,
+          status: 200,
+          message: 'ok',
+          data: { usedAssistant: false, classifications: columns.map((c) => ({ name: c.name, role: 'metrica' })) },
+        }),
+    } as unknown as NotebookService;
+    const component = new ColumnClassificationComponent(notebook);
+    component.profile = { variable: 'df', columns };
+    component.fetchSuggestion();
+    return component;
+  }
+
+  it('marks aging buckets as money when the file has another money column', () => {
+    const c = make([
+      { name: 'Saldo', type: 'numerica' },
+      { name: 'Corriente', type: 'numerica' },
+      { name: '1 - 30', type: 'numerica' },
+      { name: 'Más de 90', type: 'numerica' },
+      { name: 'Dias', type: 'numerica' },
+    ]);
+    expect(c.moneyColumns.sort()).toEqual(['1 - 30', 'Corriente', 'Más de 90', 'Saldo']);
+    expect(c.classifications.find((x) => x.name === 'Dias')?.agg).toBe('mean');
+  });
+
+  it('does not mark aging buckets when the file has no money', () => {
+    const c = make([
+      { name: '1 - 30', type: 'numerica' },
+      { name: 'Kilos', type: 'numerica' },
+    ]);
+    expect(c.moneyColumns).toEqual([]);
+  });
+
+  it('shows up to 3 example values per column', () => {
+    const c = make([{ name: 'Zona', type: 'categorica', sampleValues: ['COSTA NORTE', 'CARIBE', ' ', 'CENTRO', 'SUR'] }]);
+    expect(c.examples('Zona')).toBe('COSTA NORTE · CARIBE · CENTRO');
+    expect(c.examples('Otra')).toBeNull();
   });
 });

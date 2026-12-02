@@ -221,7 +221,7 @@ export class ChartCanvasComponent implements AfterViewInit, OnChanges, OnDestroy
       return `${context.dataset.label}: sin dato`;
     }
     if (context.dataset.type === 'line') {
-      return `${context.dataset.label}: ${value.toFixed(1)}%`;
+      return `${context.dataset.label}: ${formatPct(value)}`;
     }
     if (looksLikeMoney(this.valueKey)) {
       return `${context.dataset.label}: $ ${Math.round(value).toLocaleString('es-CO')}`;

@@ -16,7 +16,7 @@ import type { BoardPin, PieceSelection } from '../dashboard-board/board.models';
 import { looksLikeMoney, moneyColumnsChanged } from '../money-format';
 import { ExcelProfileState } from '../no-code-chart/no-code-chart.component';
 import { AGG_OPTIONS } from '../no-code-table/no-code-table.component';
-import { toNumber } from '../pareto-data';
+import { formatPct, toNumber } from '../pareto-data';
 
 /** Charts drawn in the browser (Chart.js) from the result's records. */
 type CanvasChart = ChartView;
@@ -44,6 +44,8 @@ const MAX_GROUPS_FOR_CARDS = 8;
 const MAX_GROUPS_FOR_DONUT = 6;
 const PERCENT_KEYS = ['% del total', '% acumulado', '80/20'];
 const DEFAULT_TOP_N = 20;
+// "Varios valores" (aging buckets: Corriente, 1 - 30, ...): at most this many.
+export const MAX_VALUES = 6;
 // Header of a row count (same as the backend's COUNT_COLUMN).
 const COUNT_LABEL = 'Cantidad de filas';
 export const TOP_N_OPTIONS: { value: number | null; label: string }[] = [
@@ -61,6 +63,8 @@ export interface BuilderParams {
   agg: Aggregation;
   showPercent: boolean;
   topN: number | null;
+  // 2 to MAX_VALUES values side by side (never with columnsBy), else null.
+  values: string[] | null;
 }
 
 /** What "Descargar Excel" exports: exactly the analysis on screen. */
@@ -72,6 +76,7 @@ export interface BuilderSelection {
   showPercent: boolean;
   topN: number | null;
   dateColumns: string[];
+  values: string[] | null;
 }
 
 export interface BuilderCard {
@@ -111,6 +116,9 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
   rowsBy: string | null = null;
   columnsBy: string | null = null;
   valueColumn: string | null = null;
+  // "+ Agregar valor": the values shown next to valueColumn (null = not
+  // chosen yet).
+  extraValues: (string | null)[] = [];
   agg: Aggregation = 'sum';
   showPercent = true;
   topN: number | null = DEFAULT_TOP_N;
@@ -119,6 +127,8 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
 
   readonly aggOptions = AGG_OPTIONS;
   readonly topNOptions = TOP_N_OPTIONS;
+  // "71,7%"; a share above zero that rounds to 0 reads "<0,1 %".
+  readonly formatPct = formatPct;
 
   loading = false;
   result: TableResult | null = null;
@@ -191,27 +201,79 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
 
   // --- form state ---------------------------------------------------------
 
+  /** Distinct chosen values (valueColumn first), when there are 2 or more. */
+  private get formValues(): string[] | null {
+    if (!this.valueColumn) {
+      return null;
+    }
+    const chosen = [this.valueColumn, ...this.extraValues].filter((v): v is string => !!v);
+    const distinct = chosen.filter((v, i) => chosen.indexOf(v) === i);
+    return distinct.length > 1 ? distinct : null;
+  }
+
   private get formParams(): BuilderParams | null {
     if (!this.rowsBy) {
       return null;
     }
+    const values = this.formValues;
     return {
       rows: this.rowsBy,
       columnsBy: this.columnsBy && this.columnsBy !== this.rowsBy ? this.columnsBy : null,
       valueColumn: this.valueColumn,
       agg: this.valueColumn ? this.agg : 'count',
-      showPercent: this.showPercent,
+      // Several values show no percentages (they are not parts of one total).
+      showPercent: values ? false : this.showPercent,
       topN: this.topN,
+      values,
     };
   }
 
-  /** Cross table (/pivot-table): with "Columnas por" or rows by month. */
-  private isPivot(p: { rows: string; columnsBy: string | null }): boolean {
-    return !!p.columnsBy || this.isDate(p.rows);
+  /** Cross table (/pivot-table): with "Columnas por", rows by month or several values. */
+  private isPivot(p: { rows: string; columnsBy: string | null; values?: string[] | null }): boolean {
+    return !!p.columnsBy || this.isDate(p.rows) || !!p.values;
   }
 
   get formIsPivot(): boolean {
-    return !!this.rowsBy && this.isPivot({ rows: this.rowsBy, columnsBy: this.columnsBy });
+    return (
+      !!this.rowsBy && this.isPivot({ rows: this.rowsBy, columnsBy: this.columnsBy, values: this.formValues })
+    );
+  }
+
+  // --- several values -------------------------------------------------------
+
+  get multiValue(): boolean {
+    return this.extraValues.length > 0;
+  }
+
+  /** Why "+ Agregar valor" is off right now (or null). */
+  get addValueBlockedReason(): string | null {
+    if (this.columnsBy) {
+      return 'Varios valores no se combinan con «Columnas por»: quita las columnas para agregar otro valor.';
+    }
+    if (!this.valueColumn || this.agg === 'count') {
+      return 'Elige primero un «Valor» para sumar o promediar.';
+    }
+    if (1 + this.extraValues.length >= MAX_VALUES) {
+      return `Puedes mostrar como máximo ${MAX_VALUES} valores a la vez.`;
+    }
+    return null;
+  }
+
+  addValue(): void {
+    if (this.addValueBlockedReason) {
+      return;
+    }
+    const used = new Set([this.valueColumn, ...this.extraValues]);
+    const next = this.numericColumns.find((c) => !used.has(c.name))?.name ?? null;
+    this.extraValues = [...this.extraValues, next];
+  }
+
+  removeValue(index: number): void {
+    this.extraValues = this.extraValues.filter((_v, i) => i !== index);
+  }
+
+  setExtraValue(index: number, value: string | null): void {
+    this.extraValues = this.extraValues.map((v, i) => (i === index ? value : v));
   }
 
   /** Why "Armar análisis" can't run right now, in plain words (or null). */
@@ -227,6 +289,21 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
     }
     if (this.columnsBy && this.columnsBy === this.rowsBy) {
       return '«Filas por» y «Columnas por» deben ser columnas distintas.';
+    }
+    if (this.multiValue && this.columnsBy) {
+      return 'Varios valores no se combinan con «Columnas por»: quita una de las dos cosas.';
+    }
+    if (this.multiValue && (!this.valueColumn || this.agg === 'count')) {
+      return 'Para ver varios valores elige «Sumar» o «Promediar» y un «Valor».';
+    }
+    if (this.multiValue && this.extraValues.some((v) => !v)) {
+      return 'Elige la columna de cada valor agregado, o quítalo.';
+    }
+    if (this.multiValue) {
+      const chosen = [this.valueColumn, ...this.extraValues];
+      if (new Set(chosen).size !== chosen.length) {
+        return 'Ese valor ya está elegido: elige otra columna o quítalo.';
+      }
     }
     if (!this.valueColumn && this.agg !== 'count') {
       return 'Elige un «Valor», o en «Cómo» elige «Contar filas».';
@@ -287,6 +364,10 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
 
   private fittingCharts(p: BuilderParams): Exclude<BuilderChart, 'auto'>[] {
     const list: Exclude<BuilderChart, 'auto'>[] = [];
+    if (p.values) {
+      // One series per value: bars side by side (or stacked).
+      return ['agrupadas', 'apiladas'];
+    }
     if (p.columnsBy) {
       list.push('agrupadas', 'apiladas');
       if (p.valueColumn && p.agg === 'sum' && this.isCategory(p.rows) && this.isCategory(p.columnsBy)) {
@@ -324,7 +405,7 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
   }
 
   private autoChart(p: BuilderParams, groups: number | null): Exclude<BuilderChart, 'auto'> {
-    if (p.columnsBy) {
+    if (p.columnsBy || p.values) {
       return 'agrupadas';
     }
     if (this.isDate(p.rows)) {
@@ -425,6 +506,7 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
         showPercent: p.showPercent,
         topN: p.topN,
         dateColumns: this.dateColumns,
+        ...(p.values ? { values: p.values } : {}),
       });
     }
     return this.notebook.summaryTable(variable, [p.rows], p.valueColumn, false, this.filters ?? [], p.agg, {
@@ -502,6 +584,7 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
       this.valueColumn = (money ?? this.numericColumns[0])?.name ?? null;
     }
     this.agg = this.valueColumn ? 'sum' : 'count';
+    this.extraValues = [];
     this.scatterX = null;
     this.chart = 'auto';
   }
@@ -547,10 +630,16 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
     return this.shown ? this.bodyRecords.length : null;
   }
 
-  /** Series of the grouped/stacked bars: one per "Columnas por" value. */
+  /** Series of the grouped/stacked bars: one per "Columnas por" value (or per value). */
   get seriesKeys(): string[] {
     const first = this.bodyRecords[0];
     const rows = this.shown?.rows;
+    const values = this.shown?.values;
+    if (first && values) {
+      // One series per value, in the order chosen (the record's keys come
+      // sorted from the server).
+      return values.filter((v) => v in first);
+    }
     if (!first || !rows || !this.shown?.columnsBy) {
       return [];
     }
@@ -562,7 +651,15 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
    * uses "Cantidad de filas" even when a money column was counted.
    */
   get chartValueKey(): string {
-    return this.shown?.agg === 'count' ? COUNT_LABEL : this.resultValueKey;
+    if (this.shown?.agg === 'count') {
+      return COUNT_LABEL;
+    }
+    // Several values: the axis is in pesos only when every value is money.
+    const values = this.shown?.values;
+    if (values) {
+      return values.find((v) => !looksLikeMoney(v)) ?? values[0];
+    }
+    return this.resultValueKey;
   }
 
   /** Records for the canvas chart: {row label, value[, % columns]}. */
@@ -571,7 +668,7 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
     if (!p) {
       return [];
     }
-    if (p.columnsBy) {
+    if (p.columnsBy || p.values) {
       return this.bodyRecords;
     }
     const valueKey = this.chartValueKey;
@@ -617,11 +714,12 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
     if (!p) {
       return '';
     }
+    const what = p.values ? listEs(p.values) : p.valueColumn;
     const how = p.agg === 'count' || !p.valueColumn
       ? 'Cantidad de filas'
       : p.agg === 'mean'
-        ? `Promedio de ${p.valueColumn}`
-        : `Suma de ${p.valueColumn}`;
+        ? `Promedio de ${what}`
+        : `Suma de ${what}`;
     const by = p.columnsBy ? `${p.rows} y ${p.columnsBy}` : this.isDate(p.rows) ? `${p.rows} (por mes)` : p.rows;
     return `${how} por ${by}`;
   }
@@ -645,6 +743,7 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
       dateColumns: this.dateColumns,
       chart,
       scatterX: this.scatterX,
+      ...(p.values ? { values: p.values } : {}),
     };
   }
 
@@ -664,7 +763,8 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
   /** A figure: the total (group null) or one group's value (a KPI card). */
   pinFigure(group: string | null): void {
     const selection = this.pinSelection;
-    if (!selection || this.pinBlockedReason) {
+    // Several values have no single figure to pin.
+    if (!selection || this.pinBlockedReason || this.shown?.values) {
       return;
     }
     const title = group === null ? `${this.measureTitle} (total)` : `${this.measureTitle}: ${group}`;
@@ -684,6 +784,12 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
       showPercent: p.showPercent,
       topN: p.topN,
       dateColumns: this.dateColumns,
+      values: p.values,
     };
   }
+}
+
+/** "Corriente, 1 - 30 y Más de 90". */
+function listEs(items: string[]): string {
+  return items.length < 2 ? (items[0] ?? '') : `${items.slice(0, -1).join(', ')} y ${items[items.length - 1]}`;
 }

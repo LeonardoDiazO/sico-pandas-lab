@@ -48,6 +48,9 @@
             @if (typeOf(c.name); as t) {
               <span class="col-type">{{ t }}</span>
             }
+            @if (examples(c.name); as ex) {
+              <span class="col-examples" [title]="ex">ej.: {{ ex }}</span>
+            }
           </label>
           @if (isNumeric(c.name)) {
             <label class="money-check" [title]="'Mostrar ' + c.name + ' en pesos ($) en tablas, gráficas y el Excel'">

@@ -3,7 +3,7 @@ import { Subscription } from 'rxjs';
 
 import { Aggregation, ColumnClassification, ColumnRole, ExcelProfileColumn } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
-import { looksLikeMoneyByName, setMoneyColumns } from '../money-format';
+import { looksLikeAgingBucket, looksLikeMoneyByName, setMoneyColumns } from '../money-format';
 
 export interface ProfileState {
   variable: string;
@@ -32,13 +32,21 @@ const AGG_LABELS: Record<Aggregation, string> = {
   count: 'Contar filas',
 };
 
-// Names whose values are rates/prices: adding them up gives nonsense, the
-// average is what a person expects.
-const MEAN_HINT = /(precio|tarifa|tasa|porcentaje|promedio|%|margen|ratio|indice|índice)/i;
+// Names whose values are rates/prices or ages (days, terms): adding them up
+// gives nonsense, the average is what a person expects.
+const MEAN_HINT =
+  /(precio|tarifa|tasa|porcentaje|promedio|%|margen|ratio|indice|índice|\bd[ií]as?\b|\bedad(es)?\b|\bplazos?\b)/i;
 
 export function suggestAggregation(columnName: string): Aggregation {
+  // An aging bucket ("1 - 30 días", "Más de 90") holds pesos: it adds up.
+  if (looksLikeAgingBucket(columnName)) {
+    return 'sum';
+  }
   return MEAN_HINT.test(columnName) ? 'mean' : 'sum';
 }
+
+// Up to this many example values per column in step 2.
+const MAX_EXAMPLES = 3;
 
 const TYPE_LABELS: Record<string, string> = {
   categorica: 'texto',
@@ -139,14 +147,33 @@ export class ColumnClassificationComponent implements OnChanges, OnDestroy {
     return Object.keys(this.money).filter((name) => this.money[name]);
   }
 
+  // The upload's suggestion; without one (older backend), the name. Aging
+  // buckets ("Corriente", "1 - 30", "Más de 90") are pesos only when the
+  // file already has another money column.
   private initialMoney(): Record<string, boolean> {
     const result: Record<string, boolean> = {};
-    for (const column of this.profile?.columns ?? []) {
-      if (column.type === 'numerica') {
-        result[column.name] = column.money ?? looksLikeMoneyByName(column.name);
+    const numeric = (this.profile?.columns ?? []).filter((c) => c.type === 'numerica');
+    for (const column of numeric) {
+      result[column.name] = column.money ?? looksLikeMoneyByName(column.name);
+    }
+    if (numeric.some((c) => result[c.name])) {
+      for (const column of numeric) {
+        if (column.money === undefined && looksLikeAgingBucket(column.name)) {
+          result[column.name] = true;
+        }
       }
     }
     return result;
+  }
+
+  // "ej.: COSTA NORTE · CARIBE · CENTRO" - what the column holds, so the
+  // role can be chosen without opening the file.
+  examples(name: string): string | null {
+    const samples = (this.profile?.columns.find((c) => c.name === name)?.sampleValues ?? [])
+      .map((v) => String(v).trim())
+      .filter((v) => v.length > 0)
+      .slice(0, MAX_EXAMPLES);
+    return samples.length ? samples.join(' · ') : null;
   }
 
   private publishMoney(): void {

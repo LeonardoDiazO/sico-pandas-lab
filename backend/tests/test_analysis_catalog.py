@@ -2,6 +2,8 @@
 one so these never spin up a real worker subprocess (same reasoning as
 test_worker_manager.py's own docstring), just record what code strings it
 was asked to execute and hand back canned CellResult-shaped dicts."""
+import pytest
+
 from app.notebook.analysis_catalog import MAX_AUTO_BLOCKS, TOP_N, build_catalog
 
 
@@ -214,7 +216,7 @@ def test_mean_aggregation_changes_title_and_generated_code():
 def test_out_of_ranking_lines_are_lifted_into_their_own_field():
     stdout = (
         "2 de 3 categorías concentran el 85% del total.\n"
-        "Fuera del ranking: (vacío) = $ 1.200 (sin valor en la columna)\n"
+        "Fuera del ranking: (vacío) = $ 1.200 (sin valor en la columna; 34 filas)\n"
         "Fuera del ranking: Luis = $ -300 (neto ≤ 0)\n"
     )
     manager = _FakeManager(unique_counts={"Vendedor": 5}, stdout=stdout)
@@ -222,8 +224,8 @@ def test_out_of_ranking_lines_are_lifted_into_their_own_field():
     block = build_catalog("s1", manager, "df", classifications)[0]
     assert block["insight"] == "2 de 3 categorías concentran el 85% del total."
     assert block["fueraDelRanking"] == [
-        {"grupo": "(vacío)", "valor": "$ 1.200", "motivo": "sin valor en la columna"},
-        {"grupo": "Luis", "valor": "$ -300", "motivo": "neto ≤ 0"},
+        {"grupo": "(vacío)", "valor": "$ 1.200", "motivo": "sin valor en la columna", "filas": 34},
+        {"grupo": "Luis", "valor": "$ -300", "motivo": "neto ≤ 0", "filas": None},
     ]
 
 
@@ -278,3 +280,92 @@ def test_pareto_block_without_sentence_has_no_vital_count():
     classifications = [{"name": "Vendedor", "role": "dimension"}, {"name": "Neto", "role": "metrica"}]
     block = _pareto(build_catalog("s1", manager, "df", classifications))[0]
     assert block["vitales"] is None and block["gruposRanking"] is None
+
+
+# --- Ronda 2 (2026-12): pares 1 a 1, texto libre, orden ----------------------
+
+import json as _json  # noqa: E402
+
+from app.notebook.analysis_catalog import STRUCTURE_PREFIX, _prioritized_metrics  # noqa: E402
+from app.notebook.chart_builder import money_columns  # noqa: E402
+
+
+class _StructureManager(_FakeManager):
+    """Answers the structure probe with canned measurements."""
+
+    def __init__(self, unique_counts, info, pairs):
+        super().__init__(unique_counts=unique_counts)
+        self.structure = {"info": info, "pares": pairs}
+
+    def execute(self, session_id, code):
+        if STRUCTURE_PREFIX in code:
+            self.executed_codes.append(code)
+            return {"stdout": STRUCTURE_PREFIX + _json.dumps(self.structure), "error": None}
+        return super().execute(session_id, code)
+
+
+def _info(distintos, largo, numerico=0.0, llenas=519):
+    return {"distintos": distintos, "llenas": llenas, "largo": largo, "numerico": numerico}
+
+
+def test_one_to_one_pairs_count_once_with_the_name_column_and_free_text_is_skipped():
+    counts = {"Zn": 3, "Zona": 3, "Vd": 10, "Nombre vendedor": 10, "Detalle": 409, "Razon Social": 97}
+    info = {
+        "Zn": _info(3, 1, 1.0), "Zona": _info(3, 11),
+        "Vd": _info(10, 1, 1.0), "Nombre vendedor": _info(10, 18),
+        "Detalle": _info(409, 55), "Razon Social": _info(97, 25),
+    }
+    pairs = [["Zn", "Zona", 1.0], ["Vd", "Nombre vendedor", 0.998], ["Zona", "Nombre vendedor", 0.4]]
+    manager = _StructureManager(counts, info, pairs)
+    classifications = [{"name": n, "role": "dimension"} for n in counts] + [{"name": "Saldo", "role": "metrica"}]
+    report = {}
+    blocks = _pareto(build_catalog("s1", manager, "df", classifications, report))
+    dims = [b["dimension"] for b in blocks]
+    assert dims == ["Zona", "Nombre vendedor", "Razon Social"]  # 2-30 values first
+    assert {"dimension": "Zn", "igualA": "Zona"} in report["repetidas"]
+    assert {"dimension": "Vd", "igualA": "Nombre vendedor"} in report["repetidas"]
+    assert report["textoLibre"] == [{"dimension": "Detalle"}]
+
+
+def test_pairs_under_the_threshold_both_count():
+    counts = {"Zn": 3, "Zona": 3}
+    info = {"Zn": _info(3, 1, 1.0), "Zona": _info(3, 11)}
+    manager = _StructureManager(counts, info, [["Zn", "Zona", 0.9]])
+    classifications = [{"name": n, "role": "dimension"} for n in counts] + [{"name": "Saldo", "role": "metrica"}]
+    report = {}
+    blocks = _pareto(build_catalog("s1", manager, "df", classifications, report))
+    assert {b["dimension"] for b in blocks} == {"Zn", "Zona"}
+    assert report["repetidas"] == []
+
+
+def test_money_names_lead_over_columns_only_marked_as_money():
+    names = ["Dias", "Corriente", "1 - 30", "Saldo", "Valor"]
+    with money_columns(["Corriente", "1 - 30", "Saldo", "Valor"]):
+        assert _prioritized_metrics(names) == ["Saldo", "Valor", "Corriente", "1 - 30", "Dias"]
+
+
+def test_structure_code_measures_a_real_dataframe_and_leaves_nothing_behind():
+    import pandas as pd
+
+    from app.notebook.analysis_catalog import _read_marker, _structure_code
+    from app.notebook.execution import build_namespace, execute_code
+
+    zonas = ["COSTA NORTE", "ZONA ANDINA", "ZONA PACIFICA"] * 4
+    df = pd.DataFrame(
+        {
+            "Zn": [str(1 + ["COSTA NORTE", "ZONA ANDINA", "ZONA PACIFICA"].index(z)) for z in zonas],
+            "Zona": zonas,
+            "Detalle": [f"PERIODO FACTURADO DEL {i} DE MAYO AL {i} DE JUNIO DEL 2026" for i in range(12)],
+        }
+    )
+    namespace = build_namespace()
+    namespace["df"] = df
+    before = {k for k in namespace if k.startswith("_")}
+    result = execute_code(_structure_code("df", ["Zn", "Zona", "Detalle"], []), namespace)
+    assert result["error"] is None, result["error"]
+    data = _read_marker(result["stdout"], STRUCTURE_PREFIX)
+    pairs = {(a, b): share for a, b, share in data["pares"]}
+    assert pairs[("Zn", "Zona")] == pytest.approx(1.0)
+    assert data["info"]["Detalle"]["largo"] > 40
+    assert data["info"]["Zn"]["numerico"] == pytest.approx(1.0)
+    assert {k for k in namespace if k.startswith("_")} == before

@@ -8,9 +8,9 @@ import { ExcelProfileColumn, ManualFilter } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
 import { setMoneyColumns } from '../money-format';
 import { BoardStoreService } from './board-store.service';
-import { BoardPin, firstFreeSlot, MAX_BOARD_PIECES, PieceSelection, readingOrder } from './board.models';
+import { BoardPin, exportPiece, firstFreeSlot, isBoardPiece, MAX_BOARD_PIECES, PieceSelection, readingOrder } from './board.models';
 import { SharedModule } from '../shared-module';
-import { boardFileLibs, CELL_HEIGHT, DashboardBoardComponent } from './dashboard-board.component';
+import { boardFileLibs, CELL_HEIGHT, DashboardBoardComponent, fitTablesForCapture } from './dashboard-board.component';
 
 const COLUMNS: ExcelProfileColumn[] = [
   { name: 'Vendedor', type: 'categorica' },
@@ -63,6 +63,25 @@ describe('board models', () => {
     expect(firstFreeSlot(pieces, 6, 5)).toEqual({ x: 6, y: 2 });
     const order = readingOrder([{ ...pieces[0], y: 4 }, pieces[1], { ...pieces[1], id: 'c', x: 0, y: 0 }]);
     expect(order.map((p) => p.id)).toEqual(['c', 'b', 'a']);
+  });
+});
+
+describe('board models: several values', () => {
+  const AGING: PieceSelection = {
+    ...SUMMARY,
+    valueColumn: 'Corriente',
+    showPercent: false,
+    chart: 'agrupadas',
+    values: ['Corriente', '1 - 30', 'Más de 90'],
+  };
+
+  it('a piece with several values exports them and survives a reload; a damaged list is dropped', () => {
+    const piece = { id: 'a', kind: 'table' as const, title: 'Edades', x: 0, y: 0, w: 6, h: 5, selection: AGING };
+    expect(exportPiece(piece).values).toEqual(['Corriente', '1 - 30', 'Más de 90']);
+    expect(isBoardPiece(JSON.parse(JSON.stringify(piece)))).toBeTrue();
+    expect(isBoardPiece({ ...piece, selection: { ...AGING, values: [1, 2] } })).toBeFalse();
+    // Older saved pieces have no `values`.
+    expect(isBoardPiece({ ...piece, selection: SUMMARY })).toBeTrue();
   });
 });
 
@@ -340,6 +359,35 @@ describe('DashboardBoardComponent', () => {
     }
   });
 
+  it('several values (edades de cartera) go to /pivot-table and draw one series per value', () => {
+    setMoneyColumns(['Saldo', 'Corriente', '1 - 30']);
+    const selection: PieceSelection = {
+      ...SUMMARY,
+      valueColumn: 'Corriente',
+      showPercent: false,
+      chart: 'agrupadas',
+      values: ['Corriente', '1 - 30'],
+    };
+    const piece = store.add({ kind: 'chart', title: 'Edades', selection })!;
+    const req = http.expectOne((r) => r.url.endsWith('/pivot-table'));
+    expect(req.request.body).toEqual(jasmine.objectContaining({ values: ['Corriente', '1 - 30'], columnsBy: null }));
+    req.flush(
+      ok({
+        valueColumn: 'Corriente',
+        totalLabel: 'Total general',
+        result_records: [
+          { Vendedor: 'Ana', Corriente: '$ 10', '1 - 30': '$ 5', 'Total general': '$ 15' },
+          { Vendedor: 'Total general', Corriente: '$ 10', '1 - 30': '$ 5', 'Total general': '$ 15' },
+        ],
+      }),
+    );
+    const st = c.state(piece.id);
+    expect(st.view).toBe('agrupadas');
+    expect(st.series).toEqual(['Corriente', '1 - 30']);
+    expect(st.records.length).toBe(1);
+    expect(st.money).toBeTrue();
+  });
+
   it('rows by month go to /pivot-table and the chart reads its "Total general"', () => {
     const piece = store.add({
       kind: 'chart',
@@ -512,6 +560,51 @@ describe('DashboardBoardComponent (rendered)', () => {
     }
     expect(calls[0]).toEqual({ kind: 'jpeg', options: jasmine.objectContaining({ pixelRatio: 1.5, quality: 0.85 }) });
     expect(calls[1]).toEqual({ kind: 'png', options: jasmine.objectContaining({ pixelRatio: 2 }) });
+    fixture.destroy();
+  });
+
+  it('the capture fits a wide table to its piece and says how many rows did not fit', () => {
+    const root = document.createElement('div');
+    root.innerHTML =
+      '<div class="piece-body" style="width:200px;height:90px;padding:0;overflow:hidden">' +
+      '<div class="piece-table"><table style="width:600px;border-collapse:collapse"><tbody>' +
+      Array.from({ length: 10 }, (_v, i) => `<tr style="height:20px"><td>Fila ${i}</td></tr>`).join('') +
+      '<tr style="height:20px"><th>Total general</th></tr>' +
+      '</tbody></table></div></div>';
+    document.body.appendChild(root);
+    try {
+      const table = root.querySelector<HTMLElement>('table')!;
+      const undo = fitTablesForCapture(root);
+      expect(Number(table.style.zoom)).toBeLessThan(1);
+      const note = root.querySelector('.piece-body p');
+      expect(note?.textContent).toMatch(/^\+ \d+ filas más \(ver Excel\)$/);
+      const hidden = [...root.querySelectorAll<HTMLElement>('tbody tr')].filter((r) => r.style.display === 'none');
+      expect(hidden.length).toBeGreaterThan(0);
+      // The totals row stays and is not counted among the rows left out.
+      const total = [...root.querySelectorAll<HTMLElement>('tbody tr')].find((r) => r.textContent === 'Total general')!;
+      expect(total.style.display).toBe('');
+      expect(hidden).not.toContain(total);
+      expect(note?.textContent).toBe(`+ ${hidden.length} filas más (ver Excel)`);
+      undo();
+      expect(table.style.zoom).toBe('');
+      expect(root.querySelector('.piece-body p')).toBeNull();
+      expect([...root.querySelectorAll<HTMLElement>('tbody tr')].every((r) => r.style.display === '')).toBeTrue();
+    } finally {
+      root.remove();
+    }
+  });
+
+  it('while capturing, the piece body draws no scroll bar', () => {
+    const store = TestBed.inject(BoardStoreService);
+    store.start(PROFILE, false);
+    store.add({ kind: 'table', title: 'Saldo por vendedor', selection: SUMMARY });
+    const fixture = TestBed.createComponent(DashboardBoardComponent);
+    fixture.componentInstance.profile = PROFILE;
+    fixture.componentInstance.narrow = false;
+    fixture.componentInstance.capturing = true;
+    fixture.detectChanges();
+    const body = host(fixture).querySelector<HTMLElement>('.piece-body')!;
+    expect(getComputedStyle(body).overflowY).toBe('hidden');
     fixture.destroy();
   });
 

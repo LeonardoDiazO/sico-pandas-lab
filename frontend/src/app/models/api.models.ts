@@ -86,6 +86,8 @@ export interface OutOfRanking {
   grupo: string;
   valor: string;
   motivo: string;
+  // Rows behind the group (null from a backend that predates it).
+  filas?: number | null;
 }
 
 export interface AnalysisBlock {
@@ -115,7 +117,13 @@ export interface AnalysisBlock {
 // a session profiled before this field existed (pre-existing in-memory
 // session), never an error.
 export interface AnalysisSummary {
+  // Rows analyzed: the FILTERED rows when there are filters.
   filas: number | null;
+  // Rows of the whole file ("386 de 519 filas").
+  filasArchivo?: number | null;
+  // Net total of every summed métrica over the filtered rows (the cards'
+  // own totals leave out what is outside their ranking).
+  totales?: Record<string, number | null>;
   dimensiones: number;
   metricas: number;
   bloques: number;
@@ -123,6 +131,9 @@ export interface AnalysisSummary {
   // dimension silently vanishing (analysis_catalog.py's `report`). Optional
   // for responses from a backend that predates these fields.
   omitidas?: { dimension: string; valores: number }[];
+  // One column of a one-to-one pair (Zn repeats Zona) and free text (Detalle).
+  repetidas?: { dimension: string; igualA: string }[];
+  textoLibre?: { dimension: string }[];
   limiteAlcanzado?: boolean;
   maxBloques?: number;
   filtros?: ColumnFilter[];
@@ -251,6 +262,8 @@ export interface TableResult extends CellResult {
   // cross table ("Total general").
   notices?: string[];
   valueColumn?: string | null;
+  // Several values side by side (one column each), when asked for.
+  values?: string[] | null;
   totalLabel?: string;
 }
 
@@ -265,6 +278,8 @@ export interface BuilderRequest {
   showPercent: boolean;
   topN: number | null;
   dateColumns: string[];
+  // 2 to 6 values side by side (never with columnsBy).
+  values?: string[] | null;
 }
 
 // Story 8.4: Excel-style "choose which values to include" filter, applied
@@ -328,6 +343,8 @@ export interface ExcelExportRequest {
   showPercent?: boolean;
   topN?: number | null;
   dateColumns?: string[];
+  // Several values side by side (one column each).
+  values?: string[] | null;
   // "Mi tablero": every pinned piece, in the canvas's reading order. When
   // present the download is the board (sheets Tablero, Datos, Filtros).
   pieces?: BoardExportPiece[];
@@ -350,6 +367,8 @@ export interface BoardExportPiece {
   group?: string | null;
   // The date columns the piece used on screen (rows by month).
   dateColumns?: string[];
+  // Several values side by side (one column each).
+  values?: string[] | null;
 }
 
 // User feedback (replaces the removed deterministic/hardcoded comparison

@@ -361,6 +361,7 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
         showPercent: total ? false : s.showPercent,
         topN: total ? KPI_TOP : s.topN,
         dateColumns: s.dateColumns,
+        ...(total || !s.values || s.values.length < 2 ? {} : { values: s.values }),
       });
     }
     // A group figure looks its group up among all the groups.
@@ -733,8 +734,12 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
     this.capturing = true;
     this.confirmRemove = null;
     this.cdr.detectChanges();
-    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+    // Two frames: the capture layout, then the charts resized to it.
+    await nextFrame();
+    await nextFrame();
+    let undoTables = () => {};
     try {
+      undoTables = fitTablesForCapture(this.host.nativeElement);
       const el = this.host.nativeElement.querySelector<HTMLElement>('.board-sheet') ?? this.host.nativeElement;
       const background =
         getComputedStyle(document.documentElement).getPropertyValue('--surface').trim() || '#ffffff';
@@ -753,8 +758,67 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
           : await boardFileLibs.toPng(el, options);
       return { dataUrl, width: el.scrollWidth, height: el.scrollHeight };
     } finally {
+      undoTables();
       this.capturing = false;
       this.cdr.detectChanges();
     }
   }
+}
+
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+// The cross table's totals row (never left out of a capture).
+const TOTAL_ROW_LABEL = 'Total general';
+// Room kept at the bottom of a piece for the "+ N filas más" line.
+const MORE_ROWS_LINE = 20;
+
+/**
+ * Board capture (PDF / image): every table piece shows ALL its columns -
+ * scaled down to the piece's width when wider - and the rows that don't
+ * fit its height are left out with a "+ N filas más (ver Excel)" line.
+ * Returns the function that puts every table back as it was.
+ */
+export function fitTablesForCapture(root: HTMLElement): () => void {
+  const undo: (() => void)[] = [];
+  root.querySelectorAll<HTMLElement>('.piece-body').forEach((body) => {
+    const table = body.querySelector<HTMLElement>('.piece-table table');
+    if (!table) {
+      return;
+    }
+    const style = getComputedStyle(body);
+    const room = body.clientWidth - parseFloat(style.paddingLeft || '0') - parseFloat(style.paddingRight || '0');
+    const width = table.scrollWidth;
+    const previousZoom = table.style.zoom;
+    if (room > 0 && width > room) {
+      table.style.zoom = String(Math.max(0.4, room / width));
+    }
+    undo.push(() => (table.style.zoom = previousZoom));
+
+    const bottom = body.getBoundingClientRect().bottom - parseFloat(style.paddingBottom || '0');
+    // The "Total general" row always stays; only body rows are left out.
+    const rows = Array.from(table.querySelectorAll<HTMLTableRowElement>('tbody tr'));
+    const isTotal = (row: HTMLTableRowElement) => row.cells[0]?.textContent?.trim() === TOTAL_ROW_LABEL;
+    const totalRows = rows.filter(isTotal);
+    const totalHeight = totalRows.reduce((sum, row) => sum + row.getBoundingClientRect().height, 0);
+    const hidden = rows.filter(
+      (row) => !isTotal(row) && row.getBoundingClientRect().bottom > bottom - MORE_ROWS_LINE - totalHeight,
+    );
+    if (!hidden.length) {
+      return;
+    }
+    hidden.forEach((row) => (row.style.display = 'none'));
+    const note = document.createElement('p');
+    note.className = 'capture-more';
+    // Inline: the line is added outside Angular, so the component's styles don't reach it.
+    note.style.cssText = 'margin:4px 0 0;font-size:12px;color:var(--ink-muted);';
+    note.textContent = `+ ${hidden.length} ${hidden.length === 1 ? 'fila más' : 'filas más'} (ver Excel)`;
+    body.appendChild(note);
+    undo.push(() => {
+      hidden.forEach((row) => (row.style.display = ''));
+      note.remove();
+    });
+  });
+  return () => undo.forEach((fn) => fn());
 }

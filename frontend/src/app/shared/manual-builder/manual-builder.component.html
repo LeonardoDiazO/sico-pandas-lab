@@ -20,7 +20,12 @@
 
       <label class="field">
         <span class="field-label">Columnas por <span class="optional">(opcional)</span></span>
-        <select name="columnsBy" [(ngModel)]="columnsBy" (ngModelChange)="onShapeChange()">
+        <select
+          name="columnsBy"
+          [(ngModel)]="columnsBy"
+          (ngModelChange)="onShapeChange()"
+          [disabled]="multiValue && !columnsBy"
+        >
           <option [ngValue]="null">Sin columnas</option>
           @for (col of groupableColumns; track col.name) {
             @if (col.name !== rowsBy) {
@@ -28,17 +33,57 @@
             }
           }
         </select>
+        @if (multiValue && !columnsBy) {
+          <span class="field-hint">Con varios valores no se usa «Columnas por».</span>
+        }
       </label>
 
-      <label class="field">
-        <span class="field-label">Valor</span>
-        <select name="valueColumn" [(ngModel)]="valueColumn" (ngModelChange)="onValueChange()">
+      <div class="field" role="group" aria-labelledby="mb-value-label">
+        <span class="field-label" id="mb-value-label">Valor</span>
+        <select
+          name="valueColumn"
+          [(ngModel)]="valueColumn"
+          (ngModelChange)="onValueChange()"
+          aria-labelledby="mb-value-label"
+        >
           <option [ngValue]="null">Ninguno (contar filas)</option>
           @for (col of numericColumns; track col.name) {
             <option [ngValue]="col.name">{{ col.name }}</option>
           }
         </select>
-      </label>
+        @for (extra of extraValues; track $index; let i = $index) {
+          <span class="extra-value">
+            <select
+              [name]="'extraValue' + i"
+              [ngModel]="extra"
+              (ngModelChange)="setExtraValue(i, $event)"
+              [attr.aria-label]="'Valor ' + (i + 2)"
+            >
+              <option [ngValue]="null">Elige una columna…</option>
+              @for (col of numericColumns; track col.name) {
+                <option [ngValue]="col.name">{{ col.name }}</option>
+              }
+            </select>
+            <button
+              type="button"
+              class="btn-remove-value"
+              (click)="removeValue(i)"
+              [attr.aria-label]="'Quitar valor ' + (i + 2)"
+              title="Quitar este valor"
+            >×</button>
+          </span>
+        }
+        <button
+          type="button"
+          class="btn-add-value"
+          (click)="addValue()"
+          [disabled]="!!addValueBlockedReason"
+          [attr.title]="addValueBlockedReason"
+        >+ Agregar valor</button>
+        @if (addValueBlockedReason && (multiValue || columnsBy)) {
+          <span class="field-hint">{{ addValueBlockedReason }}</span>
+        }
+      </div>
 
       <label class="field">
         <span class="field-label">Cómo</span>
@@ -52,9 +97,12 @@
       <fieldset class="field show-field">
         <legend class="field-label">Mostrar</legend>
         <label class="check">
-          <input type="checkbox" name="showPercent" [(ngModel)]="showPercent" />
+          <input type="checkbox" name="showPercent" [(ngModel)]="showPercent" [disabled]="multiValue" />
           % del total y % acumulado
         </label>
+        @if (multiValue) {
+          <span class="field-hint">Con varios valores no hay % del total.</span>
+        }
         <select name="topN" [(ngModel)]="topN" aria-label="Cuántas filas mostrar antes de juntar el resto en Otros">
           @for (opt of topNOptions; track opt.label) {
             @if (opt.value !== null || !formIsPivot) {
@@ -113,7 +161,9 @@
           <span class="mb-pin-label">Fijar al tablero:</span>
           <button type="button" class="btn-pin" (click)="pinAs('chart')" [disabled]="!!pinBlockedReason">Gráfica</button>
           <button type="button" class="btn-pin" (click)="pinAs('table')" [disabled]="!!pinBlockedReason">Tabla</button>
-          <button type="button" class="btn-pin" (click)="pinFigure(null)" [disabled]="!!pinBlockedReason">Cifra total</button>
+          @if (!shown.values) {
+            <button type="button" class="btn-pin" (click)="pinFigure(null)" [disabled]="!!pinBlockedReason">Cifra total</button>
+          }
           @if (pinBlockedReason) {
             <span class="mb-reason" role="status">{{ pinBlockedReason }}</span>
           }
@@ -134,7 +184,7 @@
                     {{ card.value | number: '1.0-2' }}
                   }
                 </div>
-                <div class="card-pct">{{ card.pct | number: '1.0-1' }}% del total</div>
+                <div class="card-pct tabular-nums">{{ formatPct(card.pct) }} del total</div>
                 <button
                   type="button"
                   class="btn-pin btn-pin-card"

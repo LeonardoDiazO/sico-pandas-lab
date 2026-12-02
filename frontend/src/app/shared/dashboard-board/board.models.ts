@@ -25,6 +25,9 @@ export interface PieceSelection {
   scatterX: string | null;
   // kpi: the group whose figure it shows; null = the total.
   group?: string | null;
+  // Several values side by side (2 to 6, never with columnsBy); absent or
+  // null = one value (valueColumn).
+  values?: string[] | null;
 }
 
 export interface BoardPiece {
@@ -117,6 +120,7 @@ export function exportPiece(piece: BoardPiece): BoardExportPiece {
     group: piece.kind === 'kpi' ? (s.group ?? null) : null,
     // The dates this piece used on screen: the Excel takes the same route.
     dateColumns: s.dateColumns,
+    values: piece.kind === 'kpi' ? null : (s.values ?? null),
   };
 }
 
@@ -165,6 +169,7 @@ export function isBoardPiece(v: unknown): v is BoardPiece {
     s.dateColumns.every(isStr) &&
     CHARTS.includes(s.chart) &&
     isStrOrNull(s.scatterX) &&
-    isStrOrNull(s.group)
+    isStrOrNull(s.group) &&
+    (s.values === undefined || s.values === null || (Array.isArray(s.values) && s.values.every(isStr)))
   );
 }

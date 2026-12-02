@@ -349,12 +349,14 @@ def _money_format_expr(series_expr):
 # through them (it writes numbers with a number format).
 _IS_NUMBER = "isinstance(v, (int, float, np.number)) and not isinstance(v, bool) and pd.notna(v)"
 DISPLAY_HELPER_LINES = [
+    # A blank number (NaN) is shown empty, never "NaN".
+    "_vacia = lambda v: isinstance(v, (float, np.floating)) and pd.isna(v)",
     "_num_es = lambda v: ("
     f"({es_number_code('v')} if float(v).is_integer() else {es_number_code('v', 2, trim=True)}) "
-    f"if {_IS_NUMBER} else v)",
-    f"_pct_es = lambda v: {pct_label_code('v')} if {_IS_NUMBER} else v",
+    f"if {_IS_NUMBER} else ('' if _vacia(v) else v))",
+    f"_pct_es = lambda v: {pct_label_code('v')} if {_IS_NUMBER} else ('' if _vacia(v) else v)",
 ]
-DISPLAY_SCRATCH = ("_num_es", "_pct_es", "_pct_txt")
+DISPLAY_SCRATCH = ("_num_es", "_pct_es", "_pct_txt", "_vacia")
 
 
 def _other_money_columns(exclude):
@@ -487,7 +489,7 @@ def _pareto_marker_lines(
     group totals; groups whose net is <= 0 and the "(vacío)" group (exact
     match of the key) leave the ranking - they would push "% del total" past
     100% and move the 80% point - and are printed AFTER the 80/20 sentence as
-    "Fuera del ranking: <grupo> = <valor> (<motivo>)" lines, so nothing is
+    "Fuera del ranking: <grupo> = <valor> (<motivo>; <n> filas)" lines, so nothing is
     hidden. `None` keeps the historic behavior (everything ranked).
     """
     if grouping is None:
@@ -499,6 +501,8 @@ def _pareto_marker_lines(
     lines = [f"_t = {t_expr}"]
     if separate:
         lines += [
+            # Rows behind each group: the card says how many rows leave the ranking.
+            f"_filas_g = {variable}.groupby({grouping}).size()",
             f"_es_vacio = pd.Series([str(_k) == {EMPTY_GROUP_LABEL!r} for _k in _t.index], index=_t.index)",
             "_fuera = _t[_es_vacio | (_t <= 0)]",
             "_fuera_vacio = _es_vacio[_fuera.index]",
@@ -511,7 +515,9 @@ def _pareto_marker_lines(
         # produces NaN, which would otherwise leak as literal "inf"/"nan"
         # text into the table and the printed sentence below. Replace/fillna
         # degrades this degenerate case to a plain 0% instead.
-        "_pct = (_t / _t.sum() * 100).round(1).replace([float('inf'), float('-inf')], 0).fillna(0)",
+        # A share above 0 that rounds to 0 keeps its value: it shows "<0,1 %".
+        "_pct = (_t / _t.sum() * 100).replace([float('inf'), float('-inf')], 0).fillna(0)"
+        ".pipe(lambda _s: _s.round(1).mask((_s > 0) & (_s < 0.05), _s))",
         # Cumulative share from the raw running total, not a cumsum of the
         # already-rounded _pct: summing rounded percentages drifted past 100
         # (real file: last row showed "100,1%") and could move the 80% row.
@@ -549,6 +555,8 @@ def _pareto_marker_lines(
             "_etq_fuera = lambda _k: str(int(_k)) if isinstance(_k, float) and float(_k).is_integer() else str(_k)",
             "for _k, _v in _fuera.items():",
             f"    _motivo = 'sin valor en la columna' if _fuera_vacio[_k] else {motivo_valor!r}",
+            "    _n_filas = int(_filas_g.get(_k, 0))",
+            "    _motivo += '; ' + str(_n_filas) + (' fila' if _n_filas == 1 else ' filas')",
             f"    print(f'{OUT_OF_RANKING_PREFIX} {{_etq_fuera(_k)}} = {{_fmt_fuera(_v)}} ({{_motivo}})')",
         ]
     return lines
@@ -847,6 +855,7 @@ PIVOT_SCRATCH = (
     "_pv", "_pv_val", "_pv_f", "_pv_c", "_orden_f", "_orden_c", "_reales", "_sin", "_viejos",
     "_etq", "_otros", "_gran", "_cuerpo", "_vista", "_c", "_clave", "_norm", "_sin_tz",
     "_a_fecha", "_a_fecha_crudo", "_filtrado", "_f_num", "_f_fecha", "_sin_fecha",
+    "_tot_f", "_fuera_f", "_base", "_ok", "_neg",
 )
 # Blank keys become "(vacío)" (like the summary); a key equal to one of
 # `_res` gets DATA_SUFFIX so it never collides with the table's own labels.
@@ -905,6 +914,70 @@ def _axis_lines(target, source, columns, is_date, top, agg, order_name, reserved
     ]
 
 
+def _pivot_percent_lines(row_label, value, rows_are_dates):
+    """'% del total' and (for ranked rows) '% acumulado' of the cross table,
+    with the summary's rule for negatives (negatives='separate'): the
+    percentages are taken over the rows whose total is > 0; rows with a
+    total <= 0 and the blank key ("(vacío)" / "(sin fecha)") are moved to the
+    end without a percentage and a plain notice says why. The "Total general"
+    row never carries a '% acumulado' (and only carries 100 % in '% del
+    total' when no row was left out). A grand total <= 0 shows no
+    percentage at all (as before)."""
+    empty = NO_DATE_LABEL if rows_are_dates else EMPTY_GROUP_LABEL
+    what = value if value is not None else "filas"
+    m = MARGIN_LABEL
+    lines = [
+        f"_gran = _pv.loc[{m!r}, {m!r}]",
+        f"_tot_f = _pv[{m!r}].drop({m!r})",
+        f"_fuera_f = [_k for _k in _tot_f.index if _k == {empty!r} or not (_tot_f[_k] > 0)]",
+        "_base = _tot_f.drop(_fuera_f).sum()",
+        "if _gran > 0 and _base > 0:",
+    ]
+    if not rows_are_dates:
+        # Rows out of the percentages go last (before "Total general").
+        lines.append(
+            f"    _pv = _pv.reindex([_k for _k in _tot_f.index if _k not in _fuera_f] + _fuera_f + [{m!r}])"
+        )
+    lines += [
+        f"    _ok = pd.Series([_k != {m!r} and _k not in _fuera_f for _k in _pv.index], index=_pv.index)",
+        f"    _pv['% del total'] = (_pv[{m!r}] / _base * 100).where(_ok)",
+        f"    _pv.loc[{m!r}, '% del total'] = float('nan') if _fuera_f else 100.0",
+    ]
+    if not rows_are_dates:
+        lines.append(f"    _pv['% acumulado'] = (_pv[{m!r}].where(_ok).cumsum() / _base * 100).where(_ok)")
+    lines += [
+        f"    _neg = [_k for _k in _fuera_f if _k != {empty!r}]",
+        "    if _neg:",
+        f"        print({NOTICE_PREFIX!r} + str(len(_neg)) + (' valor' if len(_neg) == 1 else ' valores') + "
+        f"{' de ' + row_label + ' con ' + what + ' neto ≤ 0 (notas crédito, devoluciones): '!r} + "
+        "('no entra' if len(_neg) == 1 else 'no entran') + ' en los %.')",
+        f"    if {empty!r} in _fuera_f:",
+        f"        print({NOTICE_PREFIX + 'Las filas sin ' + row_label + ' ' + empty + ' no entran en los %.'!r})",
+        "else:",
+        f"    print({NOTICE_PREFIX!r} + 'El total general es cero o negativo, así que no muestro "
+        "porcentajes: no se pueden leer como parte del total.')",
+    ]
+    return lines
+
+
+def _multi_value_lines(source, values, agg, m=MARGIN_LABEL):
+    """Several values side by side ("Valores": Corriente, 1 - 30, ...): one
+    column per value, the "Total general" row, and a "Total general" column
+    per row only when every value is money and they add up (sum). No
+    percentages. Leaves `_pv` (the rows key `_pv_f` / `_orden_f` exist)."""
+    func = _AGG_FUNC[agg]
+    names = [(v + DATA_SUFFIX if v == m else v) for v in values]
+    lines = [
+        "_pv = pd.DataFrame({_n: pd.to_numeric(" + source + "[_v], errors='coerce').groupby(_pv_f).agg("
+        + repr(func) + ") for _v, _n in zip(" + repr(list(values)) + ", " + repr(names) + ")}).reindex(index=_orden_f)",
+        "_pv.loc[" + repr(m) + "] = [pd.to_numeric(" + source + "[_v], errors='coerce').agg(" + repr(func)
+        + ") for _v in " + repr(list(values)) + "]",
+    ]
+    if agg == "sum" and all(_looks_like_money(v) for v in values):
+        lines.append(f"_pv[{m!r}] = _pv[{names!r}].sum(axis=1)")
+    return lines
+
+
 def pivot_lines(
     source,
     rows,
@@ -915,6 +988,7 @@ def pivot_lines(
     top_cols=PIVOT_MAX_COLS,
     show_percent=True,
     date_columns=(),
+    values=None,
 ):
     """Lines that leave `_pv`, the NUMERIC cross table of the (already
     filtered) `source`: one row per `rows` key, one column per `columns` key
@@ -928,7 +1002,16 @@ def pivot_lines(
     `value` None counts rows (agg is then 'count'). Totals come from the raw
     rows (pivot_table margins), so the total of a "mean" is the mean of
     every row, not the mean of the cells.
+
+    `values` (2 or more columns, never with `columns`): one column per value
+    instead - see _multi_value_lines. Rows are ranked by the sum of all the
+    values; no percentages.
     """
+    values = list(values or [])
+    multi = len(values) > 1
+    if multi:
+        columns = None
+        value = values[0]
     if value is None:
         agg = "count"
     func = _AGG_FUNC[agg]
@@ -942,10 +1025,18 @@ def pivot_lines(
         lines += _DATE_PARSER_LINES
     if value is None:
         lines.append(f"_pv_val = pd.Series(1.0, index={source}.index)")
+    elif multi and agg == "sum" and all(_looks_like_money(v) for v in values):
+        # Pesos that add up (aging buckets): rows ranked by the whole debt.
+        lines.append(f"_pv_val = {source}[{values!r}].apply(pd.to_numeric, errors='coerce').sum(axis=1)")
+    elif multi:
+        # Mixed units (pesos + días) or an average: ranked by the first value.
+        lines.append(f"_pv_val = pd.to_numeric({source}[{values[0]!r}], errors='coerce')")
     else:
         lines.append(f"_pv_val = pd.to_numeric({source}[{value!r}], errors='coerce')")
     lines += _axis_lines("_pv_f", source, rows, rows_are_dates, top_rows, agg, "_orden_f")
-    if columns:
+    if multi:
+        lines += _multi_value_lines(source, values, agg)
+    elif columns:
         reserved = (MARGIN_LABEL, row_label) + PIVOT_PERCENT_COLUMNS
         lines += _axis_lines("_pv_c", source, [columns], cols_are_dates, top_cols, agg, "_orden_c", reserved)
         lines += [
@@ -967,22 +1058,8 @@ def pivot_lines(
         f"_pv.index.name = {row_label!r}",
         f"_pv.columns.name = {columns!r}",
     ]
-    if show_percent and agg != "mean":
-        lines += [
-            f"_gran = _pv.loc[{MARGIN_LABEL!r}, {MARGIN_LABEL!r}]",
-            "if _gran > 0:",
-            f"    _pv['% del total'] = (_pv[{MARGIN_LABEL!r}] / _gran * 100).round(1).fillna(0)",
-        ]
-        if not rows_are_dates:
-            lines += [
-                f"    _cuerpo = _pv[{MARGIN_LABEL!r}].drop({MARGIN_LABEL!r})",
-                "    _pv['% acumulado'] = (_cuerpo.cumsum() / _gran * 100).round(1).fillna(0)",
-            ]
-        lines += [
-            "else:",
-            f"    print({NOTICE_PREFIX!r} + 'El total general es cero o negativo, así que no muestro "
-            "porcentajes: no se pueden leer como parte del total.')",
-        ]
+    if show_percent and agg != "mean" and not multi:
+        lines += _pivot_percent_lines(row_label, value, rows_are_dates)
     return lines
 
 
@@ -997,25 +1074,45 @@ def build_pivot_code(
     top_cols=PIVOT_MAX_COLS,
     show_percent=True,
     date_columns=(),
+    values=None,
 ):
     """Manual builder cross table ("Filas por" x "Columnas por"), run in the
     worker like every other no-code table: filters first, then pivot_lines()
     over the filtered rows, then a display copy - every value cell in pesos
     when the value is money (and not a count). Rows past `top_rows` and
     columns past `top_cols` go to "Otros (k)"; a date axis is grouped by
-    month. Notices are printed with NOTICE_PREFIX."""
+    month. Notices are printed with NOTICE_PREFIX. `values` (2 or more):
+    one column per value, each in pesos when it is money. Blank cells (a
+    percentage left out, an average without rows) show empty, never "NaN"."""
     filter_lines, source = _filter_lines(variable, filters or [])
+    values = list(values or [])
+    multi = len(values) > 1
     lines = filter_lines + pivot_lines(
-        source, rows, columns, value, agg, top_rows, top_cols, show_percent, date_columns
+        source, rows, columns, value, agg, top_rows, top_cols, show_percent, date_columns, values=values
     )
-    money = value is not None and agg != "count" and _looks_like_money(value)
+    if multi:
+        money_cols = [] if agg == "count" else [v for v in values if _looks_like_money(v)]
+        if money_cols and len(money_cols) == len(values) and agg == "sum":
+            money_cols.append(MARGIN_LABEL)
+        money = bool(money_cols)
+    else:
+        money = value is not None and agg != "count" and _looks_like_money(value)
+        money_cols = None
     lines += DISPLAY_HELPER_LINES + ["_vista = _pv.copy()"]
-    if agg == "mean" and value is not None and not money:
+    if agg == "mean" and not money:
         lines.append("_vista = _vista.round(2)")
-    cell = _money_format_expr("_vista[_c]") if money else "_vista[_c].map(_num_es)"
+    money_cell = _money_format_expr("_vista[_c]")
+    plain_cell = "_vista[_c].map(_num_es)"
+    if money_cols is not None:
+        cell = f"({money_cell} if _c in {money_cols!r} else {plain_cell})"
+    else:
+        cell = money_cell if money else plain_cell
     lines += [
         "for _c in _vista.columns:",
         f"    _vista[_c] = _vista[_c].map(_pct_es) if _c in {PIVOT_PERCENT_COLUMNS!r} else {cell}",
+        # A blank cell (a row left out of the %, a mean without rows) is
+        # shown empty - never "NaN".
+        "_vista = _vista.astype(object).where(_vista.notna(), '')",
         # One header row (see build_summary_code): the "Filas por" name goes
         # in the header's first cell; the "Columnas por" name is not repeated
         # as a header row of its own.

@@ -309,7 +309,7 @@ def test_single_column_torta_generated_code_is_pinned():
         "import urllib.parse as _urlp\n"
         "_total = _chart_data.sum()\n"
         "_fmt_valor = lambda v: '$ ' + f'{(v if abs(v) >= 0.5 else 0):,.0f}'.replace(',', 'X').replace('.', ',').replace('X', '.')\n"
-        "_pct_txt = lambda p: f'{(p if abs(p) >= 0.05 else 0):.1f}'.replace('.', ',') + ' %'\n"
+        "_pct_txt = lambda p: ('<0,1 %' if 0 < p < 0.05 else f'{(p if abs(p) >= 0.05 else 0):.1f}'.replace('.', ',') + ' %')\n"
         "_fig, _ax = plt.subplots(figsize=(11, 8))\n"
         "_wedges, _texts, _autotexts = _ax.pie(_chart_data.values, labels=None, "
         "autopct=lambda p: _pct_txt(p) if p >= 3 else '', "
@@ -914,3 +914,15 @@ def test_barras_bars_get_a_hover_tooltip_gid():
     result = execute_code(code, namespace)
     assert result["error"] is None
     assert "<title>LATIN LOGISTICS: $ 1.234.567</title>" in result["chart_svg"]
+
+
+# --- Ronda 2 (2026-12): rangos de cartera ------------------------------------
+
+
+def test_aging_bucket_headers():
+    from app.notebook.chart_builder import looks_like_aging_bucket
+
+    for name in ("Corriente", "1 - 30", "31 - 60", "61 - 90", "Más de 90", "Vencido", "+90", "De 1 a 30 días"):
+        assert looks_like_aging_bucket(name), name
+    for name in ("Dias", "Saldo", "2026", "Zona 1", None):
+        assert not looks_like_aging_bucket(name), name
