@@ -227,11 +227,22 @@
         @if (!result.error) {
           <p class="mb-tip">Toca una barra o una cifra de la tabla para ver las filas del archivo que la forman.</p>
         }
+        @if (!result.error && result.result_html) {
+          <app-table-format-picker
+            [format]="tableFormat"
+            [html]="result.result_html"
+            [totalLabel]="totalLabel"
+            [crossTable]="!!shown.columnsBy"
+            (formatChange)="tableFormat = $event"
+          ></app-table-format-picker>
+        }
         <app-cell-result
           [result]="result"
           [hideChart]="true"
           [alignCells]="true"
           [clickable]="!result.error"
+          [tableFormat]="tableFormat"
+          [crossTable]="!!shown.columnsBy"
           (cellClick)="onCellClick($event)"
         ></app-cell-result>
         @if (!result.error) {

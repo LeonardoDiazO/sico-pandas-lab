@@ -40,3 +40,11 @@
 - source_spec: `epic-13-contadora/stories/13-2-cuadre-visible-al-peso.md`
   summary: Dejar una carpeta local durable con los .xls reales de prueba y apuntar ahí `SICO_PRUEBA_XLS_DIR`; sin ella `test_cuadre_con_los_archivos_reales` se salta (ahora lo dice).
   evidence: Revisión 13-2, hallazgo V2; los archivos son datos del cliente y no van al repo.
+
+- source_spec: `epic-13-contadora/stories/13-3-formato-condicional-en-las-tablas.md`
+  summary: Semáforo con varios valores lado a lado: hoy usa los mismos dos límites para todas las columnas; valorar límites por columna o un aviso cuando las columnas no se miden igual (pesos y cantidades).
+  evidence: Revisión 13-3, hallazgo 2; la leyenda ya es coherente (lleva «$» solo si todo es pesos) y la guía lo explica, pero limitar por columna cambia el modelo de `TableFormat`.
+
+- source_spec: `epic-13-contadora/stories/13-3-formato-condicional-en-las-tablas.md`
+  summary: Abrir en Excel de escritorio un .xlsx con barras, escala y semáforo y confirmar las reglas en «Administrar reglas» (solo comprobado con openpyxl); las barras de Excel salen con degradado y en pantalla son sólidas.
+  evidence: Revisión 13-3, hallazgo 11; el relleno sólido necesita la extensión 2010 de dataBar, que openpyxl no escribe.

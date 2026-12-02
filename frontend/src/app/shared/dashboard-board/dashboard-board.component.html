@@ -173,6 +173,16 @@
             <app-cell-result class="piece-svg" [result]="st.svg" [fill]="true"></app-cell-result>
           }
         } @else {
+          @if (!presenting && !capturing) {
+            <app-table-format-picker
+              class="piece-format no-capture"
+              [format]="p.selection.format"
+              [html]="st.result.result_html"
+              [totalLabel]="st.result.totalLabel"
+              [crossTable]="!!p.selection.columnsBy"
+              (formatChange)="setFormat(p, $event)"
+            ></app-table-format-picker>
+          }
           <div class="piece-table">
             <app-cell-result
               [result]="st.result"
@@ -180,6 +190,8 @@
               [alignCells]="true"
               [fill]="true"
               [clickable]="!capturing"
+              [tableFormat]="p.selection.format"
+              [crossTable]="!!p.selection.columnsBy"
               (cellClick)="onCellClick(p, $event)"
             ></app-cell-result>
           </div>

@@ -32,6 +32,7 @@ import {
   outOfRankingLabels,
 } from '../detail-rows/group-filters';
 import { moneyColumnsChanged } from '../money-format';
+import { TableFormat } from '../table-format/table-format';
 import { BoardStoreService } from './board-store.service';
 import {
   BOARD_COLUMNS,
@@ -617,6 +618,11 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
     if (piece) {
       this.announce('Nota agregada al tablero.');
     }
+  }
+
+  /** «Resaltar» de una pieza tabla (13-3): se guarda con la pieza, sin recalcular. */
+  setFormat(piece: BoardPiece, format: TableFormat | null): void {
+    this.store.update(piece.id, { format });
   }
 
   setTitle(piece: BoardPiece, title: string): void {

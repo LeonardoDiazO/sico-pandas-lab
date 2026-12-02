@@ -3,6 +3,7 @@ import { BehaviorSubject } from 'rxjs';
 
 import { SessionService } from '../../core/session.service';
 import { getMoneyColumns } from '../money-format';
+import { sanitizeTableFormat, TableFormat } from '../table-format/table-format';
 import {
   BoardPiece,
   BoardPin,
@@ -23,6 +24,16 @@ export interface SavedBoard {
   profile: BoardProfile;
   money: string[] | null;
   pieces: BoardPiece[];
+}
+
+/** Una pieza leída del almacenamiento con su «Resaltar» válido (o null). */
+function cleanFormat(piece: BoardPiece): BoardPiece {
+  const s = piece.selection;
+  if (!s || s.format === undefined) {
+    return piece;
+  }
+  const format = piece.kind === 'table' ? sanitizeTableFormat(s.format) : null;
+  return { ...piece, selection: { ...s, format } };
 }
 
 let nextId = 0;
@@ -81,7 +92,9 @@ export class BoardStoreService {
         this.discard();
         return null;
       }
-      return { ...parsed, money: parsed.money ?? null, session: parsed.session ?? null };
+      // «Resaltar» viejo o dañado: la pieza carga sin resaltado (13-3).
+      const pieces = parsed.pieces.map(cleanFormat);
+      return { ...parsed, pieces, money: parsed.money ?? null, session: parsed.session ?? null };
     } catch {
       this.discard();
       return null;
@@ -165,8 +178,21 @@ export class BoardStoreService {
     return piece;
   }
 
-  update(id: string, patch: Partial<Pick<BoardPiece, 'title' | 'text'>>): void {
-    this.set(this.pieces.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+  update(id: string, patch: Partial<Pick<BoardPiece, 'title' | 'text'>> & { format?: TableFormat | null }): void {
+    const { format, ...rest } = patch;
+    this.set(
+      this.pieces.map((p) => {
+        if (p.id !== id) {
+          return p;
+        }
+        const next: BoardPiece = { ...p, ...rest };
+        // «Resaltar» vive en la selección de una pieza tabla.
+        if (format !== undefined && p.kind === 'table' && p.selection) {
+          next.selection = { ...p.selection, format: sanitizeTableFormat(format) };
+        }
+        return next;
+      }),
+    );
   }
 
   /** Positions/sizes from the canvas (only what changed is sent). */

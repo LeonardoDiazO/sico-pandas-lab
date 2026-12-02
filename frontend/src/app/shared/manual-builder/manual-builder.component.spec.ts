@@ -324,6 +324,39 @@ describe('ManualBuilderComponent', () => {
       );
     });
 
+    it('«Resaltar»: only the table pin and the Excel carry it; it resets when another selection is armed', () => {
+      const pins: { kind: string; selection: { format?: unknown } }[] = [];
+      c.pin.subscribe((p) => pins.push(p as never));
+      arm();
+      c.tableFormat = { kind: 'traffic', low: 1, high: null, highIsRed: true };
+      // An incomplete traffic light never goes to the Excel.
+      expect(c.exportSelection?.format).toBeNull();
+      c.tableFormat = { kind: 'traffic', low: 500, high: 100, highIsRed: true };
+      expect(c.exportSelection?.format).toEqual({ kind: 'traffic', low: 100, high: 500, highIsRed: true });
+      c.pinAs('chart');
+      c.pinAs('table');
+      c.pinFigure(null);
+      expect(pins[0].selection.format).toBeUndefined();
+      expect(pins[1].selection.format).toEqual({ kind: 'traffic', low: 500, high: 100, highIsRed: true });
+      expect(pins[2].selection.format).toBeUndefined();
+      // The same selection armed again keeps it; another one starts without it.
+      c.build();
+      http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok({ valueColumn: 'Saldo', result_records: [] }));
+      expect(c.tableFormat).not.toBeNull();
+      c.rowsBy = 'Zona';
+      c.build();
+      http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok({ valueColumn: 'Saldo', result_records: [] }));
+      expect(c.tableFormat).toBeNull();
+    });
+
+    it('a new filter keeps «Resaltar» (it is recalculated with the new values)', () => {
+      arm();
+      c.tableFormat = { kind: 'scale' };
+      setFilters([{ column: 'Zona', values: ['Norte'] } as never]);
+      http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok({ valueColumn: 'Saldo', result_records: [] }));
+      expect(c.tableFormat).toEqual({ kind: 'scale' });
+    });
+
     it('does not pin when the board is full', () => {
       const pins: unknown[] = [];
       c.pin.subscribe((p) => pins.push(p));

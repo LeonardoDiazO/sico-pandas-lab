@@ -85,6 +85,21 @@ describe('board models: several values', () => {
   });
 });
 
+describe('board models: «Resaltar» (13-3)', () => {
+  const piece = { id: 'a', kind: 'table' as const, title: 'T', x: 0, y: 0, w: 6, h: 5, selection: SUMMARY };
+
+  it('a table piece exports its complete format; other pieces and incomplete ones send null', () => {
+    const traffic = { kind: 'traffic' as const, low: 10, high: 1, highIsRed: true };
+    expect(exportPiece({ ...piece, selection: { ...SUMMARY, format: traffic } }).format).toEqual({
+      kind: 'traffic', low: 1, high: 10, highIsRed: true,
+    });
+    expect(exportPiece({ ...piece, kind: 'chart', selection: { ...SUMMARY, format: { kind: 'bars' } } }).format).toBeNull();
+    expect(exportPiece({ ...piece, selection: { ...SUMMARY, format: { kind: 'traffic', low: 1, high: null } } }).format).toBeNull();
+    // A damaged format never makes the piece itself invalid.
+    expect(isBoardPiece({ ...piece, selection: { ...SUMMARY, format: { kind: 'glitter' } } })).toBeTrue();
+  });
+});
+
 describe('BoardStoreService', () => {
   beforeEach(clearStorage);
   afterEach(clearStorage);
@@ -145,6 +160,24 @@ describe('BoardStoreService', () => {
     expect(store.saved()).toBeNull();
     localStorage.setItem('sico-pandas-lab-board', '{not json');
     expect(store.saved()).toBeNull();
+  });
+
+  it('a saved piece with an old or damaged «Resaltar» loads without it; a valid one is kept', () => {
+    const store = new BoardStoreService(new SessionService());
+    store.start(PROFILE, false);
+    store.add({ kind: 'table', title: 'T', selection: SUMMARY });
+    store.add({ kind: 'table', title: 'U', selection: SUMMARY });
+    const [a, b] = store.pieces;
+    store.update(a.id, { format: { kind: 'scale' } });
+    const raw = JSON.parse(localStorage.getItem('sico-pandas-lab-board')!);
+    expect(raw.pieces[0].selection.format).toEqual({ kind: 'scale' });
+    raw.pieces[1].selection.format = { kind: 'traffic', low: 'mucho', high: 2 };
+    localStorage.setItem('sico-pandas-lab-board', JSON.stringify(raw));
+    const saved = new BoardStoreService(new SessionService()).saved()!;
+    expect(saved.pieces.length).toBe(2);
+    expect(saved.pieces[0].selection!.format).toEqual({ kind: 'scale' });
+    expect(saved.pieces[1].selection!.format).toBeNull();
+    expect(saved.pieces[1].id).toBe(b.id);
   });
 
   it('another upload of a look-alike file is another board', () => {
@@ -576,6 +609,57 @@ describe('DashboardBoardComponent (rendered)', () => {
     fixture.componentRef.setInput('presenting', true);
     fixture.detectChanges();
     expect(host.querySelectorAll('.piece-cuadre [role="note"]').length).toBe(1);
+    fixture.destroy();
+  });
+
+  it('«Resaltar» in a table piece: the picker is editable, saved with the piece and hidden when presenting or capturing', async () => {
+    const store = TestBed.inject(BoardStoreService);
+    store.start(PROFILE, false);
+    store.add({ kind: 'table', title: 'Saldo por vendedor', selection: SUMMARY });
+    store.add({ kind: 'chart', title: 'Gráfica', selection: SUMMARY });
+    const fixture = TestBed.createComponent(DashboardBoardComponent);
+    fixture.componentInstance.profile = PROFILE;
+    fixture.componentInstance.narrow = false;
+    fixture.detectChanges();
+    const [table, chart] = store.pieces;
+    const html =
+      '<table class="dataframe"><thead><tr><th>Vendedor</th><th>Saldo</th></tr></thead>' +
+      '<tbody><tr><th>Ana</th><td>$ 300</td></tr><tr><th>Luis</th><td>$ 100</td></tr></tbody></table>';
+    fixture.componentInstance.state(table.id).result = { result_html: html } as never;
+    fixture.componentInstance.state(chart.id).result = { result_html: html } as never;
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    // Only the table piece has the picker.
+    expect(host.querySelectorAll('app-table-format-picker').length).toBe(1);
+    expect(host.querySelector('app-table-format-picker')!.classList).toContain('no-capture');
+    fixture.componentInstance.setFormat(store.pieces[0], { kind: 'traffic', low: 150, high: 250, highIsRed: true });
+    fixture.detectChanges();
+    expect(store.pieces[0].selection!.format).toEqual({ kind: 'traffic', low: 150, high: 250, highIsRed: true });
+    const td = host.querySelector<HTMLElement>('.piece-table tbody td')!;
+    expect(td.style.backgroundColor).toBe('rgb(255, 199, 206)');
+    expect(host.querySelector('.piece-table .tf-legend')?.textContent).toContain('Rojo desde $ 250');
+
+    // Capturing (PDF / image): colors and legend stay, the picker goes.
+    const original = { ...boardFileLibs };
+    let pickersWhileCapturing = -1;
+    let legendWhileCapturing = '';
+    boardFileLibs.toPng = () => {
+      pickersWhileCapturing = host.querySelectorAll('app-table-format-picker').length;
+      legendWhileCapturing = host.querySelector('.piece-table .tf-legend')?.textContent ?? '';
+      return Promise.resolve('data:image/png;base64,x');
+    };
+    try {
+      await fixture.componentInstance.snapshot();
+    } finally {
+      Object.assign(boardFileLibs, original);
+    }
+    expect(pickersWhileCapturing).toBe(0);
+    expect(legendWhileCapturing).toContain('Rojo desde $ 250');
+
+    fixture.componentRef.setInput('presenting', true);
+    fixture.detectChanges();
+    expect(host.querySelectorAll('app-table-format-picker').length).toBe(0);
+    expect(host.querySelector<HTMLElement>('.piece-table tbody td')!.style.backgroundColor).toBe('rgb(255, 199, 206)');
     fixture.destroy();
   });
 

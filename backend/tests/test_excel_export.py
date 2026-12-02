@@ -473,3 +473,193 @@ def test_cross_table_and_board_pieces_carry_the_cuadre():
     values = _rows(board)
     assert values.count("Cuadre") == 2
     assert values.count("Total del archivo") == 2
+
+
+# --- "Resaltar": formato condicional nativo (historia 13-3) ------------------
+
+
+def _rules(ws):
+    """{sqref: [(type, operator, formula, stopIfTrue)]} of a sheet."""
+    out = {}
+    for rng in ws.conditional_formatting:
+        out[str(rng.sqref)] = [(r.type, r.operator, list(r.formula or []), r.stopIfTrue) for r in rng.rules]
+    return out
+
+
+def _ranked_summary():
+    """Top 3 + "Otros (4)", with % and 80/20 (what the screen shows)."""
+    return pd.DataFrame(
+        {
+            "Vendedor": ["Ana", "Luis", "Eva", "Otros (4)"],
+            "Saldo": [500.0, 300.0, 100.0, 900.0],
+            "% del total": [27.8, 16.7, 5.6, 50.0],
+            "% acumulado": [27.8, 44.4, 50.0, 100.0],
+            "80/20": ["✓", "", "", ""],
+        }
+    )
+
+
+def _summary_book(fmt, resumen=None):
+    resumen = _ranked_summary() if resumen is None else resumen
+    return load_workbook(io.BytesIO(build_export_workbook(
+        _datos(),
+        resumen=resumen,
+        resumen_meta={"label_column": "Vendedor", "value_column": "Saldo", "agg": "sum", "overall": 1800.0,
+                      "format": fmt},
+        money_columns=["Saldo"],
+    )))
+
+
+def test_bars_on_the_summary_skip_otros_and_percent_columns():
+    rules = _rules(_summary_book({"kind": "bars"})["Resumen"])
+    # Only the three ranked values: "Otros (4)" (row 5), % and 80/20 stay out.
+    assert list(rules) == ["B2:B4"]
+    (kind, _op, _f, _stop), = rules["B2:B4"]
+    assert kind == "dataBar"
+    ws = _summary_book({"kind": "bars"})["Resumen"]
+    rule = next(iter(ws.conditional_formatting)).rules[0]
+    assert rule.dataBar.cfvo[0].type == "num" and float(rule.dataBar.cfvo[0].val) == 0
+    assert rule.dataBar.cfvo[1].type == "max"
+    # A value <= 0 gets no bar: no minimum bar length.
+    assert rule.dataBar.minLength == 0 and rule.dataBar.maxLength == 100
+
+
+def test_no_format_means_no_rules():
+    assert _rules(_summary_book(None)["Resumen"]) == {}
+
+
+def test_scale_on_a_cross_table_is_one_range_without_totals():
+    wb = load_workbook(io.BytesIO(build_export_workbook(
+        _datos(),
+        pivot=_pivot_frame(),
+        pivot_meta={"columns_by": "Zona", "value_column": "Saldo", "agg": "sum", "money": True,
+                    "total_label": "Total general", "format": {"kind": "scale"}},
+    )))
+    rules = _rules(wb["Tabla cruzada"])
+    # One rule over Norte and Sur (rows 2-3): the totals row (4), the
+    # "Total general" column (D) and the % columns are never in it.
+    assert list(rules) == ["B2:B3 C2:C3"]
+    assert rules["B2:B3 C2:C3"][0][0] == "colorScale"
+    rule = next(iter(wb["Tabla cruzada"].conditional_formatting)).rules[0]
+    colors = [c.rgb[-6:] for c in rule.colorScale.color]
+    assert colors == ["F7FBFF", "6BAED6"]
+
+
+def test_traffic_light_rules_red_first_with_stop_and_swapped_limits():
+    fmt = {"kind": "traffic", "low": 1_000_000.0, "high": 10_000_000.0, "highIsRed": True}
+    rules = _rules(_summary_book(fmt)["Resumen"])["B2:B4"]
+    assert rules[0] == ("cellIs", "greaterThanOrEqual", ["10000000.0"], True)
+    assert rules[1] == ("cellIs", "lessThan", ["1000000.0"], True)
+    assert rules[2] == ("cellIs", "between", ["1000000.0", "10000000.0"], False)
+    ws = _summary_book(fmt)["Resumen"]
+    first = next(iter(ws.conditional_formatting)).rules[0]
+    assert first.dxf.fill.fgColor.rgb.endswith("FFC7CE")
+    assert first.dxf.font.color.rgb.endswith("9C0006")
+
+
+def test_traffic_light_inverted_puts_green_on_top():
+    fmt = {"kind": "traffic", "low": 10.0, "high": 20.0, "highIsRed": False}
+    ws = _summary_book(fmt)["Resumen"]
+    first = next(iter(ws.conditional_formatting)).rules[0]
+    assert first.dxf.fill.fgColor.rgb.endswith("C6EFCE")
+
+
+def test_traffic_legend_words_and_money():
+    fmt = {"kind": "traffic", "low": 1_000_000.0, "high": 10_000_000.0, "highIsRed": True}
+    assert excel_export.traffic_legend(fmt, True) == (
+        "Rojo desde $ 10.000.000 · verde por debajo de $ 1.000.000 · amarillo entre ambos"
+    )
+    assert excel_export.traffic_legend({**fmt, "highIsRed": False, "low": 1.5}, False) == (
+        "Verde desde 10.000.000 · rojo por debajo de 1,5 · amarillo entre ambos"
+    )
+
+
+def test_several_values_get_one_rule_per_column():
+    frame = _aging_frame()
+    wb = load_workbook(io.BytesIO(build_export_workbook(
+        _datos(),
+        pivot=frame,
+        pivot_meta={"columns_by": None, "value_column": "Corriente", "agg": "sum", "total_label": "Total general",
+                    "format": {"kind": "scale"}, **_AGING_META},
+    )))
+    rules = _rules(wb["Resumen"])
+    # Each value with its own min/max; "Total general" (E) is not a value.
+    assert sorted(rules) == ["B2:B3", "C2:C3", "D2:D3"]
+
+
+def test_rows_by_month_skip_antes_de_but_keep_sin_fecha():
+    frame = pd.DataFrame({
+        "Fecha": ["Antes de 2026-01 (12 meses)", "2026-01", "2026-02", "(sin fecha)", "Total general"],
+        "Total general": [900.0, 10.0, 20.0, 5.0, 935.0],
+        "% del total": [96.3, 1.1, 2.1, 0.5, 100.0],
+    })
+    wb = load_workbook(io.BytesIO(build_export_workbook(
+        _datos(),
+        pivot=frame,
+        pivot_meta={"columns_by": None, "value_column": "Saldo", "agg": "sum", "money": True,
+                    "total_label": "Total general", "format": {"kind": "bars"}},
+    )))
+    # "Total general" is the only value here: highlighted, from 2026-01 to (sin fecha).
+    assert list(_rules(wb["Resumen"])) == ["B3:B5"]
+
+
+def test_text_cells_and_a_gap_split_the_range():
+    resumen = pd.DataFrame({"Vendedor": ["A", "B", "Otros (2)", "C"], "Saldo": [1.0, "n/d", 5.0, 3.0]})
+    rules = _rules(_summary_book({"kind": "scale"}, resumen)["Resumen"])
+    assert list(rules) == ["B2 B5"]
+
+
+def test_column_names_with_quotes_and_spaces():
+    resumen = pd.DataFrame({"Ven'dedor \"X\"": ["A", "B"], "Sal do 'neto'": [1.0, 2.0]})
+    wb = load_workbook(io.BytesIO(build_export_workbook(
+        _datos(), resumen=resumen,
+        resumen_meta={"label_column": "Ven'dedor \"X\"", "value_column": "Sal do 'neto'", "agg": "sum",
+                      "overall": 3.0, "format": {"kind": "bars"}},
+    )))
+    assert list(_rules(wb["Resumen"])) == ["B2:B3"]
+
+
+def test_board_table_piece_gets_rules_and_a_legend_row_charts_do_not():
+    fmt = {"kind": "traffic", "low": 100.0, "high": 250.0, "highIsRed": True}
+    blocks = [
+        _piece("table", "Cruce", _pivot_frame(), pivot=True, columns_by="Zona", format=fmt),
+        _piece("chart", "Barras", _pivot_frame(), chart="agrupadas", pivot=True, columns_by="Zona",
+               format={"kind": "bars"}),
+    ]
+    ws = _board(blocks)["Tablero"]
+    rules = _rules(ws)
+    assert len(rules) == 1
+    (sqref,) = rules
+    assert sqref == "B6:B7 C6:C7"  # header on row 5, totals row 8 left out
+    assert "Rojo desde $ 250 · verde por debajo de $ 100 · amarillo entre ambos" in _rows(ws)
+
+
+def test_format_limit_rounds_half_up_like_the_screen():
+    # The screen's formatLimit (Math.round) says "0,13": the Excel says the same.
+    assert excel_export.format_limit(0.125, False) == "0,13"
+    assert excel_export.format_limit(-0.004, False) == "0"
+    assert excel_export.format_limit(2.5, True) == "$ 2,5"
+    assert excel_export.format_limit(1e21, False) == "1.000.000.000.000.000.000.000"
+
+
+def test_bars_skip_a_column_without_positive_values():
+    resumen = pd.DataFrame({"Vendedor": ["A", "B"], "Saldo": [-50_000.0, 0.0]})
+    assert _rules(_summary_book({"kind": "bars"}, resumen)["Resumen"]) == {}
+    # The scale still colors them (it has no zero).
+    assert list(_rules(_summary_book({"kind": "scale"}, resumen)["Resumen"])) == ["B2:B3"]
+
+
+def test_traffic_legend_sits_under_the_summary_and_the_cross_table():
+    fmt = {"kind": "traffic", "low": 100.0, "high": 250.0, "highIsRed": True}
+    legend = "Semáforo: Rojo desde $ 250 · verde por debajo de $ 100 · amarillo entre ambos"
+    assert legend in _rows(_summary_book(fmt)["Resumen"])
+    wb = load_workbook(io.BytesIO(build_export_workbook(
+        _datos(),
+        pivot=_pivot_frame(),
+        pivot_meta={"columns_by": "Zona", "value_column": "Saldo", "agg": "sum", "money": True,
+                    "total_label": "Total general", "format": fmt},
+    )))
+    values = _rows(wb["Tabla cruzada"])
+    assert values[values.index("Total general") + 1] == legend
+    # Bars and the scale write no line (their colors carry no limits).
+    assert not any(str(v).startswith("Semáforo") for v in _rows(_summary_book({"kind": "bars"})["Resumen"]))

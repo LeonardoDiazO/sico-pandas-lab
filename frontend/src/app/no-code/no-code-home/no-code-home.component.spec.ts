@@ -170,6 +170,22 @@ describe('NoCodeHomeComponent "Descargar Excel"', () => {
     expect(save).toHaveBeenCalled();
   });
 
+  it('sends the «Resaltar» of the table armed in the builder (13-3)', () => {
+    const dataset = new DatasetService();
+    const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset, board());
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    const format = { kind: 'traffic' as const, low: 1, high: 10, highIsRed: true };
+    (c as unknown as { builder: unknown }).builder = {
+      exportSelection: { groupColumns: ['a'], columnsBy: null, valueColumn: 'Total', agg: 'sum', format },
+    };
+    spyOn(c as unknown as { saveBlob: () => void }, 'saveBlob');
+
+    c.downloadExcel();
+    const req = http.expectOne((r) => r.url.endsWith('/export-excel'));
+    expect(req.request.body.format).toEqual(format);
+    req.flush(new Blob(['xlsx']));
+  });
+
   it('a server error is shown next to the button, which then offers to retry', async () => {
     const dataset = new DatasetService();
     const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset, board());

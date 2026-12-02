@@ -186,6 +186,65 @@ tarjetas de tendencia por mes del paso 3 y las notas no abren filas. Con
 **Presentar**, la ventana se abre encima y **Esc** la cierra sin salir de la
 presentación.
 
+### Resaltar una tabla
+
+Para ver de un vistazo dónde está lo grande o lo preocupante, encima de la tabla
+de «Armar análisis» y de cada tabla fijada en Mi tablero está **Resaltar**:
+
+- **Ninguno**: la tabla como siempre.
+- **Barras**: una barra azul en cada cifra, desde 0 hasta la cifra más grande. Una
+  cifra en cero o negativa no lleva barra.
+- **Escala de color**: de azul muy claro (la cifra más baja) a azul más fuerte (la
+  más alta). Es de un solo color a propósito: dice «más» o «menos», no «bueno» o
+  «malo».
+- **Semáforo**: escribes un **Límite bajo** y un **Límite alto**, como en las
+  tablas: con puntos de miles y coma para los decimales (`10.000.000`, `1.234,5`);
+  el límite se aplica al salir del campo o con Enter. Con **Rojo para los
+  valores altos** marcado (así empieza: en cartera y gastos lo alto es la alerta),
+  lo que llega al límite alto o lo pasa sale en rojo, lo que está por debajo del
+  límite bajo en verde y lo de en medio en amarillo. Si lo desmarcas, se invierte
+  (lo alto en verde, lo bajo en rojo). Al elegir Semáforo se proponen dos límites
+  a un tercio y a dos tercios entre la cifra más baja y la más alta que se ven;
+  cámbialos por los que uses. Si falta uno, o lo que escribiste no es una cifra,
+  la tabla queda sin resaltar y se avisa «Escribe los dos límites del semáforo».
+  Si escribes el bajo mayor que el alto, se toman al revés; si los dos son
+  iguales no hay amarillo. Debajo de la tabla siempre sale una línea con los
+  límites, por ejemplo «Rojo desde $ 10.000.000 · verde por debajo de $ 1.000.000 ·
+  amarillo entre ambos», para que no dependa solo del color.
+
+Qué **no** se resalta, y por qué:
+
+- La columna de nombres, la fila y la columna **Total general**: son la suma de
+  lo demás y se comerían la escala. (En una tabla por meses sin «Columnas por»,
+  la columna Total general es la cifra de cada mes y esa sí se resalta; la fila
+  Total general no.)
+- **% del total**, **% acumulado** y **80/20**: ya dicen cuánto pesa cada fila.
+- **Otros (12)** y **Antes de …**: juntan muchos grupos; tampoco cuentan para la
+  cifra más baja o la más alta. **(sin fecha)** sí se resalta.
+- Las celdas vacías o con texto.
+
+En una tabla cruzada con «Columnas por» toda la tabla usa una sola escala (como
+seleccionar el rango en Excel); con varios valores lado a lado cada columna tiene
+la suya, porque son medidas distintas. El **semáforo** es la excepción: sus dos
+límites son los mismos para todas las columnas, así que con varios valores úsalo
+solo si se miden igual (por ejemplo, todas las edades de la cartera en pesos). La
+línea del semáforo lleva «$» solo si todas las cifras resaltadas son pesos.
+
+En «Armar análisis», **Resaltar** se conserva al cambiar los filtros, pero vuelve
+a Ninguno cuando armas otro análisis o cambias de archivo. Al fijar la tabla en
+Mi tablero el resaltado viaja con ella si la fijas **como tabla**; fijada como
+gráfica no lo lleva (las gráficas no se resaltan).
+
+El resaltado se guarda con la pieza del tablero y se recalcula cuando cambias los
+filtros. En el **PDF**, la **imagen** y **Presentar** salen los colores y la línea
+del semáforo, pero no el selector. En **Excel** va como formato condicional de
+Excel (Inicio → Formato condicional → Administrar reglas), sobre las mismas
+celdas: si cambias una cifra en Excel, el color o la barra cambian con ella. La
+línea del semáforo va debajo de la tabla, en la misma hoja, para que se entienda
+aunque solo se abra o se reenvíe esa hoja; en la descarga de «Armar análisis»
+también queda en la hoja *Filtros*. Las
+hojas *Datos* y *Detalle*, las gráficas, las cifras y las notas no se resaltan.
+
 ### El cuadre al peso
 
 Debajo de cada tarjeta del paso 3, de cada tabla o gráfica que armes y de cada

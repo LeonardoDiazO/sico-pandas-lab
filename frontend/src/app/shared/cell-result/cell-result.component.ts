@@ -2,6 +2,7 @@ import { Component, EventEmitter, HostListener, Input, Output } from '@angular/c
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 
 import { CellResult } from '../../models/api.models';
+import { formatLegend, formatTableHtml, normalizeTableFormat, TableFormat, tableValues } from '../table-format/table-format';
 
 type ExpandedView = 'table' | 'chart' | null;
 
@@ -50,11 +51,18 @@ export class CellResultComponent {
   // and headers are ignored) instead of opening the full table.
   @Input() clickable = false;
   @Output() cellClick = new EventEmitter<TableCellClick>();
+  // «Resaltar» (13-3): barras, semáforo o escala sobre las celdas de valor,
+  // dibujado aquí (el HTML del backend no cambia). `crossTable`: tabla con
+  // «Columnas por», una sola escala para todo el cuerpo.
+  @Input() tableFormat: TableFormat | null | undefined = null;
+  @Input() crossTable = false;
 
   expanded: ExpandedView = null;
 
   private htmlKey: string | null = null;
   private htmlValue: SafeHtml | null = null;
+  private legendKey: string | null = null;
+  private legendValue: string | null = null;
 
   constructor(private sanitizer: DomSanitizer) {}
 
@@ -66,12 +74,35 @@ export class CellResultComponent {
     if (!html) {
       return null;
     }
-    const key = (this.alignCells ? '1' : '0') + html;
+    const format = normalizeTableFormat(this.tableFormat);
+    const key = `${this.alignCells ? '1' : '0'}${this.crossTable ? '1' : '0'}${JSON.stringify(format)}|${html}`;
     if (key !== this.htmlKey) {
       this.htmlKey = key;
-      this.htmlValue = this.sanitizer.bypassSecurityTrustHtml(this.alignCells ? markTextCells(html) : html);
+      const aligned = this.alignCells ? markTextCells(html) : html;
+      const shown = format ? formatTableHtml(aligned, format, this.formatOptions) : aligned;
+      this.htmlValue = this.sanitizer.bypassSecurityTrustHtml(shown);
     }
     return this.htmlValue;
+  }
+
+  private get formatOptions(): { totalLabel: string | null; crossTable: boolean } {
+    const totalLabel = (this.result as { totalLabel?: string } | null)?.totalLabel ?? null;
+    return { totalLabel, crossTable: this.crossTable };
+  }
+
+  /** La línea bajo un semáforo con sus límites (el color nunca va solo). */
+  get legend(): string | null {
+    const html = this.result?.result_html;
+    const format = normalizeTableFormat(this.tableFormat);
+    if (!html || format?.kind !== 'traffic') {
+      return null;
+    }
+    const key = `${JSON.stringify(format)}${this.crossTable ? '1' : '0'}|${html}`;
+    if (key !== this.legendKey) {
+      this.legendKey = key;
+      this.legendValue = formatLegend(format, tableValues(html, this.formatOptions).money);
+    }
+    return this.legendValue;
   }
 
   // Inline SVG (not an <img src="data:image/png;base64,...">) - user

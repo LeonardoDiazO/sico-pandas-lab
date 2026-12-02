@@ -20,6 +20,7 @@ import { ManualFiltersComponent } from './manual-filters/manual-filters.componen
 import { NoCodeChartComponent } from './no-code-chart/no-code-chart.component';
 import { NoCodeTableComponent } from './no-code-table/no-code-table.component';
 import { SavedQueriesComponent } from './saved-queries/saved-queries.component';
+import { TableFormatPickerComponent } from './table-format/table-format-picker.component';
 
 @NgModule({
   declarations: [
@@ -40,6 +41,7 @@ import { SavedQueriesComponent } from './saved-queries/saved-queries.component';
     DashboardBoardComponent,
     DetailRowsDialogComponent,
     CuadreLineComponent,
+    TableFormatPickerComponent,
   ],
   imports: [CommonModule, FormsModule, MonacoEditorModule],
   exports: [
@@ -60,6 +62,7 @@ import { SavedQueriesComponent } from './saved-queries/saved-queries.component';
     DashboardBoardComponent,
     DetailRowsDialogComponent,
     CuadreLineComponent,
+    TableFormatPickerComponent,
     CommonModule,
     FormsModule,
   ],

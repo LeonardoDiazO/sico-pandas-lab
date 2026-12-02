@@ -1,0 +1,45 @@
+<div class="tf-picker" role="group" aria-label="Resaltar la tabla">
+  <label class="tf-field" [attr.for]="id + '-kind'">
+    <span>Resaltar</span>
+    <select [id]="id + '-kind'" [ngModel]="kind" (ngModelChange)="onKind($event)">
+      @for (k of kinds; track k.label) {
+        <option [ngValue]="k.value">{{ k.label }}</option>
+      }
+    </select>
+  </label>
+  @if (isTraffic) {
+    <label class="tf-field" [attr.for]="id + '-low'">
+      <span>Límite bajo</span>
+      <input
+        #lowInput
+        [id]="id + '-low'"
+        type="text"
+        inputmode="decimal"
+        class="tf-limit"
+        placeholder="Ej.: 10.000.000"
+        [value]="limitText('low')"
+        (change)="onLimit('low', lowInput.value); lowInput.value = limitText('low')"
+      />
+    </label>
+    <label class="tf-field" [attr.for]="id + '-high'">
+      <span>Límite alto</span>
+      <input
+        #highInput
+        [id]="id + '-high'"
+        type="text"
+        inputmode="decimal"
+        class="tf-limit"
+        placeholder="Ej.: 10.000.000"
+        [value]="limitText('high')"
+        (change)="onLimit('high', highInput.value); highInput.value = limitText('high')"
+      />
+    </label>
+    <label class="tf-check">
+      <input type="checkbox" [ngModel]="highIsRed" (ngModelChange)="onHighIsRed($event)" />
+      Rojo para los valores altos
+    </label>
+    @if (incomplete) {
+      <p class="tf-warning" role="status">{{ incompleteMessage }}</p>
+    }
+  }
+</div>

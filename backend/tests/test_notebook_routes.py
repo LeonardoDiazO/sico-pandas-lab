@@ -2130,3 +2130,238 @@ def test_pop_cuadre_strips_the_line_even_with_an_error_and_rounds_half_up():
     assert _pop_cuadre(broken) is None and broken['stdout'] == ''
     assert _round_once(2.5, 0) == 3 and _round_once(0.125, 2) == 0.13
     assert _round_once(float('nan'), 0) is None
+
+
+# --- "Resaltar" de las tablas (historia 13-3) ---------------------------------
+
+
+def _cf(ws):
+    return {str(r.sqref): [rule.type for rule in r.rules] for r in ws.conditional_formatting}
+
+
+def _export(client, **payload):
+    return client.post("/api/notebook/export-excel", json={"variable": "df", "moneyColumns": ["Saldo"], **payload})
+
+
+def test_export_excel_format_bars_on_summary_and_scale_on_cross_table(client):
+    from openpyxl import load_workbook
+    from openpyxl.utils import get_column_letter
+
+    _upload_cartera(client)
+    summary = _export(client, groupColumns=["Nombre vendedor"], valueColumn="Saldo", agg="sum", topN=5,
+                      format={"kind": "bars"})
+    assert summary.status_code == 200
+    resumen = load_workbook(io.BytesIO(summary.data))["Resumen"]
+    # Top 5 on rows 2-6; "Otros (20)" (row 7), the totals and % columns stay out.
+    assert resumen.cell(row=7, column=1).value == "Otros (20)"
+    assert _cf(resumen) == {"B2:B6": ["dataBar"]}
+    cross = _export(client, groupColumns=["Nombre vendedor"], columnsBy="Zona", valueColumn="Saldo", agg="sum",
+                    topN=5, format={"kind": "scale"})
+    ws = load_workbook(io.BytesIO(cross.data))["Tabla cruzada"]
+    header = [c.value for c in ws[1]]
+    rules = _cf(ws)
+    assert len(rules) == 1  # one range for the whole body
+    (sqref,) = rules
+    letters = {part.split(":")[0].rstrip("0123456789") for part in sqref.split()}
+    excluded = {
+        get_column_letter(i + 1)
+        for i, h in enumerate(header)
+        if h in ("Total general", "% del total", "% acumulado") or str(h).startswith("Otros (")
+    }
+    assert letters and not (letters & excluded) and "A" not in letters
+    assert _cf_rows(sqref) and not (_cf_rows(sqref) & _folded_rows(ws))  # never the Otros / totals rows
+
+
+def _cf_rows(sqref):
+    """Every row number a sqref ("B2:D6 F2") covers."""
+    import re as _re
+
+    rows = set()
+    for part in sqref.split():
+        numbers = [int(n) for n in _re.findall(r"\d+", part)]
+        rows.update(range(numbers[0], numbers[-1] + 1))
+    return rows
+
+
+def _folded_rows(ws):
+    """Rows of the "Otros (k)" / "Antes de ..." / totals labels in column A."""
+    return {
+        cell.row for (cell,) in ws.iter_rows(min_col=1, max_col=1)
+        if str(cell.value or "").startswith(("Otros (", "Antes de ", "Total general"))
+    }
+
+
+def _cf_columns(sqref):
+    return {part.split(":")[0].rstrip("0123456789") for part in sqref.split()}
+
+
+def test_export_excel_traffic_light_on_a_cross_table_writes_its_legend_under_the_table_too(client):
+    from openpyxl import load_workbook
+
+    _upload_cartera(client)
+    response = _export(client, groupColumns=["Nombre vendedor"], columnsBy="Zona", valueColumn="Saldo", agg="sum",
+                       topN=5, format={"kind": "traffic", "low": 2_000, "high": 50_000, "highIsRed": True})
+    assert response.status_code == 200
+    wb = load_workbook(io.BytesIO(response.data))
+    ws = wb["Tabla cruzada"]
+    rules = list(ws.conditional_formatting)
+    assert len(rules) == 1  # one range for the whole body
+    assert [r.operator for r in rules[0].rules] == ["greaterThanOrEqual", "lessThan", "between"]
+    assert not (_cf_rows(str(rules[0].sqref)) & _folded_rows(ws))
+    legend = "Rojo desde $ 50.000 · verde por debajo de $ 2.000 · amarillo entre ambos"
+    assert f"Semáforo de la tabla: {legend}." in [row[0].value for row in wb["Filtros"].iter_rows()]
+    # Under the totals row of the same sheet: whoever opens only this sheet reads the limits.
+    column_a = [row[0].value for row in ws.iter_rows()]
+    total_at = column_a.index("Total general")
+    assert column_a[total_at + 1] == f"Semáforo: {legend}"
+
+
+def test_export_excel_traffic_light_with_several_values_reads_pesos_only_when_all_are(client):
+    from openpyxl import load_workbook
+
+    buf = io.BytesIO()
+    pd.DataFrame({
+        "Grupo": ["A", "B", "C", "A"], "Saldo": [10.0, 20.0, 30.0, 5.0], "Cantidad": [1, 2, 3, 4],
+    }).to_excel(buf, index=False)
+    buf.seek(0)
+    client.post("/api/notebook/upload-excel", data={"file": (buf, "v.xlsx")}, content_type="multipart/form-data")
+    response = _export(client, groupColumns=["Grupo"], values=["Saldo", "Cantidad"], agg="sum",
+                       format={"kind": "traffic", "low": 2, "high": 20})
+    assert response.status_code == 200
+    wb = load_workbook(io.BytesIO(response.data))
+    legend = "Rojo desde 20 · verde por debajo de 2 · amarillo entre ambos"
+    assert f"Semáforo de la tabla: {legend}." in [row[0].value for row in wb["Filtros"].iter_rows()]
+    sheet = next(ws for ws in wb.worksheets if list(ws.conditional_formatting))
+    assert f"Semáforo: {legend}" in [row[0].value for row in sheet.iter_rows()]
+    assert len(list(sheet.conditional_formatting)) == 2  # one rule per value column
+
+
+def test_export_excel_traffic_light_swaps_limits_and_writes_its_legend(client):
+    from openpyxl import load_workbook
+
+    _upload_cartera(client)
+    response = _export(client, groupColumns=["Nombre vendedor"], valueColumn="Saldo", agg="sum", topN=5,
+                       format={"kind": "traffic", "low": 10_000_000, "high": 1_000_000, "highIsRed": True})
+    assert response.status_code == 200
+    wb = load_workbook(io.BytesIO(response.data))
+    rules = next(iter(wb["Resumen"].conditional_formatting)).rules
+    assert [(r.operator, r.formula) for r in rules] == [
+        ("greaterThanOrEqual", ["10000000.0"]), ("lessThan", ["1000000.0"]), ("between", ["1000000.0", "10000000.0"])
+    ]
+    filtros = [row[0].value for row in wb["Filtros"].iter_rows()]
+    assert (
+        "Semáforo de la tabla: Rojo desde $ 10.000.000 · verde por debajo de $ 1.000.000 · amarillo entre ambos."
+        in filtros
+    )
+
+
+def test_export_excel_invalid_format_is_a_400_in_plain_words(client):
+    _upload_cartera(client, 10)
+    base = {"groupColumns": ["Nombre vendedor"], "valueColumn": "Saldo", "agg": "sum"}
+    for bad in (
+        {"kind": "glitter"},
+        "bars",
+        {"kind": "traffic", "low": "1", "high": 2},
+        {"kind": "traffic", "low": 1},
+        {"kind": "traffic", "low": 1, "high": 2, "highIsRed": "sí"},
+        {"kind": "traffic", "low": True, "high": 2},
+        {"kind": "traffic", "low": 10 ** 400, "high": 2},  # too big for a float: 400, never a 500
+    ):
+        response = _export(client, **base, format=bad)
+        assert response.status_code == 400, bad
+        assert response.get_json()["message"] == "El formato de la tabla no es válido."
+    for raw in ("NaN", "Infinity"):
+        body = (
+            '{"variable": "df", "groupColumns": ["Nombre vendedor"], "valueColumn": "Saldo", '
+            '"format": {"kind": "traffic", "low": ' + raw + ', "high": 2}}'
+        )
+        response = client.post("/api/notebook/export-excel", data=body, content_type="application/json")
+        assert response.status_code == 400, raw
+    # Bars and the scale have no limits: stray ones are ignored, like the screen does.
+    assert _export(client, **base, format={"kind": "bars", "low": "x"}).status_code == 200
+
+
+def test_export_board_table_piece_keeps_its_format_and_bad_ones_name_the_piece(client):
+    from openpyxl import load_workbook
+
+    _upload_cartera(client)
+    table = {"kind": "table", "title": "Tabla", "groupColumns": ["Nombre vendedor"], "columnsBy": None,
+             "valueColumn": "Saldo", "agg": "sum", "showPercent": True, "topN": 5, "chart": "pareto",
+             "format": {"kind": "traffic", "low": 50_000, "high": 100_000, "highIsRed": False}}
+    chart = {**table, "kind": "chart", "title": "Gráfica", "format": {"kind": "bars"}}
+    response = _export(client, pieces=[table, chart])
+    assert response.status_code == 200
+    ws = load_workbook(io.BytesIO(response.data))["Tablero"]
+    assert len(list(ws.conditional_formatting)) == 1  # the chart piece never gets one
+    assert "Verde desde $ 100.000 · rojo por debajo de $ 50.000 · amarillo entre ambos" in [
+        row[0].value for row in ws.iter_rows()
+    ]
+    bad = _export(client, pieces=[{"kind": "note", "title": "n", "text": ""}, {**table, "format": {"kind": "x"}}])
+    assert bad.status_code == 400
+    assert bad.get_json()["message"] == "El formato de la tabla de la pieza 2 no es válido."
+
+
+def test_export_excel_format_with_quotes_and_spaces_in_the_column_names(client):
+    from openpyxl import load_workbook
+
+    label = "Ven'de dor " + '"X"'
+    value = "Sal do 'neto'"
+    buf = io.BytesIO()
+    pd.DataFrame({label: ["A", "B", "C"], value: [5.0, -2.0, 9.0]}).to_excel(buf, index=False)
+    buf.seek(0)
+    client.post("/api/notebook/upload-excel", data={"file": (buf, "q.xlsx")}, content_type="multipart/form-data")
+    response = client.post("/api/notebook/export-excel", json={
+        "variable": "df", "groupColumns": [label], "valueColumn": value, "agg": "sum",
+        "format": {"kind": "scale"},
+    })
+    assert response.status_code == 200
+    rules = _cf(load_workbook(io.BytesIO(response.data))["Resumen"])
+    assert list(rules.values()) == [["colorScale"]]
+
+
+@pytest.mark.parametrize("name, rows, columns_by, value", [
+    ("cxc_rptvzd_ADMON.xls", "Nombre vendedor", "Zona", "Saldo"),
+    ("est_proveedorvdart_admon.xls", "Vendedor Descripcion", "Proveedor Descripcion", "Venta Neta"),
+])
+def test_export_excel_format_with_the_real_reports(client, name, rows, columns_by, value):
+    """Two different real reports (optional: SICO_TEST_FILES=<folder>)."""
+    import os
+
+    from openpyxl import load_workbook
+    from openpyxl.utils import get_column_letter
+
+    folder = os.environ.get("SICO_TEST_FILES", "")
+    path = os.path.join(folder, name)
+    if not folder or not os.path.exists(path):
+        pytest.skip("Archivos reales de prueba no disponibles (SICO_TEST_FILES).")
+    with open(path, "rb") as fh:
+        data = client.post("/api/notebook/upload-excel", data={"file": (fh, name)},
+                           content_type="multipart/form-data").get_json()["data"]
+    if data.get("needsSheetSelection"):
+        first = data["sheets"][0]["name"]
+        data = client.post("/api/notebook/select-sheets", json={"sheets": [first]}).get_json()["data"]
+    if not data.get("bound"):
+        client.post("/api/notebook/confirm-excel-cleanup", json={"excludeColumns": []})
+    for fmt, sheet, extra in (
+        ({"kind": "bars"}, "Resumen", {}),
+        ({"kind": "scale"}, "Tabla cruzada", {"columnsBy": columns_by}),
+        ({"kind": "traffic", "low": 1_000_000, "high": 10_000_000}, "Resumen", {}),
+    ):
+        response = client.post("/api/notebook/export-excel", json={
+            "variable": "df", "groupColumns": [rows], "valueColumn": value, "agg": "sum", "topN": 5,
+            "format": fmt, **extra,
+        })
+        assert response.status_code == 200, (name, fmt)
+        ws = load_workbook(io.BytesIO(response.data))[sheet]
+        ranges = list(ws.conditional_formatting)
+        assert ranges, (name, fmt)
+        header = [c.value for c in ws[1]]
+        excluded = {
+            get_column_letter(i + 1) for i, h in enumerate(header)
+            if h in ("% del total", "% acumulado", "80/20") or str(h).startswith("Otros (")
+            or (h == "Total general" and sheet == "Tabla cruzada")
+        }
+        for r in ranges:
+            letters, covered = _cf_columns(str(r.sqref)), _cf_rows(str(r.sqref))
+            assert "A" not in letters and not (letters & excluded), (name, fmt, r.sqref)
+            assert not (covered & _folded_rows(ws)), (name, fmt, r.sqref)

@@ -26,6 +26,7 @@ import { looksLikeMoney, moneyColumnsChanged } from '../money-format';
 import { ExcelProfileState } from '../no-code-chart/no-code-chart.component';
 import { AGG_OPTIONS } from '../no-code-table/no-code-table.component';
 import { formatPct, toNumber } from '../pareto-data';
+import { normalizeTableFormat, TableFormat } from '../table-format/table-format';
 
 /** Charts drawn in the browser (Chart.js) from the result's records. */
 type CanvasChart = ChartView;
@@ -86,6 +87,9 @@ export interface BuilderSelection {
   topN: number | null;
   dateColumns: string[];
   values: string[] | null;
+  // «Resaltar» de la tabla (13-3), listo para el Excel (null = sin resaltar
+  // o semáforo incompleto).
+  format: TableFormat | null;
 }
 
 export interface BuilderCard {
@@ -135,6 +139,9 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
   topN: number | null = DEFAULT_TOP_N;
   chart: BuilderChart = 'auto';
   scatterX: string | null = null;
+  // «Resaltar» de la tabla en pantalla (13-3): no pide «Armar análisis» de
+  // nuevo; se reinicia al armar otra selección.
+  tableFormat: TableFormat | null = null;
 
   readonly aggOptions = AGG_OPTIONS;
   readonly topNOptions = TOP_N_OPTIONS;
@@ -453,6 +460,9 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
     if (!params || this.buildBlockedReason || this.loading) {
       return;
     }
+    if (JSON.stringify(params) !== JSON.stringify(this.requested)) {
+      this.tableFormat = null;
+    }
     this.run(params);
   }
 
@@ -598,6 +608,7 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
     this.extraValues = [];
     this.scatterX = null;
     this.chart = 'auto';
+    this.tableFormat = null;
   }
 
   // --- result views -------------------------------------------------------
@@ -815,7 +826,9 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
     if (!selection || this.pinBlockedReason) {
       return;
     }
-    this.pin.emit({ kind, title: this.resultTitle, selection });
+    // Solo la tabla se lleva el «Resaltar» (una gráfica no lo usa).
+    const withFormat = kind === 'table' && this.tableFormat ? { ...selection, format: { ...this.tableFormat } } : selection;
+    this.pin.emit({ kind, title: this.resultTitle, selection: withFormat });
   }
 
   /** A figure: the total (group null) or one group's value (a KPI card). */
@@ -843,6 +856,7 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
       topN: p.topN,
       dateColumns: this.dateColumns,
       values: p.values,
+      format: normalizeTableFormat(this.tableFormat),
     };
   }
 }

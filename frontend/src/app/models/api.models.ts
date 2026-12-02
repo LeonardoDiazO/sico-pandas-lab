@@ -1,3 +1,5 @@
+import type { TableFormat } from '../shared/table-format/table-format';
+
 // Mirror of the backend ApiResponse envelope (shared SICO contract).
 export interface ApiResponse<T> {
   message: string;
@@ -425,6 +427,8 @@ export interface ExcelExportRequest {
   dateColumns?: string[];
   // Several values side by side (one column each).
   values?: string[] | null;
+  // «Resaltar» de la tabla (13-3): formato condicional nativo en el Excel.
+  format?: TableFormat | null;
   // "Mi tablero": every pinned piece, in the canvas's reading order. When
   // present the download is the board (sheets Tablero, Datos, Filtros).
   pieces?: BoardExportPiece[];
@@ -449,6 +453,8 @@ export interface BoardExportPiece {
   dateColumns?: string[];
   // Several values side by side (one column each).
   values?: string[] | null;
+  // Pieza tabla: «Resaltar» (13-3).
+  format?: TableFormat | null;
 }
 
 // User feedback (replaces the removed deterministic/hardcoded comparison

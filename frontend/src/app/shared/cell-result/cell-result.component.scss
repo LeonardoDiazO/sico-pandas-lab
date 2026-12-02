@@ -293,3 +293,13 @@
     box-shadow: inset 0 0 0 1px var(--brand-soft-border);
   }
 }
+
+// «Resaltar» con semáforo (13-3): la leyenda de los límites, en su propia
+// línea bajo la tabla (no se funde con la línea de cuadre).
+.tf-legend {
+  flex: none;
+  margin: 4px 0 0;
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--ink-muted);
+}

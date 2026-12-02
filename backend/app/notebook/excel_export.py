@@ -36,6 +36,7 @@ from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.chart import BarChart, DoughnutChart, LineChart, Reference
+from openpyxl.formatting.rule import CellIsRule, ColorScaleRule, DataBarRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
@@ -137,6 +138,167 @@ class _Styles:
         self.total_font = Font(bold=True)
         self.note_font = Font(italic=True, color="595959")
         self.title_font = Font(bold=True, size=13)
+
+
+# --- "Resaltar" (historia 13-3) ------------------------------------------
+# The same cells and colors as the screen (frontend/src/app/shared/
+# table-format/table-format.ts) - keep both in sync.
+BAR_COLOR = "5B9BD5"
+SCALE_MIN_COLOR = "F7FBFF"
+SCALE_MAX_COLOR = "6BAED6"
+TRAFFIC_COLORS = {
+    "red": ("FFC7CE", "9C0006"),
+    "yellow": ("FFEB9C", "9C5700"),
+    "green": ("C6EFCE", "006100"),
+}
+_NOT_HIGHLIGHTED = PERCENT_COLUMNS + ("80/20",)
+_OTHERS_LABEL = re.compile(r"^Otros \(\d+\)$")
+_BEFORE_LABEL = re.compile(r"^Antes de ")
+
+
+def _folded(label):
+    """"Otros (k)" and "Antes de ..." gather many groups: never highlighted
+    and never part of the min/max (they would flatten the scale)."""
+    text = str(label)
+    return bool(_OTHERS_LABEL.match(text) or _BEFORE_LABEL.match(text))
+
+
+def format_limit(value, money):
+    """"10.000.000" / "1.234,5"; in pesos "$ 10.000.000" (like the tables)."""
+    value = float(value)
+    # Half-up, like the screen's Math.round (round() is half-even: 0.125
+    # would read "0,12" here and "0,13" on screen).
+    # (From 1e15 on there are no decimals to round and x100 would lose precision.)
+    rounded = abs(value) if abs(value) >= 1e15 else math.floor(abs(value) * 100 + 0.5) / 100
+    if rounded.is_integer():
+        text = f"{int(rounded):,}".replace(",", ".")
+    else:
+        integer, decimals = f"{rounded:,.2f}".split(".")
+        text = integer.replace(",", ".") + "," + decimals.rstrip("0")
+    text = ("-" if value < 0 and rounded else "") + text
+    return f"$ {text}" if money else text
+
+
+def traffic_legend(fmt, money):
+    """The line under a traffic light (the color never goes alone)."""
+    high = format_limit(fmt["high"], money)
+    low = format_limit(fmt["low"], money)
+    if fmt.get("highIsRed", True):
+        return f"Rojo desde {high} · verde por debajo de {low} · amarillo entre ambos"
+    return f"Verde desde {high} · rojo por debajo de {low} · amarillo entre ambos"
+
+
+def _legend_row(ws, fmt, money, styles):
+    """The traffic light's limits right under the table (the color never
+    goes alone, even when only this sheet is opened or forwarded)."""
+    if not fmt or fmt.get("kind") != "traffic":
+        return
+    cell = _text_cell(ws, f"Semáforo: {traffic_legend(fmt, money)}")
+    cell.font = styles.note_font
+    ws.append([cell])
+
+
+def _ranges(column, rows):
+    """["B2:B5", "B7"] - the contiguous runs of `rows` in one column."""
+    letter = get_column_letter(column)
+    runs = []
+    for row in sorted(rows):
+        if runs and row == runs[-1][1] + 1:
+            runs[-1][1] = row
+        else:
+            runs.append([row, row])
+    return [f"{letter}{a}" if a == b else f"{letter}{a}:{letter}{b}" for a, b in runs]
+
+
+def _highlight_cells(frame, total_label):
+    """{column position (0-based): [body row positions]} of the cells the
+    screen highlights: numeric values only - never the row label, the
+    percentages / 80/20, "Otros (k)" / "Antes de ..." rows and columns, nor
+    the "Total general" column (unless it is the only value: rows by month)."""
+    names = [str(c) for c in frame.columns]
+    value_columns = [i for i, n in enumerate(names) if i > 0 and n not in _NOT_HIGHLIGHTED and not _folded(n)]
+    if [names[i] for i in value_columns] != [total_label]:
+        value_columns = [i for i in value_columns if names[i] != total_label]
+    labels = [frame.iloc[r, 0] for r in range(len(frame))] if names else []
+    cells = {}
+    for column in value_columns:
+        rows = []
+        for r, label in enumerate(labels):
+            if _folded(label):
+                continue
+            value = _plain(frame.iloc[r, column])
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                rows.append(r)
+        if rows:
+            cells[column] = rows
+    return cells
+
+
+def _conditional_format(ws, fmt, header_row, frame, total_label, whole_body):
+    """Native conditional formatting over the table body written right
+    under `header_row` (`frame` = the body only, no totals row). One rule
+    for the whole body of a cross table with "Columnas por" (like selecting
+    the range in Excel); one per column otherwise (different measures).
+    Returns how many ranges got rules."""
+    if not fmt or frame is None or not len(frame):
+        return 0
+    cells = _highlight_cells(frame, total_label)
+    if not cells:
+        return 0
+
+    def positive(items):
+        return any(_plain(frame.iloc[r, c]) > 0 for c, rows in items for r in rows)
+
+    # A bar runs from 0 to the maximum: a range without a positive value
+    # has no bar at all on screen, so it gets no rule (Excel would draw one
+    # whose end is below its start).
+    bars = fmt.get("kind") == "bars"
+    if bars and whole_body and not positive(cells.items()):
+        return 0
+    groups = []
+    for column, rows in cells.items():
+        if bars and not whole_body and not positive([(column, rows)]):
+            continue
+        ranges = _ranges(column + 1, [header_row + 1 + r for r in rows])
+        if whole_body and groups:
+            groups[0].extend(ranges)
+        else:
+            groups.append(list(ranges))
+    if not groups:
+        return 0
+    for ranges in groups:
+        sqref = " ".join(ranges)
+        for rule in _format_rules(fmt):
+            ws.conditional_formatting.add(sqref, rule)
+    return len(groups)
+
+
+def _fill(color):
+    return PatternFill(start_color=color, end_color=color, fill_type="solid")
+
+
+def _format_rules(fmt):
+    kind = fmt.get("kind")
+    if kind == "bars":
+        # From 0 to the maximum: a value <= 0 gets no bar (minLength 0, like
+        # the screen: the bar is value / max of the cell's width).
+        return [DataBarRule(start_type="num", start_value=0, end_type="max", color=BAR_COLOR, minLength=0, maxLength=100)]
+    if kind == "scale":
+        return [ColorScaleRule(start_type="min", start_color=SCALE_MIN_COLOR, end_type="max", end_color=SCALE_MAX_COLOR)]
+    if kind != "traffic":
+        return []
+    low, high = fmt["low"], fmt["high"]
+    high_color, low_color = ("red", "green") if fmt.get("highIsRed", True) else ("green", "red")
+
+    def rule(color, operator, formula, stop):
+        fill, text = TRAFFIC_COLORS[color]
+        return CellIsRule(operator=operator, formula=formula, fill=_fill(fill), font=Font(color=text), stopIfTrue=stop)
+
+    return [
+        rule(high_color, "greaterThanOrEqual", [repr(float(high))], True),
+        rule(low_color, "lessThan", [repr(float(low))], True),
+        rule("yellow", "between", [repr(float(low)), repr(float(high))], False),
+    ]
 
 
 def _plain(value):
@@ -446,7 +608,8 @@ def _pivot_sheet(wb, pivot, meta, styles, used):
         money = {str(c) for c in meta["money_columns"]} & set(value_names)
     else:
         money = set(value_names) if meta.get("money") else set()
-    _write_frame(ws, body, styles, money)
+    header_row = _write_frame(ws, body, styles, money)
+    _conditional_format(ws, meta.get("format"), header_row, body, total_label, bool(columns_by))
     if len(totals):
         row = []
         for name, raw in zip(pivot.columns, totals.iloc[0]):
@@ -465,6 +628,7 @@ def _pivot_sheet(wb, pivot, meta, styles, used):
             cell.border = Border(top=Side(style="thin", color="000000"))
             row.append(cell)
         ws.append(row)
+    _legend_row(ws, meta.get("format"), bool(meta.get("money")), styles)
     _cuadre_rows(ws, meta.get("cuadre"), styles, bool(meta.get("money")))
 
     n = len(body)
@@ -551,11 +715,13 @@ def build_export_workbook(
         agg = resumen_meta.get("agg", "sum")
         resumen_money = money if agg != "count" else money - {value_column}
         ws = wb.create_sheet(safe_sheet_name("Resumen", used))
-        _write_frame(ws, resumen, styles, resumen_money, explicit_money=explicit_money)
+        header_row = _write_frame(ws, resumen, styles, resumen_money, explicit_money=explicit_money)
+        _conditional_format(ws, resumen_meta.get("format"), header_row, resumen, "Total general", False)
         _totals_row(ws, resumen, value_column, resumen_meta.get("overall"), agg, styles, resumen_money)
         fuera = resumen_meta.get("fuera")
         if fuera is not None and len(fuera):
             _out_of_ranking_rows(ws, fuera, value_column, styles, value_column in resumen_money)
+        _legend_row(ws, resumen_meta.get("format"), value_column in resumen_money, styles)
         _cuadre_rows(ws, resumen_meta.get("cuadre"), styles, value_column in resumen_money)
 
     if detalle is not None:
@@ -855,6 +1021,16 @@ def build_board_workbook(
                     note_cell.font = styles.note_font
                     out.append([note_cell])
                 header_row, body_rows = _board_table(out, frame, block, styles)
+                fmt = block.get("format") if block["kind"] == "table" else None
+                if fmt:
+                    _conditional_format(
+                        ws, fmt, header_row, frame.iloc[:body_rows], block.get("total_label", "Total general"),
+                        bool(block.get("pivot") and block.get("columns_by")),
+                    )
+                    if fmt.get("kind") == "traffic":
+                        legend = _text_cell(ws, traffic_legend(fmt, bool(block.get("money"))))
+                        legend.font = styles.note_font
+                        out.append([legend])
                 _board_cuadre(out, block, styles)
                 if block["kind"] == "chart":
                     chart = _board_chart(ws, frame, block, header_row, body_rows)

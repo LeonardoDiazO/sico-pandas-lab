@@ -32,7 +32,7 @@ from app.notebook.chart_builder import (
     money_columns,
     needs_cardinality_check,
 )
-from app.notebook.excel_export import MAX_DATA_ROWS, build_board_workbook, build_export_workbook
+from app.notebook.excel_export import MAX_DATA_ROWS, build_board_workbook, build_export_workbook, traffic_legend
 from app.notebook.chart_explanation import build_chart_explanation
 from app.notebook.nl_chart_interpreter import InterpreterUnavailableError, interpret_chart_request
 from app.notebook.semantic_classifier import ROLES as CLASSIFICATION_ROLES, classify_columns
@@ -752,6 +752,41 @@ def _top_n_value(payload):
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= _MAX_TOP_N:
         return False, None
     return True, value
+
+
+TABLE_FORMAT_KINDS = ("bars", "traffic", "scale")
+_INVALID_FORMAT_MESSAGE = "El formato de la tabla no es válido."
+
+
+def _finite_number(value):
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        # A JSON integer too big for a float (hundreds of digits).
+        return False
+
+
+def _table_format(raw):
+    """(ok, dict|None): the optional "Resaltar" of a table (historia 13-3).
+    None = sin resaltar. Kinds: bars, scale, traffic; a traffic light needs
+    both limits as finite numbers (low <= high: swapped when they come the
+    other way round) and an optional boolean `highIsRed` (default True)."""
+    if raw is None:
+        return True, None
+    if not isinstance(raw, dict) or raw.get("kind") not in TABLE_FORMAT_KINDS:
+        return False, None
+    if raw["kind"] != "traffic":
+        # Bars and the color scale have no limits: whatever else comes along
+        # is ignored (like the screen does).
+        return True, {"kind": raw["kind"]}
+    low, high = raw.get("low"), raw.get("high")
+    high_is_red = raw.get("highIsRed", True)
+    if not _finite_number(low) or not _finite_number(high) or not isinstance(high_is_red, bool):
+        return False, None
+    low, high = float(min(low, high)), float(max(low, high))
+    return True, {"kind": "traffic", "low": low, "high": high, "highIsRed": high_is_red}
 
 
 def _count_rows_source(variable):
@@ -1666,6 +1701,9 @@ def _valid_board_pieces(pieces, variable):
         top_ok, top_n = _top_n_value(piece)
         if not top_ok:
             return None, f"El número de filas a mostrar de la pieza {number} no es válido."
+        format_ok, table_format = _table_format(piece.get("format"))
+        if not format_ok:
+            return None, f"El formato de la tabla de la pieza {number} no es válido."
         group = piece.get("group")
         if group is not None and not isinstance(group, str):
             return None, f"La cifra de la pieza {number} no es válida."
@@ -1699,6 +1737,8 @@ def _valid_board_pieces(pieces, variable):
             "date_columns": piece_dates,
             # Several values side by side (None: one value).
             "values": values if piece["kind"] != "kpi" else None,
+            # "Resaltar": only a table piece carries it.
+            "format": table_format if piece["kind"] == "table" else None,
         })
     return clean, None
 
@@ -1798,6 +1838,7 @@ def _board_piece_blocks(pieces, frames, date_columns, money):
             "total_label": MARGIN_LABEL,
             "frame": frame,
             "cuadre": frames.get(_board_piece_cuadre(i)) if piece["kind"] != "kpi" else None,
+            "format": piece.get("format"),
         }
         if piece.get("values"):
             block.update(_values_money_meta(piece["values"], agg, money))
@@ -1955,11 +1996,14 @@ def export_excel():
     values_problem, values = _values_list(payload, columns_by)
     if values:
         value_column = values[0]
+    format_ok, table_format = _table_format(payload.get("format"))
 
     if not isinstance(variable, str) or not variable.strip():
         return api_response(message="Falta la variable del DataFrame.", success=False, status=400)
     if values_problem:
         return api_response(message=values_problem, success=False, status=400)
+    if not format_ok:
+        return api_response(message=_INVALID_FORMAT_MESSAGE, success=False, status=400)
     if not _valid_filters_list(filters):
         return api_response(message="Los filtros no son válidos.", success=False, status=400)
     if not _valid_columns_list(group_columns):
@@ -2066,6 +2110,7 @@ def export_excel():
             "overall": frames["_xl_overall"],
             "fuera": frames["_xl_fuera"],
             "cuadre": frames["_xl_cuadre"],
+            "format": table_format,
         }
     pivot_frame = frames["_xl_pivot"]
     pivot_meta = None
@@ -2078,6 +2123,7 @@ def export_excel():
             "money": pivot_agg != "count" and value_column in set(money),
             "total_label": MARGIN_LABEL,
             "cuadre": None if values else frames["_xl_cuadre"],
+            "format": table_format,
         }
         if values:
             pivot_meta.update(_values_money_meta(values, pivot_agg, set(money)))
@@ -2094,6 +2140,12 @@ def export_excel():
         info.append(f"Resumen: {AGG_LABELS[agg].lower()} de {value_column} por {', '.join(group_columns)}.")
     cap = _cap_notice(top_n) if pivot_meta else None
     info += ([cap] if cap else []) + notices
+    if table_format and table_format["kind"] == "traffic" and (pivot_meta or resumen_meta):
+        if pivot_meta:
+            legend_money = bool(pivot_meta.get("money"))
+        else:
+            legend_money = agg != "count" and value_column in set(money)
+        info.append(f"Semáforo de la tabla: {traffic_legend(table_format, legend_money)}.")
     if sort_column:
         info.append(f"Detalle ordenado por {sort_column} ({'menor a mayor' if ascending else 'mayor a menor'}).")
     info.append(

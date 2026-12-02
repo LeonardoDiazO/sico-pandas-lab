@@ -32,6 +32,57 @@ describe('CellResultComponent', () => {
   });
 });
 
+describe('CellResultComponent: «Resaltar»', () => {
+  const HTML =
+    '<table class="dataframe"><thead><tr><th>Vendedor</th><th>Saldo</th><th>% del total</th></tr></thead>' +
+    '<tbody><tr><th>Ana</th><td>$ 12.000.000</td><td>60,0 %</td></tr>' +
+    '<tr><th>Luis</th><td>$ 500.000</td><td>2,5 %</td></tr>' +
+    '<tr><th>Eva</th><td>$ 3.000.000</td><td>15,0 %</td></tr></tbody></table>';
+
+  function render(format: unknown) {
+    TestBed.configureTestingModule({ declarations: [CellResultComponent] });
+    const fixture = TestBed.createComponent(CellResultComponent);
+    fixture.componentInstance.result = { result_html: HTML, result_records: [] } as never;
+    fixture.componentInstance.alignCells = true;
+    fixture.componentInstance.tableFormat = format as never;
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  it('paints the value cells and writes the traffic-light legend under the table and in the full view', () => {
+    const fixture = render({ kind: 'traffic', low: 1_000_000, high: 10_000_000, highIsRed: true });
+    const host: HTMLElement = fixture.nativeElement;
+    const tds = host.querySelectorAll<HTMLElement>('.table-wrap tbody td');
+    expect(tds[0].style.backgroundColor).toBe('rgb(255, 199, 206)');
+    expect(tds[2].style.backgroundColor).toBe('rgb(198, 239, 206)');
+    expect(tds[4].style.backgroundColor).toBe('rgb(255, 235, 156)');
+    expect(tds[1].getAttribute('style')).toBeNull(); // % del total
+    expect(host.querySelector('.tf-legend')?.textContent).toBe(
+      'Rojo desde $ 10.000.000 · verde por debajo de $ 1.000.000 · amarillo entre ambos',
+    );
+    fixture.componentInstance.expand('table');
+    fixture.detectChanges();
+    expect(host.querySelectorAll('.lightbox .tf-legend').length).toBe(1);
+    expect(host.querySelector<HTMLElement>('.lightbox-table tbody td')!.style.backgroundColor).toBe('rgb(255, 199, 206)');
+  });
+
+  it('an incomplete traffic light, bars or no format write no legend', () => {
+    for (const format of [{ kind: 'traffic', low: 1, high: null }, { kind: 'bars' }, null]) {
+      TestBed.resetTestingModule();
+      const fixture = render(format);
+      expect(fixture.nativeElement.querySelector('.tf-legend')).withContext(JSON.stringify(format)).toBeNull();
+    }
+  });
+
+  it('a new format redraws the table (the cache key includes it)', () => {
+    const c = new CellResultComponent(TestBed.inject(DomSanitizer));
+    c.result = { result_html: HTML } as never;
+    const plain = c.safeHtml;
+    c.tableFormat = { kind: 'scale' };
+    expect(c.safeHtml).not.toBe(plain);
+  });
+});
+
 describe('CellResultComponent: "Ver las filas" (clickable)', () => {
   const HTML =
     '<table class="dataframe"><thead><tr><th>Vendedor</th><th>N</th><th>Total general</th></tr></thead>' +

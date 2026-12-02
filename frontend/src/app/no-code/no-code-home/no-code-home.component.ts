@@ -655,6 +655,8 @@ export class NoCodeHomeComponent implements OnDestroy {
         topN: selection?.topN ?? null,
         dateColumns: selection?.dateColumns ?? [],
         ...(selection?.values ? { values: selection.values } : {}),
+        // «Resaltar» de la tabla: formato condicional nativo en el Excel.
+        ...(selection?.format ? { format: selection.format } : {}),
       })
       .subscribe({
         next: (blob) => {

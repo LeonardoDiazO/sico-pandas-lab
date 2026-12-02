@@ -1,5 +1,6 @@
 import { Aggregation, BoardExportPiece, ExcelProfileColumn } from '../../models/api.models';
 import type { BuilderChart } from '../manual-builder/manual-builder.component';
+import { normalizeTableFormat, TableFormat } from '../table-format/table-format';
 
 /** "Mi tablero" (Sin código, paso 4): a free canvas of pinned pieces. */
 export type PieceKind = 'chart' | 'table' | 'kpi' | 'note';
@@ -28,6 +29,8 @@ export interface PieceSelection {
   // Several values side by side (2 to 6, never with columnsBy); absent or
   // null = one value (valueColumn).
   values?: string[] | null;
+  // Pieza tabla: «Resaltar» (13-3). Absent or null = sin resaltar.
+  format?: TableFormat | null;
 }
 
 export interface BoardPiece {
@@ -121,6 +124,8 @@ export function exportPiece(piece: BoardPiece): BoardExportPiece {
     // The dates this piece used on screen: the Excel takes the same route.
     dateColumns: s.dateColumns,
     values: piece.kind === 'kpi' ? null : (s.values ?? null),
+    // Solo la tabla lleva su «Resaltar» (un semáforo incompleto no viaja).
+    format: piece.kind === 'table' ? normalizeTableFormat(s.format) : null,
   };
 }
 
