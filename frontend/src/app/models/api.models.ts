@@ -324,6 +324,28 @@ export interface ExcelExportRequest {
   showPercent?: boolean;
   topN?: number | null;
   dateColumns?: string[];
+  // "Mi tablero": every pinned piece, in the canvas's reading order. When
+  // present the download is the board (sheets Tablero, Datos, Filtros).
+  pieces?: BoardExportPiece[];
+}
+
+// One piece of "Mi tablero" as the Excel export receives it: the builder's
+// selection that produced it (never its numbers), or a note's text.
+export interface BoardExportPiece {
+  kind: 'chart' | 'table' | 'kpi' | 'note';
+  title: string;
+  text?: string;
+  groupColumns?: string[];
+  columnsBy?: string | null;
+  valueColumn?: string | null;
+  agg?: Aggregation;
+  showPercent?: boolean;
+  topN?: number | null;
+  chart?: string | null;
+  // kpi: the group whose figure it shows; null = the total.
+  group?: string | null;
+  // The date columns the piece used on screen (rows by month).
+  dateColumns?: string[];
 }
 
 // User feedback (replaces the removed deterministic/hardcoded comparison

@@ -1,0 +1,167 @@
+<div class="board-sheet" [class.is-presenting]="presenting" [class.is-capturing]="capturing">
+  @if (presenting || capturing) {
+    <header class="board-print-head">
+      <h3>Mi tablero</h3>
+      <p class="board-print-meta">
+        @if (fileLabel) {
+          <span>{{ fileLabel }}</span> ·
+        }
+        <span>{{ shownAt | date: 'dd/MM/yyyy HH:mm' }}</span>
+      </p>
+      <p class="board-print-filters">
+        {{ filterChips.length ? 'Filtros: ' + filterChips.join(' · ') : 'Sin filtros: todas las filas.' }}
+      </p>
+    </header>
+  } @else {
+    <div class="board-toolbar">
+      <p class="board-hint">
+        Arrastra una pieza por su barra de título y cámbiale el tamaño desde la esquina. Con el teclado: selecciónala
+        con Tab, muévela con las flechas y cámbiale el tamaño con Mayús + flechas.
+      </p>
+      <button type="button" class="btn-note" (click)="addNote()" [disabled]="store.full">Agregar nota</button>
+    </div>
+  }
+
+  <h3 class="board-heading sr-only" tabindex="-1">Mi tablero</h3>
+  <p class="sr-only" aria-live="polite">{{ announcement }}</p>
+
+  @if (pieces.length === 0) {
+    <div class="board-empty">
+      <p><strong>Tu tablero está vacío.</strong></p>
+      <p>En «Armar análisis», arma uno y usa «Fijar al tablero» para traer la gráfica, la tabla o una cifra.</p>
+    </div>
+  } @else if (narrow) {
+    <ol class="board-column" aria-label="Piezas del tablero, en orden">
+      @for (p of ordered; track p.id; let first = $first; let last = $last) {
+        <li class="column-item">
+          <ng-container
+            *ngTemplateOutlet="pieceTpl; context: { $implicit: p, first: first, last: last }"
+          ></ng-container>
+        </li>
+      }
+    </ol>
+  } @else {
+    <div class="grid-stack" #gridEl>
+      @for (p of pieces; track p.id) {
+        <div
+          #gsItem
+          class="grid-stack-item"
+          [attr.gs-id]="p.id"
+          [attr.gs-x]="p.x"
+          [attr.gs-y]="p.y"
+          [attr.gs-w]="p.w"
+          [attr.gs-h]="p.h"
+          [attr.gs-min-w]="p.kind === 'kpi' || p.kind === 'note' ? 2 : 3"
+          [attr.gs-min-h]="p.kind === 'note' ? 1 : p.kind === 'kpi' ? 2 : 3"
+        >
+          <div class="grid-stack-item-content">
+            <ng-container *ngTemplateOutlet="pieceTpl; context: { $implicit: p }"></ng-container>
+          </div>
+        </div>
+      }
+    </div>
+  }
+</div>
+
+<ng-template #pieceTpl let-p let-first="first" let-last="last">
+  @let st = state(p.id);
+  <article
+    class="piece"
+    [class.piece-kpi]="p.kind === 'kpi'"
+    [class.piece-note]="p.kind === 'note'"
+    tabindex="0"
+    [attr.data-piece-id]="p.id"
+    [attr.aria-label]="p.title + ' (pieza del tablero)'"
+    (keydown)="onPieceKey($event, p)"
+  >
+    <header class="piece-head">
+      @if (presenting || capturing) {
+        <h4 class="piece-title">{{ p.title }}</h4>
+      } @else {
+        <span class="drag-dot no-capture" aria-hidden="true">⠿</span>
+        <input
+          #titleInput
+          class="piece-title-input"
+          type="text"
+          maxlength="200"
+          [ngModel]="p.title"
+          (ngModelChange)="setTitle(p, $event)"
+          (blur)="commitTitle(p, titleInput)"
+          aria-label="Título de la pieza"
+        />
+        @if (narrow) {
+          <button type="button" class="icon-btn no-capture" (click)="moveInColumn(p, -1)" [disabled]="first">Subir</button>
+          <button type="button" class="icon-btn no-capture" (click)="moveInColumn(p, 1)" [disabled]="last">Bajar</button>
+        }
+        <button type="button" class="icon-btn no-capture" (click)="askRemove(p)" [attr.aria-label]="'Quitar ' + p.title">
+          Quitar
+        </button>
+      }
+    </header>
+
+    @if (confirmRemove === p.id && !presenting) {
+      <div class="piece-confirm no-capture" role="alert">
+        <span>¿Quitar esta pieza del tablero?</span>
+        <button type="button" class="btn-danger" (click)="remove(p)">Sí, quitar</button>
+        <button type="button" class="btn-plain" (click)="cancelRemoveAndFocus(p)">No</button>
+      </div>
+    }
+
+    <div class="piece-body">
+      @if (p.kind === 'note') {
+        @if (presenting || capturing) {
+          <p class="note-text">{{ p.text || ' ' }}</p>
+        } @else {
+          <textarea
+            class="note-input"
+            [ngModel]="p.text"
+            (ngModelChange)="setText(p, $event)"
+            (blur)="flushEdits()"
+            placeholder="Escribe una nota…"
+            aria-label="Texto de la nota"
+          ></textarea>
+        }
+      } @else if (st.loading) {
+        <p class="piece-status" role="status"><span class="spinner" aria-hidden="true"></span> Calculando…</p>
+      } @else if (st.error) {
+        <div class="piece-error" role="alert">
+          <p>{{ st.error }}</p>
+          @if (!presenting && !capturing) {
+            <button type="button" class="btn-plain no-capture" (click)="retry(p)">Reintentar</button>
+          }
+        </div>
+      } @else if (st.empty) {
+        <p class="piece-status">Sin datos con estos filtros</p>
+      } @else if (st.result) {
+        @if (p.kind === 'kpi') {
+          <p class="kpi-value tabular-nums">
+            @if (st.money) {
+              {{ st.kpi | currency: 'COP' : 'symbol-narrow' : '1.0-0' }}
+            } @else {
+              {{ st.kpi | number: '1.0-2' }}
+            }
+          </p>
+        } @else if (p.kind === 'chart') {
+          @if (st.view) {
+            <app-chart-canvas
+              [records]="st.records"
+              [categoryKey]="p.selection.rows"
+              [valueKey]="st.valueKey"
+              [view]="st.view"
+              [seriesKeys]="st.series"
+              [height]="chartHeight(p)"
+            ></app-chart-canvas>
+          } @else if (st.svgLoading) {
+            <p class="piece-status" role="status"><span class="spinner" aria-hidden="true"></span> Dibujando…</p>
+          } @else if (st.svg) {
+            <app-cell-result class="piece-svg" [result]="st.svg"></app-cell-result>
+          }
+        } @else {
+          <div class="piece-table">
+            <app-cell-result [result]="st.result" [hideChart]="true"></app-cell-result>
+          </div>
+        }
+      }
+    </div>
+  </article>
+</ng-template>

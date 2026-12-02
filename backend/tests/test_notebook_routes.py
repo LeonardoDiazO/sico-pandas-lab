@@ -1600,3 +1600,167 @@ def test_export_excel_count_rows_without_value(client):
     ws = cross["Tabla cruzada"]
     header = [c.value for c in ws[1]]
     assert ws.cell(row=ws.max_row, column=header.index("Total general") + 1).value == 30
+
+
+# --- Mi tablero (paso 4) -----------------------------------------------------
+
+
+def _board_pieces():
+    base = {"agg": "sum", "showPercent": True, "topN": 20, "valueColumn": "Saldo"}
+    return [
+        {**base, "kind": "kpi", "title": "Saldo total", "groupColumns": ["Nombre vendedor"], "columnsBy": None,
+         "group": None, "chart": None},
+        {**base, "kind": "chart", "title": "Saldo por vendedor y zona", "groupColumns": ["Nombre vendedor"],
+         "columnsBy": "Zona", "chart": "agrupadas"},
+        {"kind": "note", "title": "Nota", "text": "Para la reunión"},
+        {**base, "kind": "chart", "title": "Saldo por vendedor", "groupColumns": ["Nombre vendedor"],
+         "columnsBy": None, "chart": "pareto", "topN": 5},
+        {**base, "kind": "kpi", "title": "Saldo de V24", "groupColumns": ["Nombre vendedor"], "columnsBy": None,
+         "group": "V24", "chart": None},
+    ]
+
+
+def test_export_board_matches_the_screen_in_one_tablero_sheet(client):
+    from openpyxl import load_workbook
+
+    _upload_cartera(client)
+    filters = [{"column": "Saldo", "min": 0}]
+    response = client.post(
+        "/api/notebook/export-excel",
+        json={"variable": "df", "filters": filters, "pieces": _board_pieces(), "moneyColumns": ["Saldo"]},
+    )
+    assert response.status_code == 200
+    assert "tablero-" in response.headers["Content-Disposition"]
+    # Nothing of the board stays in the worker's namespace
+    assert _names_left(client, ("_pv", "_t", "_acum", "_xl_resumen", "_xl_p0", "_xl_p1", "_xl_p3", "_xl_datos")) == "[]"
+    wb = load_workbook(io.BytesIO(response.data))
+    assert wb.sheetnames == ["Tablero", "Datos", "Filtros"]
+    ws = wb["Tablero"]
+    column_a = [row[0].value for row in ws.iter_rows()]
+    # Same total the screen's cross table shows
+    screen_total = client.post(
+        "/api/notebook/pivot-table",
+        json={"variable": "df", "rows": ["Nombre vendedor"], "valueColumn": "Saldo", "agg": "sum",
+              "filters": filters, "moneyColumns": ["Saldo"]},
+    ).get_json()["data"]["result_records"][-1]["Total general"]
+    kpi_row = column_a.index("Saldo total") + 2
+    kpi = ws.cell(row=kpi_row, column=1)
+    assert kpi.value == int(screen_total.replace("$ ", "").replace(".", "")) == 1830000
+    assert kpi.number_format == '"$ "#,##0'
+    # Reading order: kpi, cross table, note, summary, group figure
+    order = [t for t in column_a if t in {"Saldo total", "Saldo por vendedor y zona", "Nota",
+                                          "Saldo por vendedor", "Saldo de V24"}]
+    assert order == ["Saldo total", "Saldo por vendedor y zona", "Nota", "Saldo por vendedor", "Saldo de V24"]
+    # The summary piece: same first group and Top 5 + Otros as the screen
+    screen = client.post(
+        "/api/notebook/summary-table",
+        json={"variable": "df", "columns": ["Nombre vendedor"], "valueColumn": "Saldo", "filters": filters,
+              "topN": 5, "moneyColumns": ["Saldo"]},
+    ).get_json()["data"]["result_records"]
+    header_row = column_a.index("Saldo por vendedor") + 2
+    assert ws.cell(row=header_row + 1, column=1).value == screen[0]["Nombre vendedor"]
+    assert ws.cell(row=header_row + 6, column=1).value == "Otros (20)"
+    group_row = column_a.index("Saldo de V24") + 2
+    every_group = client.post(
+        "/api/notebook/summary-table",
+        json={"variable": "df", "columns": ["Nombre vendedor"], "valueColumn": "Saldo", "filters": filters,
+              "topN": None, "moneyColumns": ["Saldo"]},
+    ).get_json()["data"]["result_records"]
+    v24 = next(r for r in every_group if r["Nombre vendedor"] == "V24")
+    assert ws.cell(row=group_row, column=1).value == int(str(v24["Saldo"]).replace("$ ", "").replace(".", ""))
+    assert len(ws._charts) == 2  # one per chart piece
+
+
+def test_export_board_validation_in_plain_words(client):
+    _upload_cartera(client, 10)
+    note = {"kind": "note", "title": "n", "text": "x"}
+    too_many = client.post("/api/notebook/export-excel", json={"variable": "df", "pieces": [note] * 13})
+    assert too_many.status_code == 400 and "12 piezas" in too_many.get_json()["message"]
+    unknown = client.post(
+        "/api/notebook/export-excel",
+        json={"variable": "df", "pieces": [{"kind": "table", "title": "X", "groupColumns": ["Ciudad"],
+                                            "valueColumn": "Saldo", "agg": "sum"}]},
+    )
+    assert unknown.status_code == 400 and "«Ciudad» no está en el archivo" in unknown.get_json()["message"]
+    bad_kind = client.post("/api/notebook/export-excel", json={"variable": "df", "pieces": [{"kind": "video"}]})
+    assert bad_kind.status_code == 400
+    empty = client.post("/api/notebook/export-excel", json={"variable": "df", "pieces": []})
+    assert empty.status_code == 400
+
+
+def test_export_board_with_no_rows_or_lost_session(client):
+    _upload_cartera(client, 10)
+    pieces = [_board_pieces()[0]]
+    none_left = client.post(
+        "/api/notebook/export-excel",
+        json={"variable": "df", "pieces": pieces, "filters": [{"column": "Saldo", "min": 10 ** 9}]},
+    )
+    assert none_left.status_code == 400 and "ninguna fila" in none_left.get_json()["message"]
+    client.post("/api/notebook/restart", json={})
+    lost = client.post("/api/notebook/export-excel", json={"variable": "df", "pieces": pieces})
+    assert lost.status_code == 409 and "vuelve a subir el archivo" in lost.get_json()["message"]
+
+
+def test_export_board_failing_piece_leaves_nothing_in_the_session(client, monkeypatch):
+    from app.notebook import routes
+    from app.notebook.table_builder import PIVOT_SCRATCH
+
+    _upload_cartera(client, 20)
+    original = routes._summary_export_lines
+    monkeypatch.setattr(routes, "_summary_export_lines", lambda *a, **k: original(*a, **k) + ["raise ValueError('falla')"])
+    pieces = _board_pieces()[:4]  # kpi (pivot), cross table, note, summary (fails)
+    response = client.post("/api/notebook/export-excel", json={"variable": "df", "pieces": pieces})
+    assert response.status_code == 422
+    left = _names_left(client, PIVOT_SCRATCH + routes._SUMMARY_SCRATCH + ("_xl_total", "_xl_datos", "_xl_p0", "_xl_p1", "_xl_p3"))
+    assert left == "[]"
+
+
+def test_export_board_timeout_is_plain_spanish(client, monkeypatch):
+    _upload_cartera(client, 10)
+    manager = client.application.config["WORKER_MANAGER"]
+    restarted = {"stdout": "", "error": {"type": "TimeoutError", "message": "Execution exceeded 30s", "traceback": ""},
+                 "session_restarted": True}
+    monkeypatch.setattr(manager, "run_and_collect", lambda *a, **k: (restarted, {}))
+    response = client.post("/api/notebook/export-excel", json={"variable": "df", "pieces": [_board_pieces()[0]]})
+    assert response.status_code == 409 and "vuelve a subir el archivo" in response.get_json()["message"]
+    slow = {**restarted, "session_restarted": False}
+    monkeypatch.setattr(manager, "run_and_collect", lambda *a, **k: (slow, {}))
+    response = client.post("/api/notebook/export-excel", json={"variable": "df", "pieces": [_board_pieces()[0]]})
+    assert response.status_code == 504 and "tardó demasiado" in response.get_json()["message"]
+
+
+def test_export_board_rejects_an_unknown_chart_and_allows_notes_with_no_rows(client):
+    _upload_cartera(client, 10)
+    bad = {**_board_pieces()[1], "chart": "torta3d"}
+    response = client.post("/api/notebook/export-excel", json={"variable": "df", "pieces": [bad]})
+    assert response.status_code == 400 and "gráfica de la pieza 1" in response.get_json()["message"]
+    notes = client.post(
+        "/api/notebook/export-excel",
+        json={"variable": "df", "pieces": [{"kind": "note", "title": "Nota", "text": "x"}],
+              "filters": [{"column": "Saldo", "min": 10 ** 9}]},
+    )
+    assert notes.status_code == 200
+
+
+def test_export_board_without_percent_and_rows_by_month_per_piece(client):
+    from openpyxl import load_workbook
+
+    _upload_styled(client)
+    pieces = [
+        {"kind": "table", "title": "Sin porcentajes", "groupColumns": ["Cliente"], "valueColumn": "Total",
+         "agg": "sum", "showPercent": False, "topN": 20, "chart": "pareto", "dateColumns": ["Fecha"]},
+        {"kind": "chart", "title": "Por mes", "groupColumns": ["Fecha"], "valueColumn": "Total", "agg": "sum",
+         "showPercent": True, "topN": 20, "chart": "tendencia", "dateColumns": ["Fecha"]},
+    ]
+    # The request-level dates say nothing: each piece's own dates rule.
+    response = client.post("/api/notebook/export-excel", json={"variable": "df", "pieces": pieces, "dateColumns": []})
+    assert response.status_code == 200
+    ws = load_workbook(io.BytesIO(response.data))["Tablero"]
+    rows = [[c.value for c in r] for r in ws.iter_rows()]
+    first = [r[0] for r in rows]
+    header = rows[first.index("Sin porcentajes") + 1]
+    assert [h for h in header if h] == ["Cliente", "Total"]
+    month_header = rows[first.index("Por mes") + 1]
+    assert month_header[0] == "Fecha" and "Total general" in month_header
+    assert str(rows[first.index("Por mes") + 2][0]).startswith("2026-0")
+    assert type(ws._charts[0]).__name__ == "LineChart"

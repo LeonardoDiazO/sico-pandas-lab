@@ -28,7 +28,7 @@ from app.notebook.chart_builder import (
     money_columns,
     needs_cardinality_check,
 )
-from app.notebook.excel_export import MAX_DATA_ROWS, build_export_workbook
+from app.notebook.excel_export import MAX_DATA_ROWS, build_board_workbook, build_export_workbook
 from app.notebook.chart_explanation import build_chart_explanation
 from app.notebook.nl_chart_interpreter import InterpreterUnavailableError, interpret_chart_request
 from app.notebook.semantic_classifier import ROLES as CLASSIFICATION_ROLES, classify_columns
@@ -1275,28 +1275,7 @@ def _export_code(
         )
         lines += ["_xl_pivot = _pv.reset_index()"]
     elif group_columns and value_column:
-        label = " - ".join(group_columns)
-        if label == value_column:
-            label = f"{label} (grupo)"
-        # Counting rows: an inline frame with a column of ones (no copy kept).
-        summary_source = f"{source}.assign(**{{{value_column!r}: 1}})" if count_rows else source
-        grouping = _grouping_expr(summary_source, group_columns)
-        motivo = "promedio ≤ 0" if agg == "mean" else "neto ≤ 0"
-        lines += _pareto_marker_lines(summary_source, grouping, value_column, agg=agg, negatives="separate")
-        lines += [
-            f"_xl_overall = float(_t.mean()) if {agg == 'mean'!r} and len(_t) else float(_t.sum())",
-            "_xl_fuera = pd.DataFrame({"
-            f"{label!r}: [str(_k) for _k in _fuera.index], {value_column!r}: list(_fuera.values), "
-            f"'Motivo': ['sin valor en la columna' if _fuera_vacio[_k] else {motivo!r} for _k in _fuera.index]}})",
-        ]
-        # Same "Top N + Otros" folding as the screen, after the totals.
-        lines += _top_n_lines(top_n, agg, announce=" - ".join(group_columns))
-        lines += [
-            f"_xl_resumen = pd.DataFrame({{{value_column!r}: _t, '% del total': _pct, "
-            "'% acumulado': _acum, '80/20': _marca})",
-            f"_xl_resumen.index.name = {label!r}",
-            "_xl_resumen = _xl_resumen.reset_index()",
-        ]
+        lines += _summary_export_lines(source, group_columns, value_column, agg, top_n, count_rows)
     if sort_column:
         # Same numeric basis as the on-screen sort: text cells become NaN
         # and go last instead of breaking the sort/sum.
@@ -1318,6 +1297,320 @@ def _export_code(
     lines.append(scratch_cleanup_line(PIVOT_SCRATCH))
     lines.append("_xl_total")
     return "\n".join(lines)
+
+
+def _summary_export_lines(source, group_columns, value_column, agg, top_n, count_rows, announce=True):
+    """Lines that leave `_xl_resumen` (label, value, '% del total',
+    '% acumulado', '80/20' - percentages 0-100), `_xl_overall` and
+    `_xl_fuera`: the grouped summary ranked exactly like the on-screen one
+    (negatives="separate") and folded with the same "Top N + Otros"."""
+    label = " - ".join(group_columns)
+    if label == value_column:
+        label = f"{label} (grupo)"
+    # Counting rows: an inline frame with a column of ones (no copy kept).
+    summary_source = f"{source}.assign(**{{{value_column!r}: 1}})" if count_rows else source
+    grouping = _grouping_expr(summary_source, group_columns)
+    motivo = "promedio ≤ 0" if agg == "mean" else "neto ≤ 0"
+    lines = _pareto_marker_lines(summary_source, grouping, value_column, agg=agg, negatives="separate")
+    lines += [
+        f"_xl_overall = float(_t.mean()) if {agg == 'mean'!r} and len(_t) else float(_t.sum())",
+        "_xl_fuera = pd.DataFrame({"
+        f"{label!r}: [str(_k) for _k in _fuera.index], {value_column!r}: list(_fuera.values), "
+        f"'Motivo': ['sin valor en la columna' if _fuera_vacio[_k] else {motivo!r} for _k in _fuera.index]}})",
+    ]
+    # Same "Top N + Otros" folding as the screen, after the totals.
+    lines += _top_n_lines(top_n, agg, announce=" - ".join(group_columns) if announce else None)
+    lines += [
+        f"_xl_resumen = pd.DataFrame({{{value_column!r}: _t, '% del total': _pct, "
+        "'% acumulado': _acum, '80/20': _marca})",
+        f"_xl_resumen.index.name = {label!r}",
+        "_xl_resumen = _xl_resumen.reset_index()",
+    ]
+    return lines
+
+
+# --- Mi tablero (paso 4): the pinned pieces in one "Tablero" sheet --------
+
+MAX_BOARD_PIECES = 12
+BOARD_PIECE_KINDS = ("chart", "table", "kpi", "note")
+_MAX_PIECE_TITLE = 200
+_MAX_NOTE_TEXT = 4000
+# Charts a piece may carry (the builder's list). The last three are drawn by
+# the server on screen and have no native Excel equivalent.
+BOARD_CHARTS = (
+    "pareto", "ranking", "dona", "tendencia", "agrupadas", "apiladas", "histograma", "heatmap", "dispersion",
+)
+# A total figure on screen comes from /pivot-table with these parameters
+# (dashboard-board KPI_TOP, no %): the Excel asks exactly the same.
+BOARD_KPI_TOP = 20
+# Helpers the summary lines leave in the session (removed after the board).
+_SUMMARY_SCRATCH = (
+    "_t", "_pct", "_acum", "_marca", "_cruce", "_n_cruce", "_pct_cruce", "_n_total", "_palabra",
+    "_es_vacio", "_fuera", "_fuera_vacio", "_fmt_fuera", "_etq_fuera", "_k", "_v", "_motivo",
+    "_resto", "_etiqueta", "_nombre_eje", "_marca_otros", "_serie",
+    "_xl_resumen", "_xl_fuera", "_xl_overall",
+)
+
+
+def _board_piece_frame(i):
+    return f"_xl_p{i}"
+
+
+def _valid_board_pieces(pieces, variable):
+    """(pieces, None) with every piece normalized, or (None, message in
+    plain Spanish). At most MAX_BOARD_PIECES; each analysis piece carries
+    the builder's selection that produced it (never the numbers), checked
+    against the columns of the file bound under `variable`."""
+    if not isinstance(pieces, list) or not pieces:
+        return None, "El tablero no tiene piezas para descargar."
+    if len(pieces) > MAX_BOARD_PIECES:
+        return None, f"El tablero admite como máximo {MAX_BOARD_PIECES} piezas; quita alguna para descargarlo."
+    clean = []
+    for number, piece in enumerate(pieces, start=1):
+        if not isinstance(piece, dict) or piece.get("kind") not in BOARD_PIECE_KINDS:
+            return None, f"La pieza {number} del tablero no es válida."
+        title = piece.get("title")
+        title = title.strip()[:_MAX_PIECE_TITLE] if isinstance(title, str) else ""
+        if piece["kind"] == "note":
+            text = piece.get("text")
+            if text is not None and not isinstance(text, str):
+                return None, f"La nota {number} del tablero no es válida."
+            clean.append({"kind": "note", "title": title, "text": (text or "")[:_MAX_NOTE_TEXT]})
+            continue
+        rows = piece.get("groupColumns")
+        if not _valid_columns_list(rows) or len(rows or []) != 1:
+            return None, f"A la pieza {number} del tablero le falta «Filas por»."
+        columns_by = piece.get("columnsBy") or None
+        value_column = piece.get("valueColumn") or None
+        agg = piece.get("agg") or "sum"
+        if columns_by is not None and (not isinstance(columns_by, str) or columns_by in rows):
+            return None, f"La columna de «Columnas por» de la pieza {number} no es válida."
+        if value_column is not None and not isinstance(value_column, str):
+            return None, f"La columna de valor de la pieza {number} no es válida."
+        if agg not in AGGREGATIONS or (value_column is None and agg != "count"):
+            return None, f"La forma de resumir de la pieza {number} no es válida."
+        top_ok, top_n = _top_n_value(piece)
+        if not top_ok:
+            return None, f"El número de filas a mostrar de la pieza {number} no es válido."
+        group = piece.get("group")
+        if group is not None and not isinstance(group, str):
+            return None, f"La cifra de la pieza {number} no es válida."
+        chart = piece.get("chart")
+        if chart is not None and chart not in BOARD_CHARTS:
+            return None, f"La gráfica de la pieza {number} no es válida."
+        piece_dates = piece.get("dateColumns")
+        if piece_dates is not None and (
+            not isinstance(piece_dates, list) or not all(isinstance(c, str) for c in piece_dates)
+        ):
+            return None, f"Las columnas de fecha de la pieza {number} no son válidas."
+        problem = _builder_columns_problem(variable, rows, columns_by, value_column)
+        if problem:
+            return None, f"Pieza «{title or number}»: {problem}"
+        clean.append({
+            "kind": piece["kind"],
+            "title": title,
+            "rows": rows[0],
+            "columns_by": columns_by if piece["kind"] != "kpi" else None,
+            "value_column": value_column,
+            "agg": agg,
+            "show_percent": piece.get("showPercent") is not False,
+            # A group figure looks its group up among ALL groups (never
+            # folded into "Otros"), like the screen does.
+            "top_n": None if piece["kind"] == "kpi" and group is not None else top_n,
+            "chart": chart,
+            "group": group,
+            # The dates the screen used for this piece (None: the request's).
+            "date_columns": piece_dates,
+        })
+    return clean, None
+
+
+def _piece_dates(piece, date_columns):
+    """The date columns of one piece: its own (what the screen used), else
+    the request's."""
+    return piece["date_columns"] if piece.get("date_columns") is not None else date_columns
+
+
+def _board_uses_pivot(piece, date_columns):
+    """Which builder route produced the piece on screen: the cross table
+    (with "Columnas por", rows by month, or a total figure), or the ranked
+    summary."""
+    if piece["kind"] == "kpi":
+        return piece["group"] is None
+    return _is_pivot([piece["rows"]], piece["columns_by"], _piece_dates(piece, date_columns))
+
+
+def _board_code(variable, filters, pieces, date_columns):
+    """Worker code for "Mi tablero": the filtered rows (`_xl_datos`,
+    `_xl_total`) and one numeric frame per analysis piece (`_xl_p<i>`),
+    each recalculated from its selection with the same builders the screen
+    uses. Every helper is removed from the session whatever happens; when a
+    piece fails, the _xl_ objects go too (nothing is collected then)."""
+    filter_lines, source = _filter_lines(variable, filters)
+    body = filter_lines + [
+        f"_xl_total = len({source})",
+        f"_xl_datos = {source}.head({MAX_DATA_ROWS})",
+    ]
+    collected = ["_xl_total", "_xl_datos"]
+    for i, piece in enumerate(pieces):
+        if piece["kind"] == "note":
+            continue
+        count_rows = piece["value_column"] is None
+        dates = _piece_dates(piece, date_columns)
+        total_figure = piece["kind"] == "kpi"
+        if _board_uses_pivot(piece, date_columns):
+            body += pivot_lines(
+                source,
+                [piece["rows"]],
+                piece["columns_by"],
+                piece["value_column"],
+                "count" if count_rows else piece["agg"],
+                top_rows=BOARD_KPI_TOP if total_figure else min(piece["top_n"] or PIVOT_MAX_ROWS, PIVOT_MAX_ROWS),
+                top_cols=PIVOT_MAX_COLS,
+                show_percent=False if total_figure else piece["show_percent"],
+                date_columns=dates,
+            )
+            body.append(f"{_board_piece_frame(i)} = _pv.reset_index()")
+        else:
+            value_column = COUNT_COLUMN if count_rows else piece["value_column"]
+            body += _summary_export_lines(
+                source, [piece["rows"]], value_column, piece["agg"], piece["top_n"], count_rows, announce=False
+            )
+            body.append(f"{_board_piece_frame(i)} = _xl_resumen")
+        collected.append(_board_piece_frame(i))
+    lines = ["try:"] + ["    " + line for line in body]
+    lines += [
+        "except BaseException:",
+        f"    {scratch_cleanup_line(tuple(collected))}",
+        "    raise",
+        "finally:",
+        f"    {scratch_cleanup_line(PIVOT_SCRATCH + _SUMMARY_SCRATCH)}",
+        "_xl_total",
+    ]
+    return "\n".join(lines)
+
+
+def _board_piece_blocks(pieces, frames, date_columns, money):
+    """Each piece as a block of the "Tablero" sheet (see
+    excel_export.build_board_workbook), in the order received (the
+    canvas's reading order)."""
+    blocks = []
+    for i, piece in enumerate(pieces):
+        if piece["kind"] == "note":
+            blocks.append({"kind": "note", "title": piece["title"] or "Nota", "text": piece["text"]})
+            continue
+        frame = frames.get(_board_piece_frame(i))
+        agg = "count" if piece["value_column"] is None else piece["agg"]
+        value_label = piece["value_column"] or COUNT_COLUMN
+        is_money = agg != "count" and value_label in money
+        block = {
+            "kind": piece["kind"],
+            "title": piece["title"] or value_label,
+            "chart": piece["chart"],
+            "agg": agg,
+            "value_column": value_label,
+            "money": is_money,
+            "pivot": _board_uses_pivot(piece, date_columns),
+            "columns_by": piece["columns_by"],
+            "total_label": MARGIN_LABEL,
+            "frame": frame,
+        }
+        if piece["kind"] == "kpi":
+            block["value"] = _board_kpi_value(piece, frame, value_label)
+            block["frame"] = None
+        elif frame is not None and not piece["show_percent"]:
+            block["frame"] = frame.drop(columns=["% del total", "% acumulado", "80/20"], errors="ignore")
+        blocks.append(block)
+    return blocks
+
+
+def _board_kpi_value(piece, frame, value_label):
+    """The figure of a "cifra" piece, read from its frame exactly like the
+    screen does: the "Total general" of the cross table, or the group's row
+    of the summary. None when it isn't there with these filters."""
+    if frame is None or not len(frame):
+        return None
+    label_column = frame.columns[0]
+    if piece["group"] is None:
+        last = frame.iloc[-1]
+        if str(last[label_column]) != MARGIN_LABEL or MARGIN_LABEL not in frame.columns:
+            return None
+        return last[MARGIN_LABEL]
+    match = frame[frame[label_column].astype(str) == piece["group"]]
+    if not len(match) or value_label not in frame.columns:
+        return None
+    return match.iloc[0][value_label]
+
+
+def _export_board(variable, filters, pieces, money, explicit_money, date_columns):
+    """The "Mi tablero" download: sheets Tablero, Datos and Filtros."""
+    canonical_filters = normalize_filters(filters)
+    code = _board_code(variable, canonical_filters, pieces, date_columns)
+    names = ("_xl_total", "_xl_datos") + tuple(
+        _board_piece_frame(i) for i, p in enumerate(pieces) if p["kind"] != "note"
+    )
+    try:
+        result, frames = _manager().run_and_collect(_session_id(), code, names)
+    except TimeoutError:
+        return api_response(message="La sesión no respondió a tiempo. Intenta de nuevo.", success=False, status=504)
+    except Exception:  # noqa: BLE001 - a broken worker must not become a 500
+        return api_response(
+            message="No se pudo preparar el Excel: la sesión de análisis falló. Intenta de nuevo.",
+            success=False,
+            status=502,
+        )
+    if result.get("error"):
+        if result.get("session_restarted") or result["error"].get("type") == "NameError":
+            return api_response(
+                message="La sesión se reinició, vuelve a subir el archivo.", success=False, status=409
+            )
+        if result["error"].get("type") == "TimeoutError":
+            return api_response(
+                message="El tablero tardó demasiado en calcularse. Intenta de nuevo o quita alguna pieza.",
+                success=False,
+                status=504,
+            )
+        return api_response(
+            message=f"No se pudo preparar el Excel: {result['error'].get('message', '')}".strip(),
+            success=False,
+            status=422,
+        )
+    if any(name not in frames for name in names):
+        return api_response(message="La sesión se reinició, vuelve a subir el archivo.", success=False, status=409)
+    datos = frames["_xl_datos"]
+    total_rows = int(frames["_xl_total"] or 0)
+    has_data_piece = any(p["kind"] != "note" for p in pieces)
+    if datos is None or (total_rows == 0 and has_data_piece):
+        return api_response(message="Los filtros no dejan ninguna fila para descargar.", success=False, status=400)
+    if money is None:
+        names_in_data = [str(c) for c in datos.columns]
+        money = [c for c in names_in_data if looks_like_money_by_name(c)]
+    profile = _manager().get_known_profile(_session_id()) or {}
+    style = _manager().get_style(_session_id(), variable)
+    blocks = _board_piece_blocks(pieces, frames, date_columns, set(money))
+    info = [
+        f"Filas después de los filtros: {total_rows:,}".replace(",", "."),
+        f"Filas del archivo: {int(profile['rows']):,}".replace(",", ".") if profile.get("rows") else None,
+        f"Tablero con {len(pieces)} {'pieza' if len(pieces) == 1 else 'piezas'}, en el orden de lectura de la pantalla.",
+        "Formato copiado de tu archivo." if (style or {}).get("has_format") else "Formato propio (tu archivo no traía encabezado con formato).",
+        f"Generado el {datetime.datetime.now():%d/%m/%Y %H:%M}.",
+    ]
+    content = build_board_workbook(
+        datos,
+        blocks,
+        filters_text=[describe_filter(f) for f in canonical_filters],
+        info_lines=[line for line in info if line],
+        style=style,
+        money_columns=money,
+        datos_total_rows=total_rows,
+        explicit_money=explicit_money,
+    )
+    return send_file(
+        io.BytesIO(content),
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        as_attachment=True,
+        download_name=f"tablero-{datetime.date.today():%Y-%m-%d}.xlsx",
+    )
 
 
 def _is_pivot(group_columns, columns_by, date_columns):
@@ -1379,6 +1672,12 @@ def export_excel():
     dates_ok, date_columns = _date_columns(payload, variable)
     if not dates_ok:
         return api_response(message="La lista de columnas de fecha no es válida.", success=False, status=400)
+    if payload.get("pieces") is not None:
+        # "Mi tablero": every pinned piece, recalculated with these filters.
+        pieces, problem = _valid_board_pieces(payload.get("pieces"), variable)
+        if problem:
+            return api_response(message=problem, success=False, status=400)
+        return _export_board(variable, filters, pieces, money, money is not None, date_columns)
     if columns_by and not group_columns:
         return api_response(
             message="Para usar «Columnas por» falta elegir «Filas por».", success=False, status=400

@@ -19,6 +19,10 @@ Sheets, in order (each only when there is something to put in it):
   % acumulado line on a secondary axis (the Pareto).
 - "Filtros": which filters produced this file, and the row counts.
 
+"Mi tablero" (build_board_workbook) instead writes one "Tablero" sheet with
+every pinned piece stacked in the canvas's reading order (title, table with
+the file's format, native chart beside it), then "Datos" and "Filtros".
+
 openpyxl write-only mode keeps memory flat on large files.
 """
 import datetime
@@ -31,7 +35,7 @@ import pandas as pd
 from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
-from openpyxl.chart import BarChart, LineChart, Reference
+from openpyxl.chart import BarChart, DoughnutChart, LineChart, Reference
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
@@ -505,6 +509,275 @@ def build_export_workbook(
             wb, resumen, resumen_meta["label_column"], value_column,
             value_column in money and agg != "count", styles, used,
         )
+
+    ws = wb.create_sheet(safe_sheet_name("Filtros", used))
+    ws.column_dimensions["A"].width = 90
+    title = WriteOnlyCell(ws, value="Filtros aplicados")
+    title.font = styles.title_font
+    ws.append([title])
+    if filters_text:
+        for line in filters_text:
+            ws.append([_text_cell(ws, _plain(line))])
+    else:
+        ws.append(["Sin filtros: se usaron todas las filas."])
+    ws.append([])
+    for line in info_lines:
+        ws.append([_text_cell(ws, _plain(line))])
+
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    return buffer.getvalue()
+
+
+# --- Mi tablero -------------------------------------------------------------
+
+# Rows a native chart covers on the "Tablero" sheet (the next block starts
+# below it, never under it).
+BOARD_CHART_ROWS = 16
+BOARD_KPI_FONT = 20
+
+
+class _RowCounter:
+    """Write-only sheets can't be read back: keep the current row number to
+    anchor charts and references."""
+
+    def __init__(self, ws):
+        self.ws = ws
+        self.row = 0
+
+    def append(self, cells):
+        self.ws.append(cells)
+        self.row += 1
+        return self.row
+
+
+# Charts drawn by the server on screen (no native Excel equivalent): the
+# sheet carries their table and says so.
+SVG_ONLY_CHARTS = ("histograma", "heatmap", "dispersion")
+SVG_ONLY_NOTE = "Esta gráfica se ve en el tablero; aquí va su tabla."
+
+
+def _value_format(money, agg, values):
+    """One number format for a whole column (or a figure): pesos, else
+    decimals for an average or when any value has decimals, else integers -
+    never "2" and "2,50" mixed in one column."""
+    if money:
+        return MONEY_FORMAT
+    if agg == "mean":
+        return DECIMAL_FORMAT
+    for value in values:
+        if isinstance(value, float) and not math.isnan(value) and not float(value).is_integer():
+            return DECIMAL_FORMAT
+    return "#,##0"
+
+
+def _column_number_formats(frame, block):
+    formats = {}
+    for index, name in enumerate(frame.columns):
+        if index == 0 or str(name) in PERCENT_COLUMNS:
+            continue
+        values = [_plain(v) for v in frame.iloc[:, index]]
+        formats[index] = _value_format(block.get("money"), block.get("agg"), values)
+    return formats
+
+
+def _board_table(out, frame, block, styles):
+    """Header + rows of one piece's table (percentages as fractions, values
+    with their number format, the cross table's "Total general" row bold).
+    Returns (header_row, body_rows) for the chart references."""
+    ws = out.ws
+    header = out.append(_header_row(ws, [str(c) for c in frame.columns], styles))
+    total_label = block.get("total_label", "Total general")
+    has_total = bool(block.get("pivot")) and len(frame) > 0 and str(frame.iloc[-1, 0]) == total_label
+    body_rows = len(frame) - (1 if has_total else 0)
+    formats = _column_number_formats(frame, block)
+    for position, values in enumerate(frame.itertuples(index=False, name=None)):
+        is_total = has_total and position == len(frame) - 1
+        row = []
+        for index, (name, raw) in enumerate(zip(frame.columns, values)):
+            key = str(name)
+            value = _plain(raw)
+            numeric = isinstance(value, (int, float)) and not isinstance(value, bool)
+            if key in PERCENT_COLUMNS and numeric:
+                value = None if (is_total and key == "% acumulado") else value / 100
+            if isinstance(value, str):
+                cell = _text_cell(ws, value)
+            else:
+                cell = WriteOnlyCell(ws, value=value)
+                if value is not None and key in PERCENT_COLUMNS:
+                    cell.number_format = PERCENT_FORMAT
+                elif value is not None and numeric and index in formats:
+                    cell.number_format = formats[index]
+            if is_total:
+                cell.font = styles.total_font
+                cell.border = Border(top=Side(style="thin", color="000000"))
+            else:
+                if styles.data_font is not None:
+                    cell.font = styles.data_font
+                if styles.data_border is not None:
+                    cell.border = styles.data_border
+            row.append(cell)
+        out.append(row)
+    return header, body_rows
+
+
+def _board_chart(ws, frame, block, header_row, body_rows):
+    """A native chart for one piece, drawn from its table on the same sheet:
+    clustered/stacked bars for a cross table, a line over the months, a
+    doughnut for "dona", horizontal bars for "ranking", and bars (+ the
+    % acumulado line) for the Pareto. None when there is nothing to draw."""
+    if body_rows <= 0 or block.get("chart") in SVG_ONLY_CHARTS:
+        return None
+    names = [str(c) for c in frame.columns]
+    total_label = block.get("total_label", "Total general")
+    value_names = [n for n in names[1:] if n not in PERCENT_COLUMNS and n != "80/20"]
+    chart_kind = block.get("chart")
+    last = header_row + body_rows
+    if block.get("pivot") and block.get("columns_by"):
+        series = [n for n in value_names if n != total_label]
+        if len(series) > MAX_PIVOT_SERIES:
+            others = [c for c in series if c.startswith("Otros (")]
+            series = [c for c in series if c not in others][: MAX_PIVOT_SERIES - len(others[:1])] + others[:1]
+        chart = BarChart()
+        chart.type = "col"
+        if chart_kind == "apiladas":
+            chart.grouping = "stacked"
+            chart.overlap = 100
+        else:
+            chart.grouping = "clustered"
+    else:
+        value_name = total_label if block.get("pivot") else block.get("value_column")
+        if value_name not in names:
+            return None
+        series = [value_name]
+        if block.get("pivot") and chart_kind in (None, "tendencia"):
+            chart = LineChart()
+        elif chart_kind == "dona" and all(
+            isinstance(_plain(v), (int, float)) and _plain(v) > 0 for v in frame[frame.columns[names.index(value_name)]].iloc[:body_rows]
+        ):
+            # A doughnut can't show a value <= 0: bars instead.
+            chart = DoughnutChart()
+        else:
+            chart = BarChart()
+            chart.type = "bar" if chart_kind == "ranking" else "col"
+    if not series:
+        return None
+    for name in series:
+        col = names.index(name) + 1
+        chart.add_data(Reference(ws, min_col=col, min_row=header_row, max_row=last), titles_from_data=True)
+    chart.set_categories(Reference(ws, min_col=1, min_row=header_row + 1, max_row=last))
+    chart.title = block.get("title")
+    if not isinstance(chart, DoughnutChart):
+        chart.y_axis.numFmt = MONEY_FORMAT if block.get("money") else "#,##0"
+        chart.y_axis.title = block.get("value_column")
+        for axis in (chart.x_axis, chart.y_axis):
+            axis.delete = False
+        if chart_kind == "pareto" and "% acumulado" in names:
+            line = LineChart()
+            col = names.index("% acumulado") + 1
+            line.add_data(Reference(ws, min_col=col, min_row=header_row, max_row=last), titles_from_data=True)
+            line.y_axis.axId = 200
+            line.y_axis.title = "% acumulado"
+            line.y_axis.numFmt = "0%"
+            line.y_axis.scaling.min = 0
+            line.y_axis.scaling.max = 1
+            line.y_axis.crosses = "max"
+            line.y_axis.delete = False
+            chart += line
+    chart.height = 7.5
+    chart.width = 16
+    return chart
+
+
+def build_board_workbook(
+    datos,
+    blocks,
+    *,
+    filters_text=(),
+    info_lines=(),
+    style=None,
+    money_columns=(),
+    datos_total_rows=None,
+    explicit_money=False,
+):
+    """Returns the .xlsx bytes of "Mi tablero".
+
+    blocks: one dict per piece, in the canvas's reading order -
+      {"kind": "note", "title", "text"}, or for an analysis piece
+      {"kind": "chart"|"table"|"kpi", "title", "frame" (numeric DataFrame,
+      percentages 0-100; None for a kpi), "value" (kpi), "chart", "agg",
+      "value_column", "money", "pivot", "columns_by", "total_label"}.
+    Sheets: "Tablero" (title, active filters, then every block stacked:
+    title, table and a native chart beside it), "Datos", "Filtros".
+    """
+    styles = _Styles(style)
+    money = {str(c) for c in (money_columns or ())}
+    wb = Workbook(write_only=True)
+    used = set()
+
+    ws = wb.create_sheet(safe_sheet_name("Tablero", used))
+    ws.column_dimensions["A"].width = 34
+    for col in range(2, 16):
+        ws.column_dimensions[get_column_letter(col)].width = 16
+    out = _RowCounter(ws)
+    title = WriteOnlyCell(ws, value="Mi tablero")
+    title.font = Font(bold=True, size=16)
+    out.append([title])
+    if filters_text:
+        filters_line = "Filtros: " + "; ".join(str(f) for f in filters_text)
+    else:
+        filters_line = "Sin filtros: se usaron todas las filas."
+    note = _text_cell(ws, _plain(filters_line))
+    note.font = styles.note_font
+    out.append([note])
+    out.append([])
+
+    for block in blocks:
+        heading = _text_cell(ws, _plain(block.get("title")) or "")
+        heading.font = styles.title_font
+        out.append([heading])
+        start = out.row
+        if block["kind"] == "note":
+            for line in (block.get("text") or "").splitlines() or [""]:
+                cell = _text_cell(ws, _plain(line))
+                cell.alignment = Alignment(wrap_text=True, vertical="top")
+                out.append([cell])
+        elif block["kind"] == "kpi":
+            value = _plain(block.get("value"))
+            if value is None:
+                out.append([_text_cell(ws, "Sin datos con estos filtros")])
+            else:
+                cell = WriteOnlyCell(ws, value=value)
+                cell.number_format = _value_format(block.get("money"), block.get("agg"), [value])
+                cell.font = Font(bold=True, size=BOARD_KPI_FONT)
+                out.append([cell])
+        else:
+            frame = block.get("frame")
+            if frame is None or not len(frame):
+                out.append([_text_cell(ws, "Sin datos con estos filtros")])
+            else:
+                if block["kind"] == "chart" and block.get("chart") in SVG_ONLY_CHARTS:
+                    note_cell = _text_cell(ws, SVG_ONLY_NOTE)
+                    note_cell.font = styles.note_font
+                    out.append([note_cell])
+                header_row, body_rows = _board_table(out, frame, block, styles)
+                if block["kind"] == "chart":
+                    chart = _board_chart(ws, frame, block, header_row, body_rows)
+                    if chart is not None:
+                        anchor_col = get_column_letter(len(frame.columns) + 2)
+                        ws.add_chart(chart, f"{anchor_col}{header_row}")
+                        while out.row - start < BOARD_CHART_ROWS:
+                            out.append([])
+        out.append([])
+
+    ws = wb.create_sheet(safe_sheet_name("Datos", used))
+    note = None
+    if datos_total_rows is not None and datos_total_rows > len(datos):
+        note = (
+            f"Se muestran las primeras {len(datos):,} de {datos_total_rows:,} filas filtradas "
+            "(límite de esta descarga)."
+        ).replace(",", ".")
+    _write_frame(ws, datos, styles, money, note=note, computed=False, explicit_money=explicit_money)
 
     ws = wb.create_sheet(safe_sheet_name("Filtros", used))
     ws.column_dimensions["A"].width = 90

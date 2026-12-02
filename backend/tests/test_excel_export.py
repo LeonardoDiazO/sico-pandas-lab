@@ -229,3 +229,108 @@ def test_summary_without_percent_draws_bars_only():
     wb = _book(resumen=resumen, detalle=None)
     assert [c.value for c in wb["Resumen"][1]] == ["Cliente", "Total"]
     assert len(wb["Gráfica"]._charts) == 1
+
+
+# --- Mi tablero -------------------------------------------------------------
+
+from app.notebook.excel_export import BOARD_CHART_ROWS, SVG_ONLY_NOTE, build_board_workbook  # noqa: E402
+
+
+def _piece(kind, title, frame=None, chart=None, pivot=False, columns_by=None, **extra):
+    return {"kind": kind, "title": title, "frame": frame, "chart": chart, "agg": extra.pop("agg", "sum"),
+            "value_column": extra.pop("value_column", "Total"), "money": extra.pop("money", True),
+            "pivot": pivot, "columns_by": columns_by, "total_label": "Total general", **extra}
+
+
+def _months_frame():
+    return pd.DataFrame({"Fecha": ["2026-01", "2026-02", "Total general"], "Total general": [10.0, 20.0, 30.0],
+                         "% del total": [33.3, 66.7, 100.0]})
+
+
+def _board(blocks, **kwargs):
+    content = build_board_workbook(_datos(), blocks, filters_text=kwargs.pop("filters_text", ["Zona: Norte"]),
+                                   info_lines=["x"], style=_STYLE, money_columns=["Total"], **kwargs)
+    return load_workbook(io.BytesIO(content))
+
+
+def _rows(ws):
+    return [row[0].value for row in ws.iter_rows()]
+
+
+def test_board_sheet_stacks_pieces_in_order_with_money_and_native_charts():
+    wb = _board([
+        _piece("kpi", "Saldo total", value=600.0, value_column="Saldo"),
+        _piece("chart", "Saldo por vendedor y zona", _pivot_frame(), "agrupadas", pivot=True, columns_by="Zona",
+               value_column="Saldo"),
+        {"kind": "note", "title": "Nota", "text": "Revisar Ana\nSegunda línea"},
+        _piece("table", "Resumen", _resumen(), "pareto"),
+        _piece("kpi", "Sin datos", value=None, value_column="Saldo"),
+    ])
+    assert wb.sheetnames == ["Tablero", "Datos", "Filtros"]
+    ws = wb["Tablero"]
+    values = _rows(ws)
+    assert values[:4] == ["Mi tablero", "Filtros: Zona: Norte", None, "Saldo total"]
+    assert ws["A5"].value == 600 and ws["A5"].number_format == MONEY_FORMAT
+    # Cross table: title, header with the file's format, rows, bold total
+    assert ws["A7"].value == "Saldo por vendedor y zona"
+    assert ws["A8"].value == "Vendedor" and ws["A8"].fill.fgColor.rgb.endswith("1F7A3A")
+    assert ws["B9"].value == 300 and ws["B9"].number_format == MONEY_FORMAT
+    assert abs(ws["E9"].value - 0.667) < 1e-9 and ws["E9"].number_format == PERCENT_FORMAT
+    assert ws["A11"].value == "Total general" and ws["A11"].font.bold
+    assert ws["E11"].value == 1 and ws["F11"].value is None  # total row: no "% acumulado"
+    # Next block starts below the chart, never under it
+    note_row = values.index("Nota") + 1
+    assert note_row - 7 >= BOARD_CHART_ROWS
+    assert values[note_row] == "Revisar Ana" and values[note_row + 1] == "Segunda línea"
+    last_title = values.index("Sin datos")
+    assert values[last_title + 1] == "Sin datos con estos filtros"
+    assert len(ws._charts) == 1  # the table piece has no chart
+    bar = ws._charts[0]
+    assert bar.grouping == "clustered" and len(bar.series) == 2
+    assert wb["Filtros"]["A2"].value == "Zona: Norte"
+
+
+def test_board_chart_kinds_follow_the_screen():
+    wb = _board([
+        _piece("chart", "Pareto", _resumen(), "pareto"),
+        _piece("chart", "Ranking", _resumen(), "ranking"),
+        _piece("chart", "Apiladas", _pivot_frame(), "apiladas", pivot=True, columns_by="Zona"),
+        _piece("chart", "Por mes", _months_frame(), "tendencia", pivot=True),
+        _piece("chart", "Dona", _resumen(), "dona"),
+    ])
+    charts = wb["Tablero"]._charts
+    assert len(charts) == 5
+    pareto, ranking, stacked, months, dona = charts
+    assert type(pareto).__name__ == "BarChart"
+    line = [c for c in pareto._charts if type(c).__name__ == "LineChart"]
+    assert line and line[0].y_axis.numFmt.formatCode == "0%" and line[0].y_axis.axId == 200
+    assert type(ranking).__name__ == "BarChart" and ranking.type == "bar"
+    assert stacked.grouping == "stacked"
+    assert type(months).__name__ == "LineChart"
+    assert type(dona).__name__ == "DoughnutChart"
+
+
+def test_board_doughnut_with_a_negative_value_falls_back_to_bars():
+    frame = _resumen().assign(Total=[100.0, -5.0])
+    charts = _board([_piece("chart", "Dona", frame, "dona")])["Tablero"]._charts
+    assert type(charts[0]).__name__ == "BarChart"
+
+
+def test_board_server_only_charts_keep_their_table_with_a_note_and_no_chart():
+    ws = _board([_piece("chart", "Histograma", _resumen(), "histograma")])["Tablero"]
+    values = _rows(ws)
+    assert values[values.index("Histograma") + 1] == SVG_ONLY_NOTE
+    assert values[values.index("Histograma") + 2] == "Cliente"
+    assert len(ws._charts) == 0
+
+
+def test_board_number_format_is_chosen_per_column():
+    frame = pd.DataFrame({"Vendedor": ["Ana", "Luis"], "Kilos": [2.0, 2.5]})
+    ws = _board([_piece("table", "Promedio", frame, value_column="Kilos", money=False, agg="sum")])["Tablero"]
+    header = _rows(ws).index("Vendedor") + 1
+    assert ws.cell(row=header + 1, column=2).number_format == ws.cell(row=header + 2, column=2).number_format
+    assert ws.cell(row=header + 1, column=2).number_format == "#,##0.00"
+    mean = pd.DataFrame({"Vendedor": ["Ana"], "Kilos": [2.0]})
+    ws = _board([_piece("table", "Promedio", mean, value_column="Kilos", money=False, agg="mean")])["Tablero"]
+    header = _rows(ws).index("Vendedor") + 1
+    assert ws.cell(row=header + 1, column=2).number_format == "#,##0.00"

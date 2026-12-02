@@ -1,0 +1,676 @@
+import { HttpErrorResponse } from '@angular/common/http';
+import {
+  AfterViewInit,
+  ChangeDetectorRef,
+  Component,
+  ElementRef,
+  Input,
+  NgZone,
+  OnChanges,
+  OnDestroy,
+  QueryList,
+  SimpleChanges,
+  ViewChild,
+  ViewChildren,
+} from '@angular/core';
+import { GridItemHTMLElement, GridStack, GridStackNode } from 'gridstack';
+import { Observable, Subscription } from 'rxjs';
+
+import { ApiResponse, ChartResult, ManualFilter, TableResult } from '../../models/api.models';
+import { NotebookService } from '../../notebook/services/notebook.service';
+import { ChartView } from '../chart-canvas/chart-canvas.component';
+import { moneyColumnsChanged } from '../money-format';
+import { BoardStoreService } from './board-store.service';
+import {
+  BOARD_COLUMNS,
+  BoardPiece,
+  BoardProfile,
+  MAX_BOARD_PIECES,
+  MIN_SIZES,
+  PieceSelection,
+  readingOrder,
+} from './board.models';
+import {
+  bodyRecords,
+  canvasView,
+  chartRecords,
+  chartValueKey,
+  isSvgChart,
+  kpiValue,
+  NO_ROWS_MESSAGE,
+  pieceErrorMessage,
+  seriesKeys,
+  SESSION_LOST_MESSAGE,
+  usesPivot,
+  valueIsMoney,
+} from './piece-data';
+
+// Grid cell height and gap (px): a piece's chart is drawn to its own size.
+export const CELL_HEIGHT = 60;
+const CELL_MARGIN = 6;
+// Piece header + padding, taken off the chart's height.
+const PIECE_CHROME = 64;
+const NARROW_QUERY = '(max-width: 767.98px)';
+// Default top N of a total figure's cross table (the total covers every row).
+// The Excel export asks the same (routes.BOARD_KPI_TOP).
+const KPI_TOP = 20;
+// Titles and notes are saved this long after the last keystroke.
+const EDIT_DEBOUNCE_MS = 300;
+
+/**
+ * The PDF/image libraries, loaded only when used (and replaceable in tests).
+ */
+export const boardFileLibs = {
+  toPng: async (el: HTMLElement, options: object): Promise<string> => {
+    const { toPng } = await import('html-to-image');
+    return toPng(el, options);
+  },
+  jsPDF: async () => (await import('jspdf')).jsPDF,
+};
+
+/** What one piece shows right now (recomputed on every filter change). */
+export interface PieceState {
+  loading: boolean;
+  error: string | null;
+  empty: boolean;
+  result: TableResult | null;
+  // Cached chart inputs (a getter would hand the chart new arrays on every
+  // change detection and redraw it each time).
+  view: ChartView | null;
+  records: Record<string, unknown>[];
+  series: string[];
+  valueKey: string;
+  money: boolean;
+  kpi: number;
+  svg: ChartResult | null;
+  svgLoading: boolean;
+  stale: boolean;
+}
+
+function emptyState(): PieceState {
+  return {
+    loading: false,
+    error: null,
+    empty: false,
+    result: null,
+    view: null,
+    records: [],
+    series: [],
+    valueKey: '',
+    money: false,
+    kpi: NaN,
+    svg: null,
+    svgLoading: false,
+    stale: true,
+  };
+}
+
+/**
+ * "Mi tablero" (Sin código, paso 4): a free canvas (gridstack) where the
+ * pieces pinned from the builder - chart, table, figure - and text notes
+ * are placed, moved and resized. Each piece keeps the builder selection that
+ * produced it and is recalculated whenever the filters or the "Es dinero"
+ * marks change: its previous request is cancelled, it shows "cargando" on
+ * its own, and an error stays inside that piece. Under 768 px the canvas
+ * becomes one column in reading order with "Subir/Bajar". Keyboard: a
+ * focused piece moves with the arrows and resizes with Shift+arrows.
+ */
+@Component({
+  selector: 'app-dashboard-board',
+  standalone: false,
+  templateUrl: './dashboard-board.component.html',
+  styleUrl: './dashboard-board.component.scss',
+})
+export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDestroy {
+  @Input() profile: BoardProfile | null = null;
+  @Input() filters: ManualFilter[] = [];
+  // Filters that leave no rows: nothing is requested.
+  @Input() blockedReason: string | null = null;
+  // Requests only run while the board is on screen (stale pieces catch up
+  // when it shows again).
+  @Input() visible = false;
+  // Full screen / export: no editing controls.
+  @Input() presenting = false;
+  @Input() fileLabel: string | null = null;
+  @Input() filterChips: string[] = [];
+
+  @ViewChildren('gsItem') private gsItems?: QueryList<ElementRef<HTMLElement>>;
+
+  pieces: BoardPiece[] = [];
+  states = new Map<string, PieceState>();
+  narrow = false;
+  capturing = false;
+  confirmRemove: string | null = null;
+  announcement = '';
+  readonly maxPieces = MAX_BOARD_PIECES;
+  // Date on the header: read when presenting or capturing starts.
+  shownAt = new Date();
+
+  private grid: GridStack | null = null;
+  private gridHost: HTMLElement | null = null;
+  private subs = new Map<string, Subscription>();
+  private svgSubs = new Map<string, Subscription>();
+  private storeSub: Subscription;
+  private moneySub: Subscription;
+  private itemsSub?: Subscription;
+  private pendingEdits = new Map<string, { title?: string; text?: string }>();
+  private editTimer: ReturnType<typeof setTimeout> | null = null;
+  private media: MediaQueryList | null = null;
+  private onMedia = (e: MediaQueryListEvent) => this.ngZone.run(() => this.setNarrow(e.matches));
+
+  constructor(
+    private notebook: NotebookService,
+    readonly store: BoardStoreService,
+    private ngZone: NgZone,
+    private cdr: ChangeDetectorRef,
+    readonly host: ElementRef<HTMLElement>,
+  ) {
+    this.storeSub = this.store.pieces$.subscribe((pieces) => this.onPieces(pieces));
+    // "Es dinero" changed in step 2: every piece formats with the new marks.
+    this.moneySub = moneyColumnsChanged.subscribe(() => {
+      this.store.persist();
+      this.refreshAll();
+    });
+    if (typeof window !== 'undefined' && window.matchMedia) {
+      this.media = window.matchMedia(NARROW_QUERY);
+      this.narrow = this.media.matches;
+      this.media.addEventListener?.('change', this.onMedia);
+    }
+  }
+
+  @ViewChild('gridEl')
+  set gridEl(ref: ElementRef<HTMLElement> | undefined) {
+    const el = ref?.nativeElement ?? null;
+    if (el === this.gridHost) {
+      return;
+    }
+    this.destroyGrid();
+    this.gridHost = el;
+    if (el) {
+      this.initGrid(el);
+    }
+  }
+
+  ngAfterViewInit(): void {
+    this.itemsSub = this.gsItems?.changes.subscribe(() => this.syncWidgets());
+  }
+
+  ngOnChanges(changes: SimpleChanges): void {
+    if (changes['profile'] && !changes['profile'].firstChange) {
+      this.cancelAll();
+    }
+    if (changes['presenting']) {
+      this.confirmRemove = null;
+      if (this.presenting) {
+        this.shownAt = new Date();
+      }
+      this.grid?.setStatic(this.presenting);
+    }
+    const dataChanged =
+      (changes['filters'] && !changes['filters'].firstChange) ||
+      (changes['blockedReason'] && !changes['blockedReason'].firstChange) ||
+      (changes['profile'] && !changes['profile'].firstChange);
+    if (dataChanged) {
+      this.refreshAll();
+    } else if (changes['visible'] && this.visible) {
+      this.computeStale();
+    }
+  }
+
+  ngOnDestroy(): void {
+    this.flushEdits();
+    this.cancelAll();
+    this.storeSub.unsubscribe();
+    this.moneySub.unsubscribe();
+    this.itemsSub?.unsubscribe();
+    this.media?.removeEventListener?.('change', this.onMedia);
+    this.destroyGrid();
+  }
+
+  // --- pieces ------------------------------------------------------------
+
+  get ordered(): BoardPiece[] {
+    return readingOrder(this.pieces);
+  }
+
+  state(id: string): PieceState {
+    let s = this.states.get(id);
+    if (!s) {
+      s = emptyState();
+      this.states.set(id, s);
+    }
+    return s;
+  }
+
+  trackPiece = (_: number, p: BoardPiece) => p.id;
+
+  private onPieces(pieces: BoardPiece[]): void {
+    const removed = this.pieces.filter((p) => !pieces.some((n) => n.id === p.id));
+    for (const p of removed) {
+      this.removeWidget(p.id);
+      this.cancel(p.id);
+      this.states.delete(p.id);
+    }
+    const added = pieces.filter((p) => !this.states.has(p.id));
+    this.pieces = pieces;
+    for (const p of added) {
+      this.state(p.id);
+    }
+    if (added.length) {
+      this.computeStale();
+    }
+  }
+
+  /** Every piece is recalculated (filters, "Es dinero" or file changed). */
+  refreshAll(): void {
+    for (const p of this.pieces) {
+      this.cancel(p.id);
+      this.states.set(p.id, emptyState());
+    }
+    this.computeStale();
+  }
+
+  private computeStale(): void {
+    if (!this.visible) {
+      return;
+    }
+    for (const p of this.pieces) {
+      const s = this.state(p.id);
+      if (s.stale) {
+        this.compute(p);
+      }
+    }
+  }
+
+  private compute(piece: BoardPiece): void {
+    const s = this.state(piece.id);
+    s.stale = false;
+    this.cancel(piece.id);
+    if (piece.kind === 'note' || !piece.selection) {
+      return;
+    }
+    const fresh = emptyState();
+    fresh.stale = false;
+    this.states.set(piece.id, fresh);
+    if (this.store.sessionLost) {
+      fresh.error = SESSION_LOST_MESSAGE;
+      return;
+    }
+    if (!this.profile) {
+      fresh.error = SESSION_LOST_MESSAGE;
+      return;
+    }
+    if (this.blockedReason) {
+      fresh.empty = true;
+      return;
+    }
+    const selection = piece.selection;
+    fresh.loading = true;
+    this.subs.set(
+      piece.id,
+      this.request(piece.kind, selection).subscribe({
+        next: (res) => this.onResult(piece, res),
+        error: (err: HttpErrorResponse) => {
+          const st = this.state(piece.id);
+          st.loading = false;
+          st.error = pieceErrorMessage({
+            message: typeof err.error?.message === 'string' ? err.error.message : 'No se pudo calcular esta pieza. Revisa tu conexión.',
+          });
+        },
+      }),
+    );
+  }
+
+  private request(kind: string, s: PieceSelection): Observable<ApiResponse<TableResult>> {
+    const variable = this.profile!.variable;
+    if (usesPivot(kind, s)) {
+      const total = kind === 'kpi';
+      return this.notebook.pivotTable({
+        variable,
+        rows: [s.rows],
+        columnsBy: total ? null : s.columnsBy,
+        valueColumn: s.valueColumn,
+        agg: s.agg,
+        filters: this.filters ?? [],
+        showPercent: total ? false : s.showPercent,
+        topN: total ? KPI_TOP : s.topN,
+        dateColumns: s.dateColumns,
+      });
+    }
+    // A group figure looks its group up among all the groups.
+    const topN = kind === 'kpi' ? null : s.topN;
+    return this.notebook.summaryTable(variable, [s.rows], s.valueColumn, false, this.filters ?? [], s.agg, {
+      topN,
+      showPercent: kind === 'kpi' ? true : s.showPercent,
+    });
+  }
+
+  private onResult(piece: BoardPiece, res: ApiResponse<TableResult>): void {
+    const st = this.state(piece.id);
+    const s = piece.selection!;
+    st.loading = false;
+    const data = res.data ?? null;
+    if (!data || data.error) {
+      st.error = pieceErrorMessage(data?.error ?? { message: 'No se pudo calcular esta pieza.' });
+      return;
+    }
+    st.result = data;
+    st.money = valueIsMoney(s, data);
+    if (piece.kind === 'kpi') {
+      st.kpi = kpiValue(s, data);
+      st.empty = Number.isNaN(st.kpi);
+      return;
+    }
+    if (bodyRecords(piece.kind, s, data).length === 0) {
+      st.empty = true;
+      return;
+    }
+    if (piece.kind === 'chart') {
+      st.view = canvasView(s);
+      st.records = chartRecords(s, data);
+      st.series = seriesKeys(s, data);
+      st.valueKey = chartValueKey(s, data);
+      if (isSvgChart(s.chart)) {
+        this.loadSvg(piece);
+      }
+    }
+  }
+
+  private loadSvg(piece: BoardPiece): void {
+    const s = piece.selection!;
+    const st = this.state(piece.id);
+    if (!s.valueColumn || !this.profile || (s.chart === 'dispersion' && !s.scatterX)) {
+      st.error = 'Esta gráfica necesita una columna de valor: vuelve a armarla en «Armar análisis».';
+      return;
+    }
+    const columns = s.chart === 'heatmap' ? [s.rows, s.columnsBy ?? ''] : s.chart === 'dispersion' ? [s.scatterX ?? '', s.valueColumn] : [];
+    st.svgLoading = true;
+    this.svgSubs.set(
+      piece.id,
+      this.notebook.generateChart(this.profile.variable, columns, s.valueColumn, s.chart, true, this.filters ?? []).subscribe({
+        next: (res) => {
+          st.svgLoading = false;
+          const data = res.data ?? null;
+          if (!data || data.error || (!data.chart_svg && data.needsConfirmation)) {
+            st.error = pieceErrorMessage(data?.error ?? { message: res.message || 'No se pudo dibujar la gráfica de esta pieza.' });
+            return;
+          }
+          st.svg = data;
+        },
+        error: () => {
+          st.svgLoading = false;
+          st.error = 'No se pudo dibujar la gráfica de esta pieza.';
+        },
+      }),
+    );
+  }
+
+  private cancel(id: string): void {
+    this.subs.get(id)?.unsubscribe();
+    this.subs.delete(id);
+    this.svgSubs.get(id)?.unsubscribe();
+    this.svgSubs.delete(id);
+  }
+
+  private cancelAll(): void {
+    for (const id of [...this.subs.keys(), ...this.svgSubs.keys()]) {
+      this.cancel(id);
+    }
+  }
+
+  retry(piece: BoardPiece): void {
+    this.compute(piece);
+  }
+
+  chartHeight(p: BoardPiece): number {
+    if (this.narrow) {
+      return 280;
+    }
+    return Math.max(120, p.h * CELL_HEIGHT + (p.h - 1) * CELL_MARGIN - PIECE_CHROME);
+  }
+
+  // --- editing -----------------------------------------------------------
+
+  addNote(): void {
+    const piece = this.store.addNote();
+    if (piece) {
+      this.announce('Nota agregada al tablero.');
+    }
+  }
+
+  setTitle(piece: BoardPiece, title: string): void {
+    this.queueEdit(piece.id, { title });
+  }
+
+  setText(piece: BoardPiece, text: string): void {
+    this.queueEdit(piece.id, { text });
+  }
+
+  /** Leaving the title: an empty one goes back to the automatic name. */
+  commitTitle(piece: BoardPiece, input: HTMLInputElement): void {
+    if (!input.value.trim()) {
+      input.value = this.fallbackTitle(piece);
+      this.queueEdit(piece.id, { title: input.value });
+    }
+    this.flushEdits();
+  }
+
+  private fallbackTitle(piece: BoardPiece): string {
+    return piece.defaultTitle || (piece.kind === 'note' ? 'Nota' : 'Sin título');
+  }
+
+  private queueEdit(id: string, patch: { title?: string; text?: string }): void {
+    this.pendingEdits.set(id, { ...this.pendingEdits.get(id), ...patch });
+    if (this.editTimer) {
+      clearTimeout(this.editTimer);
+    }
+    this.editTimer = setTimeout(() => this.flushEdits(), EDIT_DEBOUNCE_MS);
+  }
+
+  /** Saves the titles/notes typed so far (one write for the whole burst). */
+  flushEdits(): void {
+    if (this.editTimer) {
+      clearTimeout(this.editTimer);
+      this.editTimer = null;
+    }
+    for (const [id, patch] of this.pendingEdits) {
+      const piece = this.pieces.find((p) => p.id === id);
+      if (!piece) {
+        continue;
+      }
+      const title = patch.title !== undefined && !patch.title.trim() ? this.fallbackTitle(piece) : patch.title;
+      this.store.update(id, { ...patch, ...(title !== undefined ? { title } : {}) });
+    }
+    this.pendingEdits.clear();
+  }
+
+  askRemove(piece: BoardPiece): void {
+    this.confirmRemove = piece.id;
+    // The question takes the focus (its "Sí, quitar" button).
+    this.focusLater(`[data-piece-id="${piece.id}"] .piece-confirm button`);
+  }
+
+  cancelRemove(): void {
+    this.confirmRemove = null;
+  }
+
+  remove(piece: BoardPiece): void {
+    this.confirmRemove = null;
+    const order = readingOrder(this.pieces);
+    const index = order.findIndex((p) => p.id === piece.id);
+    const next = order[index + 1] ?? order[index - 1] ?? null;
+    this.pendingEdits.delete(piece.id);
+    this.store.remove(piece.id);
+    this.announce(`Se quitó «${piece.title}» del tablero.`);
+    // Focus goes to the next piece (or the board's heading).
+    this.focusLater(next ? `[data-piece-id="${next.id}"]` : '.board-heading');
+  }
+
+  cancelRemoveAndFocus(piece: BoardPiece): void {
+    this.confirmRemove = null;
+    this.focusLater(`[data-piece-id="${piece.id}"]`);
+  }
+
+  private focusLater(selector: string): void {
+    setTimeout(() => this.host.nativeElement.querySelector<HTMLElement>(selector)?.focus());
+  }
+
+  moveInColumn(piece: BoardPiece, direction: -1 | 1): void {
+    this.store.move(piece.id, direction);
+    this.announce(direction < 0 ? `«${piece.title}» subió.` : `«${piece.title}» bajó.`);
+  }
+
+  /** Arrows move the focused piece one cell; Shift+arrows resize it. */
+  onPieceKey(event: KeyboardEvent, piece: BoardPiece): void {
+    if (event.target !== event.currentTarget || this.presenting) {
+      return; // typing in the title or the note
+    }
+    if (event.key === 'Delete' || event.key === 'Backspace') {
+      event.preventDefault();
+      this.askRemove(piece);
+      return;
+    }
+    const delta: Record<string, [number, number]> = {
+      ArrowLeft: [-1, 0],
+      ArrowRight: [1, 0],
+      ArrowUp: [0, -1],
+      ArrowDown: [0, 1],
+    };
+    const d = delta[event.key];
+    if (!d) {
+      return;
+    }
+    event.preventDefault();
+    if (this.narrow) {
+      if (d[1] !== 0) {
+        this.moveInColumn(piece, d[1] as -1 | 1);
+      }
+      return;
+    }
+    const min = MIN_SIZES[piece.kind];
+    let { x, y, w, h } = piece;
+    if (event.shiftKey) {
+      w = Math.min(BOARD_COLUMNS - x, Math.max(min.w, w + d[0]));
+      h = Math.max(min.h, h + d[1]);
+    } else {
+      x = Math.min(BOARD_COLUMNS - w, Math.max(0, x + d[0]));
+      y = Math.max(0, y + d[1]);
+    }
+    const el = this.itemEl(piece.id);
+    if (this.grid && el) {
+      this.grid.update(el, { x, y, w, h });
+      this.syncLayout();
+    } else {
+      this.store.setLayout([{ id: piece.id, x, y, w, h }]);
+    }
+    const now = this.pieces.find((p) => p.id === piece.id) ?? piece;
+    this.announce(
+      event.shiftKey
+        ? `Tamaño: ${now.w} de ancho por ${now.h} de alto.`
+        : `Posición: columna ${now.x + 1}, fila ${now.y + 1}.`,
+    );
+    // Keep the focus on the piece that moved.
+    setTimeout(() => this.itemEl(piece.id)?.querySelector<HTMLElement>('.piece')?.focus());
+  }
+
+  private announce(text: string): void {
+    this.announcement = text;
+  }
+
+  // --- canvas (gridstack) --------------------------------------------------
+
+  private initGrid(el: HTMLElement): void {
+    const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    this.grid = GridStack.init(
+      {
+        column: BOARD_COLUMNS,
+        cellHeight: CELL_HEIGHT,
+        margin: CELL_MARGIN,
+        mode: 'float',
+        animate: !reduce,
+        staticGrid: this.presenting,
+        handle: '.piece-head',
+        draggable: { handle: '.piece-head', cancel: 'input,textarea,button,select,option' },
+        resizable: { handles: 'se,e,s' },
+      },
+      el,
+    );
+    this.grid?.on('change', () => this.ngZone.run(() => this.syncLayout()));
+  }
+
+  private destroyGrid(): void {
+    this.grid?.destroy(false);
+    this.grid = null;
+  }
+
+  /** Pieces Angular just rendered become canvas widgets. */
+  private syncWidgets(): void {
+    if (!this.grid || !this.gsItems) {
+      return;
+    }
+    for (const ref of this.gsItems) {
+      const el = ref.nativeElement as GridItemHTMLElement;
+      if (!el.gridstackNode) {
+        this.grid.makeWidget(el);
+      }
+    }
+    this.syncLayout();
+  }
+
+  private syncLayout(): void {
+    const nodes: GridStackNode[] = this.grid?.engine.nodes ?? [];
+    this.store.setLayout(
+      nodes
+        .filter((n) => typeof n.id === 'string')
+        .map((n) => ({ id: String(n.id), x: n.x ?? 0, y: n.y ?? 0, w: n.w ?? 1, h: n.h ?? 1 })),
+    );
+  }
+
+  private removeWidget(id: string): void {
+    const el = this.itemEl(id);
+    if (this.grid && el && (el as GridItemHTMLElement).gridstackNode) {
+      this.grid.removeWidget(el, false, false);
+    }
+  }
+
+  private itemEl(id: string): HTMLElement | null {
+    return this.gsItems?.find((r) => r.nativeElement.getAttribute('gs-id') === id)?.nativeElement ?? null;
+  }
+
+  private setNarrow(narrow: boolean): void {
+    this.narrow = narrow;
+  }
+
+  // --- export --------------------------------------------------------------
+
+  /**
+   * The board as a PNG, as it is on screen without the editing controls,
+   * with its title and active filters (for "Descargar PDF" / "Imagen").
+   */
+  async snapshot(): Promise<{ dataUrl: string; width: number; height: number }> {
+    this.flushEdits();
+    this.shownAt = new Date();
+    this.capturing = true;
+    this.confirmRemove = null;
+    this.cdr.detectChanges();
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
+    try {
+      const el = this.host.nativeElement.querySelector<HTMLElement>('.board-sheet') ?? this.host.nativeElement;
+      const background =
+        getComputedStyle(document.documentElement).getPropertyValue('--surface').trim() || '#ffffff';
+      const dataUrl = await boardFileLibs.toPng(el, {
+        pixelRatio: 2,
+        backgroundColor: background,
+        filter: (node: Node) =>
+          !(
+            node instanceof HTMLElement &&
+            (node.classList.contains('no-capture') || node.classList.contains('ui-resizable-handle'))
+          ),
+      });
+      return { dataUrl, width: el.scrollWidth, height: el.scrollHeight };
+    } finally {
+      this.capturing = false;
+      this.cdr.detectChanges();
+    }
+  }
+}

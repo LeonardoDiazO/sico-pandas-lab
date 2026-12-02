@@ -19,6 +19,8 @@ export interface ExcelDataset {
   quality: DataQuality | null;
   sheetsUsed: string[];
   origin: DatasetOrigin;
+  // Identity of this load: a later upload of a look-alike file is another file.
+  uploadId?: string;
 }
 
 export interface SessionVariable {
@@ -70,6 +72,7 @@ export class DatasetService {
           quality: profile.quality ?? null,
           sheetsUsed: result.sheetsUsed ?? [],
           origin,
+          uploadId: `${Date.now().toString(36)}-${current.version + 1}`,
         }
       : // A sico table load binds its own df_<tabla>; it never replaces the
         // Excel, unless it was loaded under the same variable name.

@@ -249,4 +249,53 @@ describe('ManualBuilderComponent', () => {
     );
     expect(c.groupCount).toBe(2);
   });
+
+  describe('"Fijar al tablero"', () => {
+    function arm(): void {
+      c.rowsBy = 'Vendedor';
+      c.build();
+      http.expectOne((r) => r.url.endsWith('/summary-table')).flush(
+        ok({
+          valueColumn: 'Saldo',
+          result_records: [
+            { Vendedor: 'Ana', Saldo: '$ 300', '% del total': 75, '% acumulado': 75, '80/20': '✓' },
+            { Vendedor: 'Luis', Saldo: '$ 100', '% del total': 25, '% acumulado': 100, '80/20': '' },
+          ],
+        }),
+      );
+    }
+
+    it('pins the selection on screen (not its numbers) as a chart, a table or a figure', () => {
+      const pins: unknown[] = [];
+      c.pin.subscribe((p) => pins.push(p));
+      expect(c.pinSelection).toBeNull();
+      arm();
+      c.pinAs('chart');
+      c.pinAs('table');
+      c.pinFigure(null);
+      c.pinFigure('Luis');
+      expect(pins.length).toBe(4);
+      expect(pins[0]).toEqual({
+        kind: 'chart',
+        title: 'Suma de Saldo por Vendedor',
+        selection: jasmine.objectContaining({ rows: 'Vendedor', valueColumn: 'Saldo', agg: 'sum', topN: 20, chart: 'dona' }),
+      });
+      expect(pins[2]).toEqual(
+        jasmine.objectContaining({ kind: 'kpi', title: 'Suma de Saldo (total)', selection: jasmine.objectContaining({ group: null }) }),
+      );
+      expect(pins[3]).toEqual(
+        jasmine.objectContaining({ kind: 'kpi', title: 'Suma de Saldo: Luis', selection: jasmine.objectContaining({ group: 'Luis' }) }),
+      );
+    });
+
+    it('does not pin when the board is full', () => {
+      const pins: unknown[] = [];
+      c.pin.subscribe((p) => pins.push(p));
+      arm();
+      c.pinBlockedReason = 'El tablero ya tiene 12 piezas';
+      c.pinAs('chart');
+      c.pinFigure(null);
+      expect(pins.length).toBe(0);
+    });
+  });
 });

@@ -269,3 +269,71 @@ html {
   }
 }
 
+
+// Sin código, paso 4: "Armar análisis" / "Mi tablero" tabs and the board
+// stage (global: the no-code-home stylesheet is at its size budget).
+.step4-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.step4-tab {
+  border: none;
+  background: none;
+  padding: 8px 14px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--ink-muted);
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  cursor: pointer;
+
+  &.on {
+    color: var(--brand-ink);
+    border-bottom-color: var(--brand);
+  }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+}
+
+.board-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.board-stage {
+  position: relative;
+
+  &.is-presenting {
+    background: var(--bg);
+    overflow: auto;
+    padding: 16px;
+  }
+
+  &.is-expanded {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+  }
+}
+
+.board-exit {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  z-index: 2;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  border-radius: var(--radius-sm);
+  padding: 4px 10px;
+  font: inherit;
+  cursor: pointer;
+}

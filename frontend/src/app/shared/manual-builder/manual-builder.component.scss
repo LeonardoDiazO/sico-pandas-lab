@@ -234,3 +234,38 @@ select {
     animation: none;
   }
 }
+
+.mb-pin {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin: 4px 0 10px;
+}
+
+.mb-pin-label {
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.btn-pin {
+  border: 1px solid var(--brand-soft-border);
+  background: var(--brand-soft);
+  color: var(--brand-ink);
+  border-radius: var(--radius-sm);
+  padding: 4px 10px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}
+
+.btn-pin-card {
+  margin-top: 6px;
+  font-size: 12px;
+  padding: 2px 8px;
+}

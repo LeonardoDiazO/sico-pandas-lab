@@ -1,0 +1,442 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { ChangeDetectorRef, ElementRef, NgZone, SimpleChange } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+
+import { SessionService } from '../../core/session.service';
+import { ExcelProfileColumn, ManualFilter } from '../../models/api.models';
+import { NotebookService } from '../../notebook/services/notebook.service';
+import { setMoneyColumns } from '../money-format';
+import { BoardStoreService } from './board-store.service';
+import { BoardPin, firstFreeSlot, MAX_BOARD_PIECES, PieceSelection, readingOrder } from './board.models';
+import { SharedModule } from '../shared-module';
+import { DashboardBoardComponent } from './dashboard-board.component';
+
+const COLUMNS: ExcelProfileColumn[] = [
+  { name: 'Vendedor', type: 'categorica' },
+  { name: 'Zona', type: 'categorica' },
+  { name: 'Saldo', type: 'numerica' },
+];
+const PROFILE = { variable: 'df', columns: COLUMNS, rows: 10 };
+
+const SUMMARY: PieceSelection = {
+  rows: 'Vendedor',
+  columnsBy: null,
+  valueColumn: 'Saldo',
+  agg: 'sum',
+  showPercent: true,
+  topN: 20,
+  dateColumns: [],
+  chart: 'pareto',
+  scatterX: null,
+};
+
+function ok(data: object) {
+  return {
+    success: true,
+    status: 200,
+    message: 'ok',
+    data: { stdout: '', result_html: '<table></table>', result_text: null, chart_svg: null, error: null, explanation: null, ...data },
+  };
+}
+
+const SUMMARY_RECORDS = [
+  { Vendedor: 'Ana', Saldo: '$ 300', '% del total': 75, '% acumulado': 75, '80/20': '✓' },
+  { Vendedor: 'Luis', Saldo: '$ 100', '% del total': 25, '% acumulado': 100, '80/20': '' },
+];
+
+function clearStorage(): void {
+  try {
+    localStorage.removeItem('sico-pandas-lab-board');
+  } catch {
+    // blocked
+  }
+}
+
+describe('board models', () => {
+  it('places a new piece in the first free spot and reads the canvas top to bottom, left to right', () => {
+    const pieces = [
+      { id: 'a', kind: 'chart' as const, title: 'A', x: 0, y: 0, w: 6, h: 5 },
+      { id: 'b', kind: 'kpi' as const, title: 'B', x: 6, y: 0, w: 3, h: 2 },
+    ];
+    expect(firstFreeSlot(pieces, 3, 2)).toEqual({ x: 9, y: 0 });
+    expect(firstFreeSlot(pieces, 6, 5)).toEqual({ x: 6, y: 2 });
+    const order = readingOrder([{ ...pieces[0], y: 4 }, pieces[1], { ...pieces[1], id: 'c', x: 0, y: 0 }]);
+    expect(order.map((p) => p.id)).toEqual(['c', 'b', 'a']);
+  });
+});
+
+describe('BoardStoreService', () => {
+  beforeEach(clearStorage);
+  afterEach(clearStorage);
+
+  const pin: BoardPin = { kind: 'chart', title: 'Suma de Saldo por Vendedor', selection: SUMMARY };
+
+  it('keeps at most 12 pieces and saves them for this file', () => {
+    const store = new BoardStoreService(new SessionService());
+    store.start(PROFILE, false);
+    for (let i = 0; i < MAX_BOARD_PIECES + 2; i++) {
+      store.add(pin);
+    }
+    expect(store.count).toBe(MAX_BOARD_PIECES);
+    expect(store.full).toBeTrue();
+    expect(store.addNote()).toBeNull();
+    expect(store.saved()?.pieces.length).toBe(MAX_BOARD_PIECES);
+    // No two pieces overlap
+    const cells = new Set<string>();
+    for (const p of store.pieces) {
+      for (let x = p.x; x < p.x + p.w; x++) {
+        for (let y = p.y; y < p.y + p.h; y++) {
+          expect(cells.has(`${x},${y}`)).toBeFalse();
+          cells.add(`${x},${y}`);
+        }
+      }
+    }
+  });
+
+  it('the same file keeps its board; another file starts empty', () => {
+    const store = new BoardStoreService(new SessionService());
+    store.start(PROFILE, false);
+    store.add(pin);
+    const again = new BoardStoreService(new SessionService());
+    again.start(PROFILE, true);
+    expect(again.count).toBe(1);
+    again.start({ ...PROFILE, rows: 99 }, true);
+    expect(again.count).toBe(0);
+  });
+
+  it('"Subir/Bajar" swaps a piece with its neighbour in reading order', () => {
+    const store = new BoardStoreService(new SessionService());
+    store.start(PROFILE, false);
+    const a = store.add(pin)!;
+    const b = store.add({ ...pin, title: 'B' })!;
+    store.move(b.id, -1);
+    expect(readingOrder(store.pieces).map((p) => p.id)).toEqual([b.id, a.id]);
+  });
+
+  it('an old or damaged saved board is dropped instead of breaking step 4', () => {
+    const store = new BoardStoreService(new SessionService());
+    localStorage.setItem('sico-pandas-lab-board', JSON.stringify({ fileKey: 'x', profile: { variable: 'df' }, pieces: [] }));
+    expect(store.saved()).toBeNull();
+    expect(localStorage.getItem('sico-pandas-lab-board')).toBeNull();
+    localStorage.setItem(
+      'sico-pandas-lab-board',
+      JSON.stringify({ fileKey: 'x', profile: PROFILE, pieces: [{ id: 'a', kind: 'chart', title: 'A', x: 0, y: 0, w: 6, h: 5, selection: { rows: 'Vendedor' } }] }),
+    );
+    expect(store.saved()).toBeNull();
+    localStorage.setItem('sico-pandas-lab-board', '{not json');
+    expect(store.saved()).toBeNull();
+  });
+
+  it('another upload of a look-alike file is another board', () => {
+    const store = new BoardStoreService(new SessionService());
+    store.start({ ...PROFILE, uploadId: 'u1' }, false);
+    store.add(pin);
+    const again = new BoardStoreService(new SessionService());
+    again.start({ ...PROFILE, uploadId: 'u2' }, true);
+    expect(again.count).toBe(0);
+  });
+
+  it('works without localStorage', () => {
+    spyOn(localStorage, 'setItem').and.throwError('blocked');
+    spyOn(localStorage, 'getItem').and.throwError('blocked');
+    const store = new BoardStoreService(new SessionService());
+    store.start(PROFILE, true);
+    store.add(pin);
+    expect(store.count).toBe(1);
+    expect(store.saved()).toBeNull();
+  });
+});
+
+describe('DashboardBoardComponent', () => {
+  let http: HttpTestingController;
+  let store: BoardStoreService;
+  let c: DashboardBoardComponent;
+
+  function setFilters(filters: ManualFilter[], blocked: string | null = null): void {
+    const prev = c.filters;
+    c.filters = filters;
+    c.blockedReason = blocked;
+    c.ngOnChanges({
+      filters: new SimpleChange(prev, filters, false),
+      blockedReason: new SimpleChange(null, blocked, false),
+    });
+  }
+
+  beforeEach(() => {
+    clearStorage();
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    http = TestBed.inject(HttpTestingController);
+    store = new BoardStoreService(new SessionService());
+    store.start(PROFILE, false);
+    const cdr = { detectChanges: () => undefined } as unknown as ChangeDetectorRef;
+    c = new DashboardBoardComponent(
+      TestBed.inject(NotebookService),
+      store,
+      TestBed.inject(NgZone),
+      cdr,
+      new ElementRef(document.createElement('div')),
+    );
+    c.profile = PROFILE;
+    c.visible = true;
+    c.ngOnChanges({ profile: new SimpleChange(null, PROFILE, true), visible: new SimpleChange(false, true, true) });
+  });
+
+  afterEach(() => {
+    http.verify();
+    c.ngOnDestroy();
+    setMoneyColumns(null);
+    clearStorage();
+  });
+
+  it('a pinned chart is calculated with the current filters and drawn from its records', () => {
+    c.filters = [{ column: 'Zona', values: ['Norte'] }];
+    const piece = store.add({ kind: 'chart', title: 'Saldo', selection: SUMMARY })!;
+    const req = http.expectOne((r) => r.url.endsWith('/summary-table'));
+    expect(req.request.body).toEqual(
+      jasmine.objectContaining({ columns: ['Vendedor'], valueColumn: 'Saldo', topN: 20, filters: c.filters }),
+    );
+    req.flush(ok({ valueColumn: 'Saldo', result_records: SUMMARY_RECORDS }));
+    const st = c.state(piece.id);
+    expect(st.loading).toBeFalse();
+    expect(st.view).toBe('pareto');
+    expect(st.records.length).toBe(2);
+    expect(st.money).toBeTrue();
+  });
+
+  it('changing a filter recalculates every piece, cancelling the old requests; an error stays in its piece', () => {
+    store.add({ kind: 'chart', title: 'Uno', selection: SUMMARY });
+    store.add({ kind: 'table', title: 'Dos', selection: { ...SUMMARY, columnsBy: 'Zona', chart: 'agrupadas' } });
+    const first = http.match(() => true);
+    expect(first.length).toBe(2);
+
+    setFilters([{ column: 'Zona', values: ['Sur'] }]);
+    expect(first.every((r) => r.cancelled)).toBeTrue();
+    const [a, b] = store.pieces;
+    expect(c.state(a.id).loading).toBeTrue();
+    expect(c.state(b.id).loading).toBeTrue();
+    expect(c.state(a.id).result).toBeNull(); // never numbers of the old filters
+
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok({ valueColumn: 'Saldo', result_records: SUMMARY_RECORDS }));
+    http
+      .expectOne((r) => r.url.endsWith('/pivot-table'))
+      .flush({ success: false, status: 400, message: 'La columna «Zona» no está en el archivo.' }, { status: 400, statusText: 'x' });
+    expect(c.state(a.id).result).not.toBeNull();
+    expect(c.state(b.id).error).toContain('Zona');
+  });
+
+  it('filters with no rows: every piece says so without asking, and comes back when relaxed', () => {
+    const piece = store.add({ kind: 'table', title: 'T', selection: SUMMARY })!;
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok({ valueColumn: 'Saldo', result_records: SUMMARY_RECORDS }));
+    setFilters([{ column: 'Zona', values: [] }], 'Los filtros no dejan ninguna fila');
+    http.expectNone(() => true);
+    expect(c.state(piece.id).empty).toBeTrue();
+    setFilters([]);
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok({ valueColumn: 'Saldo', result_records: SUMMARY_RECORDS }));
+    expect(c.state(piece.id).empty).toBeFalse();
+  });
+
+  it('a total figure reads the "Total general" of the cross table; a group figure its row', () => {
+    const total = store.add({ kind: 'kpi', title: 'Saldo total', selection: { ...SUMMARY, group: null } })!;
+    const group = store.add({ kind: 'kpi', title: 'Saldo de Luis', selection: { ...SUMMARY, group: 'Luis' } })!;
+    const pivot = http.expectOne((r) => r.url.endsWith('/pivot-table'));
+    expect(pivot.request.body).toEqual(jasmine.objectContaining({ columnsBy: null, showPercent: false }));
+    pivot.flush(
+      ok({
+        valueColumn: 'Saldo',
+        totalLabel: 'Total general',
+        result_records: [
+          { Vendedor: 'Ana', 'Total general': '$ 300' },
+          { Vendedor: 'Total general', 'Total general': '$ 1.400' },
+        ],
+      }),
+    );
+    const summary = http.expectOne((r) => r.url.endsWith('/summary-table'));
+    expect(summary.request.body.topN).toBeNull(); // the group is never folded into "Otros"
+    summary.flush(ok({ valueColumn: 'Saldo', result_records: SUMMARY_RECORDS }));
+    expect(c.state(total.id).kpi).toBe(1400);
+    expect(c.state(group.id).kpi).toBe(100);
+    expect(c.state(group.id).money).toBeTrue();
+  });
+
+  it('a lost server session asks to upload the file again', () => {
+    const piece = store.add({ kind: 'table', title: 'T', selection: SUMMARY })!;
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(
+      ok({ error: { type: 'NameError', message: "name 'df' is not defined", traceback: '' } }),
+    );
+    expect(c.state(piece.id).error).toContain('vuelve a subir el archivo');
+  });
+
+  it('nothing is requested while the board is hidden; stale pieces catch up when it shows', () => {
+    c.visible = false;
+    c.ngOnChanges({ visible: new SimpleChange(true, false, false) });
+    store.add({ kind: 'table', title: 'T', selection: SUMMARY });
+    http.expectNone(() => true);
+    c.visible = true;
+    c.ngOnChanges({ visible: new SimpleChange(false, true, false) });
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok({ valueColumn: 'Saldo', result_records: SUMMARY_RECORDS }));
+    expect(c.state(store.pieces[0].id).result).not.toBeNull();
+  });
+
+  it('"Es dinero" changes recalculate the pieces', () => {
+    store.add({ kind: 'table', title: 'T', selection: SUMMARY });
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok({ valueColumn: 'Saldo', result_records: SUMMARY_RECORDS }));
+    setMoneyColumns(['Saldo']);
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok({ valueColumn: 'Saldo', result_records: SUMMARY_RECORDS }));
+    expect(c.state(store.pieces[0].id).result).not.toBeNull();
+    expect(store.saved()?.money).toEqual(['Saldo']);
+  });
+
+  it('keyboard: arrows move the piece, Shift+arrows resize it, Delete asks before removing', () => {
+    const note = store.addNote()!;
+    const key = (k: string, shift = false) => {
+      const el = document.createElement('article');
+      const event = new KeyboardEvent('keydown', { key: k, shiftKey: shift });
+      Object.defineProperty(event, 'target', { value: el });
+      Object.defineProperty(event, 'currentTarget', { value: el });
+      c.onPieceKey(event, store.pieces.find((p) => p.id === note.id)!);
+    };
+    c.narrow = false;
+    key('ArrowRight');
+    key('ArrowDown');
+    expect(store.pieces[0]).toEqual(jasmine.objectContaining({ x: 1, y: 1 }));
+    key('ArrowRight', true);
+    expect(store.pieces[0].w).toBe(5);
+    expect(c.announcement).toContain('Tamaño');
+    key('Delete');
+    expect(c.confirmRemove).toBe(note.id);
+    expect(store.count).toBe(1); // not yet
+    c.remove(store.pieces[0]);
+    expect(store.count).toBe(0);
+  });
+
+  it('titles and notes are saved once typing stops; an emptied title goes back to the automatic name', () => {
+    jasmine.clock().install();
+    try {
+      const piece = store.add({ kind: 'table', title: 'Suma de Saldo por Vendedor', selection: SUMMARY })!;
+      http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok({ valueColumn: 'Saldo', result_records: SUMMARY_RECORDS }));
+      const writes = spyOn(localStorage, 'setItem').and.callThrough();
+      c.setTitle(piece, 'P');
+      c.setTitle(piece, 'Pa');
+      c.setTitle(piece, 'Para la junta');
+      expect(writes).not.toHaveBeenCalled();
+      jasmine.clock().tick(300);
+      expect(writes).toHaveBeenCalledTimes(1);
+      expect(store.saved()?.pieces[0].title).toBe('Para la junta');
+
+      const input = document.createElement('input');
+      input.value = '  ';
+      c.setTitle(store.pieces[0], '  ');
+      c.commitTitle(store.pieces[0], input);
+      expect(input.value).toBe('Suma de Saldo por Vendedor');
+      expect(store.pieces[0].title).toBe('Suma de Saldo por Vendedor');
+
+      const note = store.addNote()!;
+      c.setText(note, 'Revisar cartera');
+      c.ngOnDestroy(); // leaving flushes what was typed
+      expect(store.saved()?.pieces[1].text).toBe('Revisar cartera');
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+
+  it('rows by month go to /pivot-table and the chart reads its "Total general"', () => {
+    const piece = store.add({
+      kind: 'chart',
+      title: 'Por mes',
+      selection: { ...SUMMARY, rows: 'Fecha', dateColumns: ['Fecha'], chart: 'tendencia' },
+    })!;
+    const req = http.expectOne((r) => r.url.endsWith('/pivot-table'));
+    expect(req.request.body).toEqual(jasmine.objectContaining({ rows: ['Fecha'], dateColumns: ['Fecha'] }));
+    req.flush(
+      ok({
+        valueColumn: 'Saldo',
+        totalLabel: 'Total general',
+        result_records: [
+          { Fecha: '2026-01', 'Total general': '$ 10' },
+          { Fecha: '2026-02', 'Total general': '$ 20' },
+          { Fecha: 'Total general', 'Total general': '$ 30' },
+        ],
+      }),
+    );
+    const st = c.state(piece.id);
+    expect(st.view).toBe('tendencia');
+    expect(st.records.map((r) => r['Saldo'])).toEqual(['$ 10', '$ 20']);
+  });
+
+  it('a server-drawn chart says why when it cannot be drawn', () => {
+    const noValue = store.add({
+      kind: 'chart',
+      title: 'Histograma',
+      selection: { ...SUMMARY, valueColumn: null, agg: 'count', chart: 'histograma' },
+    })!;
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok({ valueColumn: 'Cantidad de filas', result_records: SUMMARY_RECORDS }));
+    expect(c.state(noValue.id).error).toContain('columna de valor');
+
+    const lost = store.add({ kind: 'chart', title: 'Histograma', selection: { ...SUMMARY, chart: 'histograma' } })!;
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok({ valueColumn: 'Saldo', result_records: SUMMARY_RECORDS }));
+    http.expectOne((r) => r.url.endsWith('/generate-chart')).flush(
+      ok({ error: { type: 'NameError', message: "name 'df' is not defined", traceback: '' } }),
+    );
+    expect(c.state(lost.id).svg).toBeNull();
+    expect(c.state(lost.id).error).toContain('vuelve a subir el archivo');
+  });
+});
+
+describe('DashboardBoardComponent (rendered)', () => {
+  beforeEach(() => {
+    clearStorage();
+    TestBed.configureTestingModule({
+      imports: [SharedModule],
+      providers: [provideHttpClient(), provideHttpClientTesting()],
+    });
+  });
+
+  afterEach(() => {
+    TestBed.inject(HttpTestingController).match(() => true);
+    clearStorage();
+  });
+
+  it('puts every piece on the canvas, and drops the editing controls when presenting', () => {
+    const store = TestBed.inject(BoardStoreService);
+    store.start(PROFILE, false);
+    store.addNote();
+    store.add({ kind: 'table', title: 'Saldo por vendedor', selection: SUMMARY });
+    const fixture = TestBed.createComponent(DashboardBoardComponent);
+    fixture.componentInstance.profile = PROFILE;
+    fixture.componentInstance.narrow = false;
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    const items = host.querySelectorAll<HTMLElement>('.grid-stack-item');
+    expect(items.length).toBe(2);
+    expect((items[0] as unknown as { gridstackNode?: unknown }).gridstackNode).toBeTruthy();
+    expect(host.querySelectorAll('.piece-title-input').length).toBe(2);
+
+    store.add({ kind: 'kpi', title: 'Total', selection: { ...SUMMARY, group: null } });
+    fixture.detectChanges();
+    const third = host.querySelectorAll<HTMLElement>('.grid-stack-item')[2];
+    expect((third as unknown as { gridstackNode?: unknown }).gridstackNode).toBeTruthy();
+
+    fixture.componentRef.setInput('presenting', true);
+    fixture.detectChanges();
+    expect(host.querySelectorAll('.piece-title-input').length).toBe(0);
+    expect(host.querySelector('.board-print-head')?.textContent).toContain('Sin filtros');
+    fixture.destroy();
+  });
+
+  it('under 768 px the board is one column in reading order with Subir/Bajar', () => {
+    const store = TestBed.inject(BoardStoreService);
+    store.start(PROFILE, false);
+    store.addNote();
+    store.addNote();
+    const fixture = TestBed.createComponent(DashboardBoardComponent);
+    fixture.componentInstance.narrow = true;
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    expect(host.querySelector('.grid-stack')).toBeNull();
+    const buttons = [...host.querySelectorAll<HTMLButtonElement>('.column-item button')].map((b) => b.textContent?.trim());
+    expect(buttons.filter((t) => t === 'Subir').length).toBe(2);
+    expect(host.querySelector<HTMLButtonElement>('.column-item button')?.disabled).toBeTrue(); // first can't go up
+    fixture.destroy();
+  });
+});

@@ -164,10 +164,42 @@
           (filtersChange)="onManualFilters($event)"
           (rowsChange)="onFilteredRows($event)"
         ></app-manual-filters>
+        <div class="step4-tabs" role="tablist" aria-label="Análisis a mano" (keydown)="onStep4TabKey($event)">
+          <button
+            type="button"
+            role="tab"
+            id="tab-build"
+            class="step4-tab"
+            [class.on]="step4Tab === 'build'"
+            [attr.aria-selected]="step4Tab === 'build'"
+            [attr.tabindex]="step4Tab === 'build' ? 0 : -1"
+            aria-controls="tabpanel-build"
+            (click)="setStep4Tab('build')"
+          >
+            Armar análisis
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="tab-board"
+            class="step4-tab"
+            [class.on]="step4Tab === 'board'"
+            [attr.aria-selected]="step4Tab === 'board'"
+            [attr.tabindex]="step4Tab === 'board' ? 0 : -1"
+            aria-controls="tabpanel-board"
+            (click)="setStep4Tab('board')"
+          >
+            Mi tablero ({{ boardStore.count }})
+          </button>
+        </div>
+
+        <div id="tabpanel-build" role="tabpanel" aria-labelledby="tab-build" [hidden]="step4Tab !== 'build'">
         <app-manual-builder
           [profile]="excelProfile"
           [filters]="manualFilters"
           [blockedReason]="manualBlockedReason"
+          [pinBlockedReason]="pinBlockedReason"
+          (pin)="onPin($event)"
         ></app-manual-builder>
         <div class="export-bar">
           <div class="export-text">
@@ -189,6 +221,58 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14" /></svg>
               {{ exporting ? 'Preparando…' : exportError ? 'Reintentar descarga' : 'Descargar Excel' }}
             </button>
+          </div>
+        </div>
+        </div>
+
+        <div id="tabpanel-board" role="tabpanel" aria-labelledby="tab-board" [hidden]="step4Tab !== 'board'">
+          <div class="board-bar">
+            <button type="button" class="btn-secondary" (click)="present()" [disabled]="boardStore.count === 0">
+              Presentar
+            </button>
+            <button
+              type="button"
+              class="btn-export"
+              (click)="downloadBoardExcel()"
+              [disabled]="!!boardExporting || !!boardExportBlockedReason"
+            >
+              {{ boardExporting === 'excel' ? 'Preparando…' : boardExportError ? 'Reintentar Excel' : 'Descargar Excel' }}
+            </button>
+            <button
+              type="button"
+              class="btn-secondary"
+              (click)="downloadBoardFile('pdf')"
+              [disabled]="!!boardExporting || !!boardExportBlockedReason"
+            >
+              {{ boardExporting === 'pdf' ? 'Preparando…' : 'Descargar PDF' }}
+            </button>
+            <button
+              type="button"
+              class="btn-secondary"
+              (click)="downloadBoardFile('imagen')"
+              [disabled]="!!boardExporting || !!boardExportBlockedReason"
+            >
+              {{ boardExporting === 'imagen' ? 'Preparando…' : 'Imagen' }}
+            </button>
+            @if (boardExportBlockedReason && boardStore.count > 0) {
+              <span class="export-reason" role="status">{{ boardExportBlockedReason }}</span>
+            } @else if (boardExportError && !boardExporting) {
+              <span class="export-reason" role="alert">{{ boardExportError }}</span>
+            }
+          </div>
+          <div class="board-stage" #boardStage [class.is-presenting]="presenting" [class.is-expanded]="expanded">
+            @if (presenting) {
+              <button type="button" class="board-exit" (click)="exitPresent()">Salir (Esc)</button>
+            }
+            <app-dashboard-board
+              [profile]="excelProfile"
+              [filters]="manualFilters"
+              [blockedReason]="manualBlockedReason"
+              [visible]="activeStep === 4 && step4Tab === 'board'"
+              [presenting]="presenting"
+              [fileLabel]="fileLabel"
+              [filterChips]="filterChips"
+            ></app-dashboard-board>
           </div>
         </div>
       }

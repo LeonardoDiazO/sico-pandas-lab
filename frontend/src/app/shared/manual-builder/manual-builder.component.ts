@@ -1,5 +1,5 @@
 import { HttpErrorResponse } from '@angular/common/http';
-import { Component, Input, OnChanges, OnDestroy, SimpleChanges } from '@angular/core';
+import { Component, EventEmitter, Input, OnChanges, OnDestroy, Output, SimpleChanges } from '@angular/core';
 import { Observable, Subscription } from 'rxjs';
 
 import {
@@ -12,6 +12,7 @@ import {
 } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
 import { ChartView } from '../chart-canvas/chart-canvas.component';
+import type { BoardPin, PieceSelection } from '../dashboard-board/board.models';
 import { looksLikeMoney, moneyColumnsChanged } from '../money-format';
 import { ExcelProfileState } from '../no-code-chart/no-code-chart.component';
 import { AGG_OPTIONS } from '../no-code-table/no-code-table.component';
@@ -102,6 +103,10 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
   // Set when the filters leave no rows: nothing is requested, and the
   // button says why.
   @Input() blockedReason: string | null = null;
+  // "Mi tablero": why nothing more can be pinned (the board is full), or null.
+  @Input() pinBlockedReason: string | null = null;
+  // "Fijar al tablero": the selection on screen + what kind of piece.
+  @Output() pin = new EventEmitter<BoardPin>();
 
   rowsBy: string | null = null;
   columnsBy: string | null = null;
@@ -619,6 +624,51 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
         : `Suma de ${p.valueColumn}`;
     const by = p.columnsBy ? `${p.rows} y ${p.columnsBy}` : this.isDate(p.rows) ? `${p.rows} (por mes)` : p.rows;
     return `${how} por ${by}`;
+  }
+
+  // --- "Fijar al tablero" -------------------------------------------------
+
+  /** The selection on screen, as a board piece keeps it (never its numbers). */
+  get pinSelection(): PieceSelection | null {
+    const p = this.shown;
+    const chart = this.activeChart;
+    if (!p || !chart || !this.result) {
+      return null;
+    }
+    return {
+      rows: p.rows,
+      columnsBy: p.columnsBy,
+      valueColumn: p.valueColumn,
+      agg: p.agg,
+      showPercent: p.showPercent,
+      topN: p.topN,
+      dateColumns: this.dateColumns,
+      chart,
+      scatterX: this.scatterX,
+    };
+  }
+
+  /** "Suma de Saldo" / "Cantidad de filas": the measure of the result. */
+  private get measureTitle(): string {
+    return this.resultTitle.split(' por ')[0];
+  }
+
+  pinAs(kind: 'chart' | 'table'): void {
+    const selection = this.pinSelection;
+    if (!selection || this.pinBlockedReason) {
+      return;
+    }
+    this.pin.emit({ kind, title: this.resultTitle, selection });
+  }
+
+  /** A figure: the total (group null) or one group's value (a KPI card). */
+  pinFigure(group: string | null): void {
+    const selection = this.pinSelection;
+    if (!selection || this.pinBlockedReason) {
+      return;
+    }
+    const title = group === null ? `${this.measureTitle} (total)` : `${this.measureTitle}: ${group}`;
+    this.pin.emit({ kind: 'kpi', title, selection: { ...selection, group } });
   }
 
   get exportSelection(): BuilderSelection | null {

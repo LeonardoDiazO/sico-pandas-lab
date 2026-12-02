@@ -4,6 +4,9 @@ import { TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 
 import { DatasetService } from '../../core/dataset.service';
+import { SessionService } from '../../core/session.service';
+import { BoardStoreService } from '../../shared/dashboard-board/board-store.service';
+import { boardFileLibs } from '../../shared/dashboard-board/dashboard-board.component';
 import { ToastService } from '../../core/toast.service';
 import { LoadResult } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
@@ -18,9 +21,18 @@ const EXCEL: LoadResult = {
 };
 
 const toast = () => new ToastService({ run: (f: () => void) => f() } as never);
+const board = () => new BoardStoreService(new SessionService());
+const clearBoard = () => {
+  try {
+    localStorage.removeItem('sico-pandas-lab-board');
+  } catch {
+    // storage blocked
+  }
+};
 
 // Step-by-step flow + following the shared session data (DatasetService).
 describe('NoCodeHomeComponent', () => {
+  beforeEach(clearBoard);
   let dataset: DatasetService;
 
   function make(preloaded?: (d: DatasetService) => void) {
@@ -29,7 +41,7 @@ describe('NoCodeHomeComponent', () => {
     const notebook = {
       autoAnalysis: () => of({ success: true, status: 200, message: 'ok', data: { bloques: [{}], resumen: {} } }),
     } as unknown as NotebookService;
-    return new NoCodeHomeComponent(notebook, toast(), dataset);
+    return new NoCodeHomeComponent(notebook, toast(), dataset, board());
   }
 
   it('starts on step 1 and only opens step 2 once a file is loaded', () => {
@@ -100,6 +112,7 @@ describe('NoCodeHomeComponent', () => {
 });
 
 describe('NoCodeHomeComponent "Descargar Excel"', () => {
+  beforeEach(clearBoard);
   let http: HttpTestingController;
 
   beforeEach(() => {
@@ -114,7 +127,7 @@ describe('NoCodeHomeComponent "Descargar Excel"', () => {
 
   it('sends the filters, the analysis armed in the builder and the money marks', () => {
     const dataset = new DatasetService();
-    const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset);
+    const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset, board());
     dataset.registerLoad(EXCEL, 'sin-codigo');
     setMoneyColumns(['Total']);
     c.onManualFilters([{ column: 'a', values: ['x'], exclude: true }]);
@@ -152,7 +165,7 @@ describe('NoCodeHomeComponent "Descargar Excel"', () => {
 
   it('a server error is shown next to the button, which then offers to retry', async () => {
     const dataset = new DatasetService();
-    const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset);
+    const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset, board());
     dataset.registerLoad(EXCEL, 'sin-codigo');
     (c as unknown as { builder: unknown }).builder = { loading: false, exportSelection: { groupColumns: ['a'] } };
     spyOn(c as unknown as { saveBlob: () => void }, 'saveBlob');
@@ -174,7 +187,7 @@ describe('NoCodeHomeComponent "Descargar Excel"', () => {
 
   it('is disabled, saying why, before an analysis is armed and while it is recalculated', () => {
     const dataset = new DatasetService();
-    const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset);
+    const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset, board());
     dataset.registerLoad(EXCEL, 'sin-codigo');
     expect(c.exportBlockedReason).toContain('Arma un análisis');
     (c as unknown as { builder: unknown }).builder = { loading: true, exportSelection: null };
@@ -185,7 +198,7 @@ describe('NoCodeHomeComponent "Descargar Excel"', () => {
 
   it('a late error of an older download does not come back after a newer one', async () => {
     const dataset = new DatasetService();
-    const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset);
+    const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset, board());
     dataset.registerLoad(EXCEL, 'sin-codigo');
     (c as unknown as { builder: unknown }).builder = { loading: false, exportSelection: { groupColumns: ['a'] } };
     spyOn(c as unknown as { saveBlob: () => void }, 'saveBlob');
@@ -201,11 +214,254 @@ describe('NoCodeHomeComponent "Descargar Excel"', () => {
 
   it('with no rows left it does not ask the backend', () => {
     const dataset = new DatasetService();
-    const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset);
+    const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset, board());
     dataset.registerLoad(EXCEL, 'sin-codigo');
     c.onFilteredRows({ rows: 0, total: 3 });
     expect(c.manualBlockedReason).toBeTruthy();
     c.downloadExcel();
     http.expectNone((r) => r.url.endsWith('/export-excel'));
+  });
+});
+
+describe('NoCodeHomeComponent "Mi tablero"', () => {
+  let http: HttpTestingController;
+  const SELECTION = {
+    rows: 'a',
+    columnsBy: null,
+    valueColumn: null,
+    agg: 'count' as const,
+    showPercent: true,
+    topN: 20,
+    dateColumns: [],
+    chart: 'pareto' as const,
+    scatterX: null,
+  };
+
+  beforeEach(() => {
+    clearBoard();
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => {
+    http.verify();
+    setMoneyColumns(null);
+    clearBoard();
+  });
+
+  function make(store = board(), dataset = new DatasetService()) {
+    const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset, store);
+    return { c, dataset, store };
+  }
+
+  it('pinning adds a piece and counts it; at 12 pieces the builder is told why it cannot pin', () => {
+    const { c, dataset, store } = make();
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    c.onPin({ kind: 'chart', title: 'Cantidad de filas por a', selection: SELECTION });
+    expect(store.count).toBe(1);
+    expect(c.pinBlockedReason).toBeNull();
+    for (let i = 0; i < 11; i++) {
+      c.onPin({ kind: 'kpi', title: `Cifra ${i}`, selection: { ...SELECTION, group: null } });
+    }
+    expect(store.count).toBe(12);
+    expect(c.pinBlockedReason).toContain('12 piezas');
+    c.onPin({ kind: 'table', title: 'Una más', selection: SELECTION });
+    expect(store.count).toBe(12);
+  });
+
+  it('a new file starts an empty board', () => {
+    const { c, dataset, store } = make();
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    c.onPin({ kind: 'table', title: 'T', selection: SELECTION });
+    dataset.registerLoad({ ...EXCEL, rows: 9 }, 'sin-codigo');
+    expect(store.count).toBe(0);
+    expect(c.step4Tab).toBe('build');
+  });
+
+  it('after a reload the saved board comes back on step 4 with its pieces, titles and notes', () => {
+    const first = make();
+    first.dataset.registerLoad(EXCEL, 'sin-codigo');
+    first.c.onPin({ kind: 'table', title: 'Mi tabla', selection: SELECTION });
+    first.store.addNote();
+    const note = first.store.pieces[1];
+    first.store.update(note.id, { text: 'Hola' });
+    first.store.setLayout([{ id: note.id, x: 6, y: 3, w: 4, h: 2 }]);
+
+    // Reload: a new store and a new (empty) dataset service.
+    const { c, store } = make(board(), new DatasetService());
+    expect(c.activeStep).toBe(4);
+    expect(c.step4Tab).toBe('board');
+    expect(c.excelProfile?.variable).toBe('df');
+    expect(store.pieces.map((p) => p.title)).toEqual(['Mi tabla', 'Nota']);
+    expect(store.pieces[1]).toEqual(jasmine.objectContaining({ x: 6, y: 3, text: 'Hola' }));
+  });
+
+  it('a session restart clears the board', () => {
+    const { c, dataset, store } = make();
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    c.onPin({ kind: 'table', title: 'T', selection: SELECTION });
+    dataset.reset('notebook');
+    expect(store.count).toBe(0);
+    expect(store.saved()).toBeNull();
+  });
+
+  it('"Descargar Excel" of the board sends every piece in reading order', () => {
+    const { c, dataset, store } = make();
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    c.onPin({ kind: 'chart', title: 'Arriba', selection: SELECTION });
+    c.onPin({ kind: 'kpi', title: 'Total', selection: { ...SELECTION, group: null } });
+    store.setLayout([
+      { id: store.pieces[0].id, x: 0, y: 5, w: 6, h: 5 },
+      { id: store.pieces[1].id, x: 0, y: 0, w: 3, h: 2 },
+    ]);
+    spyOn(c as unknown as { saveBlob: () => void }, 'saveBlob');
+    c.onManualFilters([{ column: 'a', values: ['x'] }]);
+    c.downloadBoardExcel();
+    const req = http.expectOne((r) => r.url.endsWith('/export-excel'));
+    expect(req.request.body.pieces.map((p: { title: string }) => p.title)).toEqual(['Total', 'Arriba']);
+    expect(req.request.body.pieces[0]).toEqual(
+      jasmine.objectContaining({ kind: 'kpi', groupColumns: ['a'], group: null, agg: 'count' }),
+    );
+    expect(req.request.body.filters).toEqual([{ column: 'a', values: ['x'] }]);
+    req.flush(new Blob(['xlsx']));
+    expect(c.boardExporting).toBeNull();
+  });
+
+  it('"Descargar Excel" of the board shows the error to retry', async () => {
+    const { c, dataset } = make();
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    c.onPin({ kind: 'table', title: 'T', selection: SELECTION });
+    c.downloadBoardExcel();
+    http
+      .expectOne((r) => r.url.endsWith('/export-excel'))
+      .flush(new Blob([JSON.stringify({ message: 'La sesión se reinició, vuelve a subir el archivo.' })]), {
+        status: 409,
+        statusText: 'x',
+      });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(c.boardExportError).toContain('vuelve a subir');
+  });
+
+  it('"Presentar" falls back to an enlarged view when full screen is not available, and Esc leaves it', async () => {
+    const { c, dataset } = make();
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    c.onPin({ kind: 'table', title: 'T', selection: SELECTION });
+    const stage = document.createElement('div');
+    (stage as unknown as { requestFullscreen: unknown }).requestFullscreen = () => Promise.reject(new Error('no'));
+    (c as unknown as { boardStage: unknown }).boardStage = { nativeElement: stage };
+    await c.present();
+    expect(c.presenting).toBeTrue();
+    expect(c.expanded).toBeTrue();
+    c.onEscape();
+    expect(c.presenting).toBeFalse();
+    expect(c.expanded).toBeFalse();
+    expect(c.step4Tab).toBe('build'); // nothing else changed
+  });
+
+  it('PDF / imagen: an error while drawing says so', async () => {
+    const { c, dataset } = make();
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    c.onPin({ kind: 'table', title: 'T', selection: SELECTION });
+    (c as unknown as { board: unknown }).board = { snapshot: () => Promise.reject(new Error('x')) };
+    await c.downloadBoardFile('pdf');
+    expect(c.boardExportError).toContain('PDF');
+    expect(c.boardExporting).toBeNull();
+  });
+
+  it('PDF: draws the board and saves it with jsPDF, at the board size', async () => {
+    const { c, dataset } = make();
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    c.onPin({ kind: 'table', title: 'T', selection: SELECTION });
+    (c as unknown as { board: unknown }).board = {
+      snapshot: () => Promise.resolve({ dataUrl: 'data:image/png;base64,xx', width: 800, height: 600 }),
+    };
+    const calls: { options?: unknown; image?: unknown[]; saved?: string } = {};
+    class FakePdf {
+      constructor(options: unknown) {
+        calls.options = options;
+      }
+      addImage(...args: unknown[]) {
+        calls.image = args;
+      }
+      save(name: string) {
+        calls.saved = name;
+      }
+    }
+    const original = boardFileLibs.jsPDF;
+    boardFileLibs.jsPDF = (() => Promise.resolve(FakePdf)) as unknown as typeof boardFileLibs.jsPDF;
+    try {
+      await c.downloadBoardFile('pdf');
+    } finally {
+      boardFileLibs.jsPDF = original;
+    }
+    expect(calls.options).toEqual(jasmine.objectContaining({ orientation: 'landscape', format: [800, 600] }));
+    expect(calls.image).toEqual(['data:image/png;base64,xx', 'PNG', 0, 0, 800, 600]);
+    expect(calls.saved).toMatch(/^tablero-\d{4}-\d{2}-\d{2}\.pdf$/);
+    expect(c.boardExportError).toBeNull();
+  });
+
+  it('reopening the screen with the same file loaded keeps its board', () => {
+    const dataset = new DatasetService();
+    const first = make(board(), dataset);
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    first.c.onPin({ kind: 'table', title: 'T', selection: SELECTION });
+    const again = make(board(), dataset);
+    expect(again.store.count).toBe(1);
+  });
+
+  it('a board saved in another server session: pieces ask for the file again, nothing is requested or downloaded', () => {
+    const first = make();
+    first.dataset.registerLoad(EXCEL, 'sin-codigo');
+    first.c.onPin({ kind: 'table', title: 'T', selection: SELECTION });
+    const session = new SessionService();
+    spyOnProperty(session, 'token', 'get').and.returnValue('otra-sesion');
+    const { c, store } = make(new BoardStoreService(session), new DatasetService());
+    expect(store.sessionLost).toBeTrue();
+    expect(c.boardExportBlockedReason).toContain('vuelve a subir');
+    c.downloadBoardExcel();
+    c.downloadBoardFile('pdf');
+    http.expectNone(() => true);
+    expect(c.boardExporting).toBeNull();
+  });
+
+  it('"Presentar" uses the real full screen; leaving it (Esc) brings the board back', async () => {
+    const { c, dataset } = make();
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    c.onPin({ kind: 'table', title: 'T', selection: SELECTION });
+    const stage = document.createElement('div');
+    const request = jasmine.createSpy('requestFullscreen').and.returnValue(Promise.resolve());
+    (stage as unknown as { requestFullscreen: unknown }).requestFullscreen = request;
+    (c as unknown as { boardStage: unknown }).boardStage = { nativeElement: stage };
+    await c.present();
+    expect(request).toHaveBeenCalled();
+    expect(c.presenting).toBeTrue();
+    expect(c.expanded).toBeFalse();
+    c.onFullscreenChange(); // the browser left full screen (no fullscreenElement)
+    expect(c.presenting).toBeFalse();
+  });
+
+  it('a new file cancels a board download in flight and its late error', () => {
+    const { c, dataset } = make();
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    c.onPin({ kind: 'table', title: 'T', selection: SELECTION });
+    c.downloadBoardExcel();
+    const req = http.expectOne((r) => r.url.endsWith('/export-excel'));
+    dataset.registerLoad({ ...EXCEL, rows: 9 }, 'sin-codigo');
+    expect(req.cancelled).toBeTrue();
+    expect(c.boardExporting).toBeNull();
+    expect(c.boardExportError).toBeNull();
+  });
+
+  it('the tabs follow the arrow keys', () => {
+    const { c } = make();
+    const key = (k: string) => c.onStep4TabKey(new KeyboardEvent('keydown', { key: k }));
+    key('ArrowRight');
+    expect(c.step4Tab).toBe('board');
+    key('ArrowRight');
+    expect(c.step4Tab).toBe('build');
+    key('End');
+    expect(c.step4Tab).toBe('board');
+    key('Home');
+    expect(c.step4Tab).toBe('build');
   });
 });

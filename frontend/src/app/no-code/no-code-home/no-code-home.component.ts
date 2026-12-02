@@ -1,4 +1,4 @@
-import { Component, ElementRef, OnDestroy, ViewChild } from '@angular/core';
+import { Component, ElementRef, HostListener, OnDestroy, ViewChild } from '@angular/core';
 
 export type WizardStep = 1 | 2 | 3 | 4;
 
@@ -22,9 +22,14 @@ import { DatasetService, DatasetState, ExcelDataset, ORIGIN_LABELS } from '../..
 import { ToastService } from '../../core/toast.service';
 import { NotebookService } from '../../notebook/services/notebook.service';
 import { ColumnClassificationComponent } from '../../shared/column-classification/column-classification.component';
-import { FilteredRows } from '../../shared/manual-filters/manual-filters.component';
+import { BoardStoreService, SavedBoard } from '../../shared/dashboard-board/board-store.service';
+import { BOARD_FULL_REASON, BoardPin, exportPiece, readingOrder } from '../../shared/dashboard-board/board.models';
+import { boardFileLibs, DashboardBoardComponent } from '../../shared/dashboard-board/dashboard-board.component';
+import { FilteredRows, ManualFiltersComponent } from '../../shared/manual-filters/manual-filters.component';
 import { setMoneyColumns } from '../../shared/money-format';
 import { ManualBuilderComponent } from '../../shared/manual-builder/manual-builder.component';
+
+export type Step4Tab = 'build' | 'board';
 
 /**
  * Standalone screen for the "sin código" workflow: upload an Excel,
@@ -43,6 +48,9 @@ export class NoCodeHomeComponent implements OnDestroy {
   @ViewChild('wizardTop') private wizardTop?: ElementRef<HTMLElement>;
   @ViewChild(ColumnClassificationComponent) private classification?: ColumnClassificationComponent;
   @ViewChild(ManualBuilderComponent) private builder?: ManualBuilderComponent;
+  @ViewChild(ManualFiltersComponent) private filtersPanel?: ManualFiltersComponent;
+  @ViewChild(DashboardBoardComponent) private board?: DashboardBoardComponent;
+  @ViewChild('boardStage') private boardStage?: ElementRef<HTMLElement>;
 
   // Step-by-step flow (user feedback: scrolling down a long page to reach the
   // next step was uncomfortable) - one step on screen at a time, moved with
@@ -89,18 +97,52 @@ export class NoCodeHomeComponent implements OnDestroy {
   private exportAttempt = 0;
   private exportSub?: Subscription;
 
+  // Paso 4 tabs: the builder, or "Mi tablero" (the pinned pieces).
+  step4Tab: Step4Tab = 'build';
+  // Text of the active filters (board header in full screen / PDF / image).
+  filterChips: string[] = [];
+  // "Presentar": full screen (or an enlarged view when the browser can't).
+  presenting = false;
+  expanded = false;
+  boardExporting: 'excel' | 'pdf' | 'imagen' | null = null;
+  boardExportError: string | null = null;
+  private boardExportSub?: Subscription;
+  // Only the latest board download may show its error.
+  private boardExportAttempt = 0;
+  readonly step4Tabs: Step4Tab[] = ['build', 'board'];
+
   constructor(
     private notebook: NotebookService,
     private toast: ToastService,
     private dataset: DatasetService,
+    readonly boardStore: BoardStoreService,
   ) {
     this.datasetSub = this.dataset.state$.subscribe((state) => this.onDatasetChange(state));
+    // After a reload this screen no longer knows the session's file, but the
+    // board saved in this browser does: bring it back as it was.
+    if (!this.excelProfile) {
+      const saved = this.boardStore.saved();
+      if (saved && saved.pieces.length > 0) {
+        this.resumeBoard(saved);
+      }
+    }
+  }
+
+  private resumeBoard(saved: SavedBoard): void {
+    this.excelProfile = { ...saved.profile };
+    this.fileLabel = `${saved.profile.rows.toLocaleString('es-CO')} filas · ${saved.profile.columns.length} columnas`;
+    setMoneyColumns(saved.money);
+    this.boardStore.resume(saved);
+    this.activeStep = 4;
+    this.step4Tab = 'board';
   }
 
   ngOnDestroy(): void {
     this.analysisSub?.unsubscribe();
     this.datasetSub?.unsubscribe();
     this.exportSub?.unsubscribe();
+    this.boardExportSub?.unsubscribe();
+    this.exitPresent();
     // The "Es dinero" marks belong to this screen's file: don't leave them
     // ruling money formatting elsewhere.
     setMoneyColumns(null);
@@ -108,6 +150,178 @@ export class NoCodeHomeComponent implements OnDestroy {
 
   onManualFilters(filters: ManualFilter[]): void {
     this.manualFilters = filters;
+    this.filterChips = this.filtersPanel?.chips.map((c) => c.text) ?? [];
+  }
+
+  // --- Mi tablero ----------------------------------------------------------
+
+  setStep4Tab(tab: Step4Tab): void {
+    this.step4Tab = tab;
+  }
+
+  /** ARIA tabs: arrows / Home / End move between the two tabs. */
+  onStep4TabKey(event: KeyboardEvent): void {
+    const tabs = this.step4Tabs;
+    const i = tabs.indexOf(this.step4Tab);
+    const next =
+      event.key === 'ArrowRight'
+        ? tabs[(i + 1) % tabs.length]
+        : event.key === 'ArrowLeft'
+          ? tabs[(i - 1 + tabs.length) % tabs.length]
+          : event.key === 'Home'
+            ? tabs[0]
+            : event.key === 'End'
+              ? tabs[tabs.length - 1]
+              : null;
+    if (!next) {
+      return;
+    }
+    event.preventDefault();
+    this.step4Tab = next;
+    setTimeout(() => (typeof document !== 'undefined' ? document.getElementById(`tab-${next}`)?.focus() : undefined));
+  }
+
+  get pinBlockedReason(): string | null {
+    return this.boardStore.full ? BOARD_FULL_REASON : null;
+  }
+
+  onPin(pin: BoardPin): void {
+    if (this.boardStore.add(pin)) {
+      this.toast.show(`Fijado en Mi tablero (${this.boardStore.count}).`, true);
+    }
+  }
+
+  /** Why the board can't be downloaded right now (or null). */
+  get boardExportBlockedReason(): string | null {
+    if (this.boardStore.count === 0) {
+      return 'Fija alguna pieza para poder descargar el tablero.';
+    }
+    if (this.boardStore.sessionLost) {
+      return 'La sesión se reinició: vuelve a subir el archivo.';
+    }
+    return this.manualBlockedReason;
+  }
+
+  async present(): Promise<void> {
+    if (this.presenting || this.boardStore.count === 0) {
+      return;
+    }
+    this.presenting = true;
+    const el = this.boardStage?.nativeElement;
+    try {
+      if (el && typeof el.requestFullscreen === 'function') {
+        await el.requestFullscreen();
+        return;
+      }
+    } catch {
+      // Not allowed (policy, iframe): the enlarged view below.
+    }
+    this.expanded = true;
+  }
+
+  exitPresent(): void {
+    if (typeof document !== 'undefined' && document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => undefined);
+    }
+    this.presenting = false;
+    this.expanded = false;
+  }
+
+  @HostListener('document:fullscreenchange')
+  onFullscreenChange(): void {
+    // Esc in real full screen: the browser leaves it and the board comes back.
+    if (!document.fullscreenElement && this.presenting && !this.expanded) {
+      this.presenting = false;
+    }
+  }
+
+  @HostListener('document:keydown.escape')
+  onEscape(): void {
+    if (this.expanded) {
+      this.exitPresent();
+    }
+  }
+
+  downloadBoardExcel(): void {
+    if (!this.excelProfile || this.boardExporting || this.boardExportBlockedReason) {
+      return;
+    }
+    this.boardExporting = 'excel';
+    this.boardExportError = null;
+    const attempt = ++this.boardExportAttempt;
+    this.boardExportSub?.unsubscribe();
+    this.boardExportSub = this.notebook
+      .exportExcel({
+        variable: this.excelProfile.variable,
+        filters: this.manualFilters,
+        pieces: readingOrder(this.boardStore.pieces).map(exportPiece),
+        dateColumns: this.excelProfile.columns.filter((c) => c.type === 'fecha').map((c) => c.name),
+      })
+      .subscribe({
+        next: (blob) => {
+          this.boardExporting = null;
+          this.saveBlob(blob, `tablero-${this.localDate()}.xlsx`);
+          this.toast.show('Tablero descargado en Excel.', true);
+        },
+        error: (err: { error?: unknown }) => {
+          this.boardExporting = null;
+          this.readBlobMessage(err?.error).then((message) => {
+            if (attempt !== this.boardExportAttempt) {
+              return; // a newer download (or another file) came since
+            }
+            this.boardExportError = message ?? 'No se pudo generar el Excel del tablero. Inténtalo otra vez.';
+            this.toast.show(this.boardExportError, false);
+          });
+        },
+      });
+  }
+
+  /** PDF or PNG of the board as it is on screen, made in the browser. */
+  async downloadBoardFile(kind: 'pdf' | 'imagen'): Promise<void> {
+    if (!this.board || this.boardExporting || this.boardExportBlockedReason) {
+      return;
+    }
+    this.boardExporting = kind;
+    this.boardExportError = null;
+    const attempt = ++this.boardExportAttempt;
+    try {
+      const shot = await this.board.snapshot();
+      const name = `tablero-${this.localDate()}`;
+      if (kind === 'imagen') {
+        this.saveUrl(shot.dataUrl, `${name}.png`);
+      } else {
+        const jsPDF = await boardFileLibs.jsPDF();
+        const pdf = new jsPDF({
+          orientation: shot.width >= shot.height ? 'landscape' : 'portrait',
+          unit: 'px',
+          format: [shot.width, shot.height],
+          hotfixes: ['px_scaling'],
+        });
+        pdf.addImage(shot.dataUrl, 'PNG', 0, 0, shot.width, shot.height);
+        pdf.save(`${name}.pdf`);
+      }
+      this.toast.show(kind === 'pdf' ? 'Tablero descargado en PDF.' : 'Imagen del tablero descargada.', true);
+    } catch {
+      if (attempt !== this.boardExportAttempt) {
+        return;
+      }
+      this.boardExportError = `No se pudo generar ${kind === 'pdf' ? 'el PDF' : 'la imagen'} del tablero. Inténtalo otra vez.`;
+      this.toast.show(this.boardExportError, false);
+    } finally {
+      this.boardExporting = null;
+    }
+  }
+
+  private saveUrl(url: string, fileName: string): void {
+    if (typeof document === 'undefined') {
+      return;
+    }
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   }
 
   onFilteredRows(rows: FilteredRows | null): void {
@@ -236,13 +450,16 @@ export class NoCodeHomeComponent implements OnDestroy {
     const hadWork = !!this.excelProfile;
     this.appliedExcel = state.excel;
     if (!state.excel) {
+      if (first) {
+        return; // nothing loaded yet (a saved board may come back)
+      }
       this.resetAll();
       if (fromElsewhere && hadWork) {
         this.dataChangedNote = `La sesión se reinició desde ${where}: vuelve a subir tu archivo.`;
       }
       return;
     }
-    this.applyExcel(state.excel);
+    this.applyExcel(state.excel, first);
     if (fromElsewhere && hadWork) {
       this.dataChangedNote = `Se cargó un archivo nuevo desde ${where}. Confirma de nuevo sus columnas para generar el tablero.`;
     }
@@ -258,6 +475,11 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.exportSub?.unsubscribe();
     this.exporting = false;
     this.exportError = null;
+    // A board download in flight belongs to the previous file.
+    this.boardExportSub?.unsubscribe();
+    this.boardExportAttempt++;
+    this.boardExporting = null;
+    this.boardExportError = null;
     // The "Es dinero" marks belong to the file: the classification step
     // publishes the new file's marks once it loads them.
     setMoneyColumns(null);
@@ -265,6 +487,9 @@ export class NoCodeHomeComponent implements OnDestroy {
 
   private resetAll(): void {
     this.resetManual();
+    // The session's data is gone: so is its board.
+    this.boardStore.clear();
+    this.step4Tab = 'build';
     this.analysisSub?.unsubscribe();
     this.generatingAnalysis = false;
     this.analysisError = null;
@@ -371,8 +596,17 @@ export class NoCodeHomeComponent implements OnDestroy {
 
   // A new Excel in the session (from this screen or another): start the
   // analysis over on it. The classification step re-suggests roles itself.
-  private applyExcel(excel: ExcelDataset): void {
+  private applyExcel(excel: ExcelDataset, first = false): void {
     this.resetManual();
+    // Another file starts an empty board; the same file (this screen opened
+    // after the upload) keeps the board saved for it.
+    this.boardStore.start(
+      { variable: excel.variable, columns: excel.columns, rows: excel.rows, uploadId: excel.uploadId },
+      first,
+    );
+    if (!first) {
+      this.step4Tab = 'build';
+    }
     this.analysisSub?.unsubscribe();
     this.generatingAnalysis = false;
     this.analysisError = null;

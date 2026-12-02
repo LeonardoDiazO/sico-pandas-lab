@@ -46,8 +46,10 @@
               }
             ],
             "styles": [
+              "node_modules/gridstack/dist/gridstack.min.css",
               "src/styles.scss"
-            ]
+            ],
+            "allowedCommonJsDependencies": ["canvg", "core-js", "raf", "rgbcolor", "html2canvas"]
           },
           "configurations": {
             "production": {
@@ -110,6 +112,7 @@
               }
             ],
             "styles": [
+              "node_modules/gridstack/dist/gridstack.min.css",
               "src/styles.scss"
             ]
           }

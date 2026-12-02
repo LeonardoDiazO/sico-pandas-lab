@@ -109,6 +109,15 @@
         <p class="mb-error" role="alert">{{ requestError }}</p>
       } @else if (result && shown) {
         <h5 class="mb-result-title">{{ resultTitle }}</h5>
+        <div class="mb-pin" role="group" aria-label="Fijar al tablero">
+          <span class="mb-pin-label">Fijar al tablero:</span>
+          <button type="button" class="btn-pin" (click)="pinAs('chart')" [disabled]="!!pinBlockedReason">Gráfica</button>
+          <button type="button" class="btn-pin" (click)="pinAs('table')" [disabled]="!!pinBlockedReason">Tabla</button>
+          <button type="button" class="btn-pin" (click)="pinFigure(null)" [disabled]="!!pinBlockedReason">Cifra total</button>
+          @if (pinBlockedReason) {
+            <span class="mb-reason" role="status">{{ pinBlockedReason }}</span>
+          }
+        </div>
         @for (notice of notices; track notice) {
           <p class="mb-notice">{{ notice }}</p>
         }
@@ -126,6 +135,14 @@
                   }
                 </div>
                 <div class="card-pct">{{ card.pct | number: '1.0-1' }}% del total</div>
+                <button
+                  type="button"
+                  class="btn-pin btn-pin-card"
+                  (click)="pinFigure(card.label)"
+                  [disabled]="!!pinBlockedReason"
+                  [attr.aria-label]="'Fijar cifra de ' + card.label + ' al tablero'"
+                  [attr.title]="pinBlockedReason"
+                >Fijar cifra</button>
               </div>
             }
           </div>
