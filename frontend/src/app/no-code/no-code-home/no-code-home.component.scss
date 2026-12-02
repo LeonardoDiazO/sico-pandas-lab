@@ -1,4 +1,7 @@
 .no-code {
+  // Where pinned panels of the steps (step 4 filters) stop: right under the
+  // sticky app header.
+  --sticky-offset: 3.6rem;
   max-width: 1240px;
   margin: 0 auto;
   padding: 1.6rem 1.75rem 0;
@@ -534,5 +537,25 @@
   &:disabled {
     opacity: 0.55;
     cursor: default;
+  }
+}
+
+// Paso 1: shortcut to the builder once a file is loaded.
+.own-analysis {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem 1rem;
+  margin-top: 1rem;
+  padding: 0.8rem 1rem;
+  border: 1px dashed var(--brand-soft-border);
+  border-radius: var(--radius-lg);
+  background: var(--brand-soft);
+
+  p {
+    margin: 0;
+    font-size: 0.86rem;
+    color: var(--brand-ink);
   }
 }

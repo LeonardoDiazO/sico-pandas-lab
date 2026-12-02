@@ -12,6 +12,7 @@ import { CodeCellComponent } from './code-cell/code-cell.component';
 import { ColumnClassificationComponent } from './column-classification/column-classification.component';
 import { DataSourcePanelComponent } from './data-source-panel/data-source-panel.component';
 import { LoadedVariablesComponent } from './loaded-variables/loaded-variables.component';
+import { ManualBuilderComponent } from './manual-builder/manual-builder.component';
 import { ManualFiltersComponent } from './manual-filters/manual-filters.component';
 import { NoCodeChartComponent } from './no-code-chart/no-code-chart.component';
 import { NoCodeTableComponent } from './no-code-table/no-code-table.component';
@@ -32,6 +33,7 @@ import { SavedQueriesComponent } from './saved-queries/saved-queries.component';
     AnalysisBlockComponent,
     ChartCanvasComponent,
     ManualFiltersComponent,
+    ManualBuilderComponent,
   ],
   imports: [CommonModule, FormsModule, MonacoEditorModule],
   exports: [
@@ -48,6 +50,7 @@ import { SavedQueriesComponent } from './saved-queries/saved-queries.component';
     AnalysisBlockComponent,
     ChartCanvasComponent,
     ManualFiltersComponent,
+    ManualBuilderComponent,
     CommonModule,
     FormsModule,
   ],

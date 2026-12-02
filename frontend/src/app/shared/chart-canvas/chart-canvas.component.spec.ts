@@ -52,6 +52,35 @@ describe('ChartCanvasComponent', () => {
     expect(chart!.data.datasets[1].data).toEqual([60, 100]);
   });
 
+  for (const [view, stacked] of [
+    ['agrupadas', false],
+    ['apiladas', true],
+  ] as const) {
+    it(`draws the cross table as ${view} bars: one dataset per column (stacked: ${stacked})`, () => {
+      component.records = [
+        { Vendedor: 'Ana', Norte: '$ 300', 'Otros (2)': '$ 100' },
+        { Vendedor: 'Luis', Norte: 0, 'Otros (2)': '$ 200' },
+      ];
+      component.categoryKey = 'Vendedor';
+      component.valueKey = 'Saldo';
+      component.seriesKeys = ['Norte', 'Otros (2)'];
+      component.view = view;
+
+      fixture.detectChanges();
+
+      const chart = Chart.getChart(fixture.nativeElement.querySelector('canvas') as HTMLCanvasElement)!;
+      expect(chart.data.labels).toEqual(['Ana', 'Luis']);
+      expect(chart.data.datasets.length).toBe(2);
+      expect(chart.data.datasets.map((d) => d.label)).toEqual(['Norte', 'Otros (2)']);
+      expect(chart.data.datasets[0].data).toEqual([300, 0]);
+      expect(chart.data.datasets[1].data).toEqual([100, 200]);
+      const scales = chart.options.scales as Record<string, { stacked?: boolean }>;
+      expect(scales['x'].stacked).toBe(stacked);
+      expect(scales['y'].stacked).toBe(stacked);
+      expect(component.chartAriaLabel).toContain(view);
+    });
+  }
+
   it('produces NaN (a chart gap), not a misleading 0, for an unparseable value', () => {
     component.records = [{ Vendedor: 'Ana', Neto: 'n/a', '% acumulado': 100 }];
     component.categoryKey = 'Vendedor';

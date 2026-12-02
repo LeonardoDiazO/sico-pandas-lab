@@ -1,3 +1,34 @@
+:host {
+  display: block;
+}
+
+// Pinned under the app header (paso 4). A long open value list scrolls
+// inside the panel instead of covering the screen; on short screens it is
+// not pinned at all.
+:host(.is-sticky) {
+  position: sticky;
+  top: var(--sticky-offset, 3.6rem);
+  z-index: 5;
+
+  .manual-filters {
+    max-height: min(46vh, 26rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    box-shadow: var(--shadow-md);
+    margin-bottom: 1rem;
+  }
+}
+
+@media (max-height: 640px) {
+  :host(.is-sticky) {
+    position: static;
+
+    .manual-filters {
+      max-height: none;
+    }
+  }
+}
+
 .manual-filters {
   background: var(--surface);
   border: 1px solid var(--border);
@@ -125,6 +156,14 @@
   text-decoration: underline;
   cursor: pointer;
   padding: 0;
+}
+
+// "Limpiar todo": the one action of the chips row - set apart and with a
+// comfortable hit area.
+.mf-clear {
+  margin-left: 0.25rem;
+  min-height: 28px;
+  font-weight: 600;
 }
 
 .mf-filter {

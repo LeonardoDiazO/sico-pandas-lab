@@ -241,6 +241,26 @@ export interface ChartResult extends CellResult {
 // refer to, generated server-side by table_explanation.py.
 export interface TableResult extends CellResult {
   explanation: string | null;
+  // Manual builder (paso 4): plain-language notices ("Hay 312 valores de
+  // Razón Social; muestro los 20 ..."), the value column the table used
+  // ("Cantidad de filas" when counting rows) and the totals label of a
+  // cross table ("Total general").
+  notices?: string[];
+  valueColumn?: string | null;
+  totalLabel?: string;
+}
+
+// Manual builder (paso 4) - one "Armar análisis" request.
+export interface BuilderRequest {
+  variable: string;
+  rows: string[];
+  columnsBy: string | null;
+  valueColumn: string | null;
+  agg: Aggregation;
+  filters: ManualFilter[];
+  showPercent: boolean;
+  topN: number | null;
+  dateColumns: string[];
 }
 
 // Story 8.4: Excel-style "choose which values to include" filter, applied
@@ -299,6 +319,11 @@ export interface ExcelExportRequest {
   agg?: Aggregation;
   sortColumn?: string | null;
   ascending?: boolean;
+  // Manual builder: cross table, "Mostrar %" and "Top N + Otros".
+  columnsBy?: string | null;
+  showPercent?: boolean;
+  topN?: number | null;
+  dateColumns?: string[];
 }
 
 // User feedback (replaces the removed deterministic/hardcoded comparison

@@ -24,7 +24,7 @@ import { NotebookService } from '../../notebook/services/notebook.service';
 import { ColumnClassificationComponent } from '../../shared/column-classification/column-classification.component';
 import { FilteredRows } from '../../shared/manual-filters/manual-filters.component';
 import { setMoneyColumns } from '../../shared/money-format';
-import { NoCodeTableComponent } from '../../shared/no-code-table/no-code-table.component';
+import { ManualBuilderComponent } from '../../shared/manual-builder/manual-builder.component';
 
 /**
  * Standalone screen for the "sin código" workflow: upload an Excel,
@@ -42,7 +42,7 @@ import { NoCodeTableComponent } from '../../shared/no-code-table/no-code-table.c
 export class NoCodeHomeComponent implements OnDestroy {
   @ViewChild('wizardTop') private wizardTop?: ElementRef<HTMLElement>;
   @ViewChild(ColumnClassificationComponent) private classification?: ColumnClassificationComponent;
-  @ViewChild(NoCodeTableComponent) private manualTable?: NoCodeTableComponent;
+  @ViewChild(ManualBuilderComponent) private builder?: ManualBuilderComponent;
 
   // Step-by-step flow (user feedback: scrolling down a long page to reach the
   // next step was uncomfortable) - one step on screen at a time, moved with
@@ -79,11 +79,14 @@ export class NoCodeHomeComponent implements OnDestroy {
   // Shown when the data changed from another screen (dismissible).
   dataChangedNote: string | null = null;
 
-  // Step 4 ("Análisis a mano"): the shared filter panel feeds the chart, the
-  // tables and the Excel download.
+  // Step 4 ("Análisis a mano"): the filter panel feeds the builder and the
+  // Excel download.
   manualFilters: ManualFilter[] = [];
   filteredRows: FilteredRows | null = null;
   exporting = false;
+  // Last download failure, shown next to the button with "Reintentar".
+  exportError: string | null = null;
+  private exportAttempt = 0;
   private exportSub?: Subscription;
 
   constructor(
@@ -111,6 +114,28 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.filteredRows = rows;
   }
 
+  // What the download will carry, in plain words.
+  get exportSummary(): string {
+    return 'La tabla y la gráfica que armaste, las filas filtradas y los filtros, con el formato de tu archivo y el dinero en pesos.';
+  }
+
+  // The download is exactly the analysis on screen: not while it is being
+  // recalculated, nor before one was armed - and the button says why.
+  get exportBlockedReason(): string | null {
+    if (this.manualBlockedReason) {
+      return this.manualBlockedReason;
+    }
+    if (this.builder?.loading) {
+      return 'Espera a que termine de armarse el análisis.';
+    }
+    return this.builder?.exportSelection ? null : 'Arma un análisis para poder descargarlo.';
+  }
+
+  // Paso 1 shortcut: straight to the builder, skipping the dashboard.
+  openBuilder(): void {
+    this.goTo(4);
+  }
+
   // Filters that leave no rows: nothing is generated or downloaded, and the
   // buttons say why.
   get manualBlockedReason(): string | null {
@@ -120,11 +145,16 @@ export class NoCodeHomeComponent implements OnDestroy {
   }
 
   downloadExcel(): void {
-    if (!this.excelProfile || this.exporting || this.manualBlockedReason) {
+    if (!this.excelProfile || this.exporting || this.exportBlockedReason) {
       return;
     }
-    const selection = this.manualTable?.exportSelection;
+    // Exactly the analysis on screen (the builder's last armed result).
+    const selection = this.builder?.exportSelection ?? null;
     this.exporting = true;
+    this.exportError = null;
+    // A late error message of an older download must not come back after
+    // a newer one started.
+    const attempt = ++this.exportAttempt;
     this.exportSub?.unsubscribe();
     this.exportSub = this.notebook
       .exportExcel({
@@ -133,8 +163,10 @@ export class NoCodeHomeComponent implements OnDestroy {
         groupColumns: selection?.groupColumns ?? [],
         valueColumn: selection?.valueColumn ?? null,
         agg: selection?.agg ?? 'sum',
-        sortColumn: selection?.sortColumn ?? null,
-        ascending: selection?.ascending ?? false,
+        columnsBy: selection?.columnsBy ?? null,
+        showPercent: selection?.showPercent ?? true,
+        topN: selection?.topN ?? null,
+        dateColumns: selection?.dateColumns ?? [],
       })
       .subscribe({
         next: (blob) => {
@@ -144,9 +176,13 @@ export class NoCodeHomeComponent implements OnDestroy {
         },
         error: (err: { error?: unknown }) => {
           this.exporting = false;
-          this.readBlobMessage(err?.error).then((message) =>
-            this.toast.show(message ?? 'No se pudo generar el Excel. Inténtalo otra vez.', false),
-          );
+          this.readBlobMessage(err?.error).then((message) => {
+            if (attempt !== this.exportAttempt) {
+              return;
+            }
+            this.exportError = message ?? 'No se pudo generar el Excel. Inténtalo otra vez.';
+            this.toast.show(this.exportError, false);
+          });
         },
       });
   }
@@ -221,6 +257,7 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.filteredRows = null;
     this.exportSub?.unsubscribe();
     this.exporting = false;
+    this.exportError = null;
     // The "Es dinero" marks belong to the file: the classification step
     // publishes the new file's marks once it loads them.
     setMoneyColumns(null);

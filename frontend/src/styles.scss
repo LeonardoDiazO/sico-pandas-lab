@@ -27,6 +27,20 @@
   /* Charts: the non-highlighted ("rest of the categories") bar fill -
      a desaturated step of --brand, so the 80% bars carry the color. */
   --chart-muted: #c3c6ec;
+  // Series of the step 4 grouped/stacked bars (chart-canvas SERIES_COLORS
+  // keeps the same values as fallbacks).
+  --chart-series-1: #2a78d6;
+  --chart-series-2: #eb6834;
+  --chart-series-3: #1baf7a;
+  --chart-series-4: #eda100;
+  --chart-series-5: #e87ba4;
+  --chart-series-6: #7a5bd6;
+  --chart-series-7: #2fa8b8;
+  --chart-series-8: #a0662a;
+  --chart-series-9: #c23b3b;
+  --chart-series-10: #5f9e3a;
+  --chart-series-11: #b04fb8;
+  --chart-series-12: #3d4f9e;
 
   /* Focus ring shared by every interactive control. */
   --focus-ring: 0 0 0 3px rgba(74, 79, 214, 0.35);

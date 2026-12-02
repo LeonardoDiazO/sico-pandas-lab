@@ -1,5 +1,5 @@
 import { HttpErrorResponse } from '@angular/common/http';
-import { Component, EventEmitter, Input, OnChanges, OnDestroy, Output, SimpleChanges } from '@angular/core';
+import { Component, EventEmitter, HostBinding, Input, OnChanges, OnDestroy, Output, SimpleChanges } from '@angular/core';
 import { Subscription } from 'rxjs';
 
 import { ExcelProfileColumn, ManualFilter } from '../../models/api.models';
@@ -144,6 +144,9 @@ export function filterChip(f: FilterState): string | null {
 })
 export class ManualFiltersComponent implements OnChanges, OnDestroy {
   @Input() profile: FilterProfile | null = null;
+  // Paso 4: the panel (count, active chips, "Limpiar todo") stays pinned
+  // at the top while the builder's result scrolls under it.
+  @Input() @HostBinding('class.is-sticky') sticky = false;
   @Output() filtersChange = new EventEmitter<ManualFilter[]>();
   @Output() rowsChange = new EventEmitter<FilteredRows | null>();
 

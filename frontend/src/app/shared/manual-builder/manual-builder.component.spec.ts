@@ -1,0 +1,252 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { SimpleChange } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+
+import { ExcelProfileColumn, ManualFilter } from '../../models/api.models';
+import { NotebookService } from '../../notebook/services/notebook.service';
+import { setMoneyColumns } from '../money-format';
+import { ManualBuilderComponent } from './manual-builder.component';
+
+const COLUMNS: ExcelProfileColumn[] = [
+  { name: 'Vendedor', type: 'categorica' },
+  { name: 'Zona', type: 'categorica' },
+  { name: 'Fecha', type: 'fecha' },
+  { name: 'Kilos', type: 'numerica' },
+  { name: 'Saldo', type: 'numerica' },
+];
+
+function ok(data: object) {
+  return {
+    success: true,
+    status: 200,
+    message: 'ok',
+    data: { stdout: '', result_html: '<table></table>', result_text: null, chart_svg: null, error: null, explanation: null, ...data },
+  };
+}
+
+describe('ManualBuilderComponent', () => {
+  let http: HttpTestingController;
+  let c: ManualBuilderComponent;
+
+  function setProfile(): void {
+    c.profile = { variable: 'df', columns: COLUMNS };
+    c.ngOnChanges({ profile: new SimpleChange(null, c.profile, true) });
+  }
+
+  function setFilters(filters: ManualFilter[], blocked: string | null = null): void {
+    const prev = c.filters;
+    c.filters = filters;
+    c.blockedReason = blocked;
+    c.ngOnChanges({
+      filters: new SimpleChange(prev, filters, false),
+      blockedReason: new SimpleChange(null, blocked, false),
+    });
+  }
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    http = TestBed.inject(HttpTestingController);
+    c = new ManualBuilderComponent(TestBed.inject(NotebookService));
+    setProfile();
+  });
+
+  afterEach(() => {
+    http.verify();
+    setMoneyColumns(null);
+    c.ngOnDestroy();
+  });
+
+  it('defaults the value to the money column and says what is missing', () => {
+    expect(c.valueColumn).toBe('Saldo');
+    expect(c.buildBlockedReason).toContain('Filas por');
+    c.rowsBy = 'Vendedor';
+    expect(c.buildBlockedReason).toBeNull();
+  });
+
+  it('a simple summary goes to /summary-table with Top N and %, and shows KPI cards', () => {
+    c.rowsBy = 'Vendedor';
+    c.build();
+    const req = http.expectOne((r) => r.url.endsWith('/summary-table'));
+    expect(req.request.body).toEqual(
+      jasmine.objectContaining({ columns: ['Vendedor'], valueColumn: 'Saldo', agg: 'sum', topN: 20, showPercent: true }),
+    );
+    req.flush(
+      ok({
+        valueColumn: 'Saldo',
+        result_records: [
+          { Vendedor: 'Ana', Saldo: '$ 300', '% del total': 75, '% acumulado': 75, '80/20': '✓' },
+          { Vendedor: 'Luis', Saldo: '$ 100', '% del total': 25, '% acumulado': 100, '80/20': '' },
+        ],
+      }),
+    );
+    expect(c.cards.map((x) => x.value)).toEqual([300, 100]);
+    expect(c.activeChart).toBe('dona'); // ≤ 6 groups with %
+    expect(c.exportSelection).toEqual(
+      jasmine.objectContaining({ groupColumns: ['Vendedor'], columnsBy: null, valueColumn: 'Saldo', topN: 20 }),
+    );
+  });
+
+  it('with "Columnas por" it asks for a cross table and draws grouped bars per column', () => {
+    c.rowsBy = 'Vendedor';
+    c.columnsBy = 'Zona';
+    c.build();
+    const req = http.expectOne((r) => r.url.endsWith('/pivot-table'));
+    expect(req.request.body).toEqual(
+      jasmine.objectContaining({ rows: ['Vendedor'], columnsBy: 'Zona', valueColumn: 'Saldo', dateColumns: ['Fecha'] }),
+    );
+    req.flush(
+      ok({
+        valueColumn: 'Saldo',
+        totalLabel: 'Total general',
+        notices: ['Hay 15 valores de Zona; muestro los 12 con más valor y el resto en «Otros».'],
+        result_records: [
+          { Vendedor: 'Ana', Norte: '$ 1', Sur: '$ 2', 'Total general': '$ 3', '% del total': 60 },
+          { Vendedor: 'Total general', Norte: '$ 1', Sur: '$ 4', 'Total general': '$ 5', '% del total': 100 },
+        ],
+      }),
+    );
+    expect(c.activeChart).toBe('agrupadas');
+    expect(c.seriesKeys).toEqual(['Norte', 'Sur']);
+    expect(c.chartRecords.length).toBe(1); // never the totals row
+    expect(c.notices.length).toBe(1);
+    expect(c.cards).toEqual([]);
+  });
+
+  it('counting rows without a value sends count, and rows by date go by month as a line', () => {
+    c.rowsBy = 'Fecha';
+    c.valueColumn = null;
+    c.onValueChange();
+    expect(c.agg).toBe('count');
+    c.build();
+    const req = http.expectOne((r) => r.url.endsWith('/pivot-table'));
+    expect(req.request.body.agg).toBe('count');
+    expect(req.request.body.valueColumn).toBeNull();
+    req.flush(
+      ok({
+        valueColumn: 'Cantidad de filas',
+        result_records: [
+          { Fecha: '2026-01', 'Total general': 4 },
+          { Fecha: 'Total general', 'Total general': 4 },
+        ],
+      }),
+    );
+    expect(c.activeChart).toBe('tendencia');
+    expect(c.chartRecords).toEqual([{ Fecha: '2026-01', 'Cantidad de filas': 4 }]);
+  });
+
+  it('a filter change re-runs, cancelling the old request and never showing its numbers', () => {
+    c.rowsBy = 'Vendedor';
+    c.build();
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok({ result_records: [{ Vendedor: 'Ana', Saldo: 1 }] }));
+    expect(c.result).not.toBeNull();
+
+    setFilters([{ column: 'Zona', values: ['Norte'] }]);
+    expect(c.result).toBeNull(); // old numbers gone at once
+    const first = http.expectOne((r) => r.url.endsWith('/summary-table'));
+    setFilters([{ column: 'Zona', values: ['Sur'] }]);
+    expect(first.cancelled).toBeTrue();
+    const second = http.expectOne((r) => r.url.endsWith('/summary-table'));
+    expect(second.request.body.filters).toEqual([{ column: 'Zona', values: ['Sur'] }]);
+    second.flush(ok({ result_records: [{ Vendedor: 'Luis', Saldo: 2 }] }));
+    expect(c.result?.result_records?.[0]['Vendedor']).toBe('Luis');
+  });
+
+  it('filters that leave no rows clear the result, block the button and re-run once lifted', () => {
+    c.rowsBy = 'Vendedor';
+    c.build();
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok({ result_records: [] }));
+
+    setFilters([{ column: 'Zona', values: [] }], 'Los filtros no dejan ninguna fila.');
+    http.expectNone((r) => r.url.endsWith('/summary-table'));
+    expect(c.result).toBeNull();
+    expect(c.buildBlockedReason).toContain('ninguna fila');
+
+    setFilters([], null);
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok({ result_records: [] }));
+  });
+
+  it('a backend error is shown in plain words and nothing is exported', () => {
+    c.rowsBy = 'Vendedor';
+    c.build();
+    http
+      .expectOne((r) => r.url.endsWith('/summary-table'))
+      .flush({ success: false, message: 'Los filtros no son válidos.' }, { status: 400, statusText: 'Bad' });
+    expect(c.requestError).toBe('Los filtros no son válidos.');
+    expect(c.exportSelection).toBeNull();
+  });
+
+  it('heat map is drawn by the backend with both columns', () => {
+    c.rowsBy = 'Vendedor';
+    c.columnsBy = 'Zona';
+    c.chart = 'heatmap';
+    c.build();
+    http.expectOne((r) => r.url.endsWith('/pivot-table')).flush(ok({ result_records: [] }));
+    const chart = http.expectOne((r) => r.url.endsWith('/generate-chart'));
+    expect(chart.request.body).toEqual(
+      jasmine.objectContaining({ chartType: 'heatmap', columns: ['Vendedor', 'Zona'], valueColumn: 'Saldo', force: true }),
+    );
+    chart.flush(ok({ chart_svg: '<svg></svg>', needsConfirmation: false, cardinalityWarning: null }));
+    expect(c.svgChart?.chart_svg).toBe('<svg></svg>');
+    expect(c.canvasView).toBeNull();
+  });
+
+  it('a 200 that carries an execution error shows its message', () => {
+    c.rowsBy = 'Vendedor';
+    c.build();
+    http
+      .expectOne((r) => r.url.endsWith('/summary-table'))
+      .flush(ok({ error: { type: 'KeyError', message: 'No existe la columna.', traceback: '' } }));
+    expect(c.requestError).toBe('No existe la columna.');
+    expect(c.result).toBeNull();
+    expect(c.exportSelection).toBeNull();
+  });
+
+  it('"Todos" goes back to 20 when the form becomes a cross table', () => {
+    c.rowsBy = 'Vendedor';
+    c.topN = null;
+    c.columnsBy = 'Zona';
+    c.onShapeChange();
+    expect(c.topN as number | null).toBe(20);
+  });
+
+  it('choosing a value always goes back from counting to adding up', () => {
+    c.valueColumn = null;
+    c.onValueChange();
+    expect(c.agg).toBe('count');
+    c.valueColumn = 'Kilos';
+    c.onValueChange();
+    expect(c.agg).toBe('sum');
+  });
+
+  it('a count of a money column is charted as a count, not as pesos', () => {
+    c.rowsBy = 'Vendedor';
+    c.agg = 'count';
+    c.build();
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(
+      ok({ valueColumn: 'Saldo', result_records: [{ Vendedor: 'Ana', Saldo: 3, '% del total': 100 }] }),
+    );
+    expect(c.chartValueKey).toBe('Cantidad de filas');
+    expect(c.chartRecords[0]['Cantidad de filas']).toBe(3);
+    expect(c.valueIsMoney).toBeFalse();
+  });
+
+  it('backend-drawn charts are offered only when adding up, and say why', () => {
+    c.rowsBy = 'Vendedor';
+    c.columnsBy = 'Zona';
+    expect(c.chartOptions.map((o) => o.value)).toContain('heatmap');
+    c.agg = 'mean';
+    expect(c.chartOptions.map((o) => o.value)).not.toContain('heatmap');
+    expect(c.chartOptions.map((o) => o.value)).not.toContain('histograma');
+    expect(c.svgChartsNote).toContain('solo están con «Sumar»');
+  });
+
+  it('a real group named "Total general" in a plain summary is kept', () => {
+    c.rowsBy = 'Vendedor';
+    c.build();
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(
+      ok({ valueColumn: 'Saldo', result_records: [{ Vendedor: 'Ana', Saldo: 1 }, { Vendedor: 'Total general', Saldo: 2 }] }),
+    );
+    expect(c.groupCount).toBe(2);
+  });
+});

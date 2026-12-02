@@ -25,6 +25,20 @@ AGG_LABELS = {"sum": "Suma", "mean": "Promedio", "count": "Conteo"}
 # Label of the bucket a grouping null becomes (chart_builder._grouping_expr).
 EMPTY_GROUP_LABEL = "(vacío)"
 OUT_OF_RANKING_PREFIX = "Fuera del ranking:"
+# Plain-language notices of the manual builder ("Hay 312 valores de ...;
+# muestro los 20 ..."): printed with this prefix, taken out of stdout by the
+# route and returned as `notices`.
+NOTICE_PREFIX = "AVISO: "
+
+# Manual builder (paso 4) - cross table limits: rows/columns past these go
+# to one "Otros (k)" row/column, with a notice.
+PIVOT_MAX_ROWS = 20
+PIVOT_MAX_COLS = 12
+# Name of the totals row/column of the cross table (Excel's own wording).
+MARGIN_LABEL = "Total general"
+# Value column used when the user counts rows without choosing a value.
+COUNT_COLUMN = "Cantidad de filas"
+NO_DATE_LABEL = "(sin fecha)"
 
 # One normalized text form per cell value, shared by the filter-values
 # listing and the filter itself. A numeric column with blanks is float in
@@ -520,17 +534,30 @@ def _pareto_marker_lines(
     return lines
 
 
-def _top_n_lines(top_n, agg="sum"):
+def _top_n_lines(top_n, agg="sum", announce=None):
     """Folds every group past the first `top_n` into one "Otros (k)" row -
     AFTER _pareto_marker_lines computed '% del total'/'% acumulado' and the
     80/20 sentence over ALL groups, so those numbers never change; only the
     displayed table/chart gets shorter (auditoría: a dimension with 88 values
-    used to be dropped from the dashboard instead)."""
+    used to be dropped from the dashboard instead).
+
+    `announce` (a dimension label, optional): also prints the plain-language
+    NOTICE_PREFIX line saying how many groups there were and that the rest
+    went to "Otros" - the manual builder shows it; the automatic catalog
+    leaves it off (its stdout feeds the block's insight)."""
     if not top_n:
         return []
     rest = "mean()" if agg == "mean" else "sum()"
+    notice = []
+    if announce:
+        most = "filas" if agg == "count" else "valor"
+        notice = [
+            f"    print({NOTICE_PREFIX!r} + 'Hay ' + str(len(_t)) + ' valores de ' + {str(announce)!r} + "
+            f"'; muestro los {int(top_n)} con más {most} y el resto en «Otros».')",
+        ]
     return [
         f"if len(_t) > {int(top_n)}:",
+        *notice,
         f"    _resto = len(_t) - {int(top_n)}",
         "    _etiqueta = f'Otros ({_resto})'",
         "    _nombre_eje = _t.index.name",
@@ -605,7 +632,17 @@ def _pareto_chart_lines(value_column, money=None):
     ]
 
 
-def build_summary_code(variable, columns, value_column, filters=None, agg="sum", top_n=None, negatives="separate"):
+def build_summary_code(
+    variable,
+    columns,
+    value_column,
+    filters=None,
+    agg="sum",
+    top_n=None,
+    negatives="separate",
+    show_percent=True,
+    announce_top_n=False,
+):
     """Group by column(s), sum a value column, and compute each group's
     share of the total plus a running cumulative share (sorted descending)
     - answers "who concentrates the value" (Story 8.2) directly, and marks
@@ -641,15 +678,28 @@ def build_summary_code(variable, columns, value_column, filters=None, agg="sum",
     _pareto_chart_lines) automatically - user feedback: "esta grafica la
     tenemos que sacar al instante en que hacemos el Resumen... con sus ejes
     en porcentaje" - not a separate chart type to go pick manually.
+
+    show_percent=False (manual builder, "Mostrar"): the table carries only
+    the value column - the 80/20 sentence and the chart are still computed.
+    announce_top_n: print the "Hay N valores..." notice when top_n folds
+    groups into "Otros" (see _top_n_lines).
     """
     filter_lines, source = _filter_lines(variable, filters or [])
     grouping = _grouping_expr(source, columns)
     is_money = _looks_like_money(value_column) and agg != "count"
     value_expr = _money_format_expr("_t") if is_money else "_t"
+    announce = " - ".join(columns) if announce_top_n else None
+    if show_percent:
+        frame = (
+            f"pd.DataFrame({{{value_column!r}: {value_expr}, '% del total': _pct, "
+            "'% acumulado': _acum, '80/20': _marca})"
+        )
+    else:
+        frame = f"pd.DataFrame({{{value_column!r}: {value_expr}}})"
     lines = (
         filter_lines
         + _pareto_marker_lines(source, grouping, value_column, agg=agg, negatives=negatives)
-        + _top_n_lines(top_n, agg)
+        + _top_n_lines(top_n, agg, announce=announce)
         + _pareto_chart_lines(value_column, money=is_money)
         + [
             # Bare expression, not assigned to a variable - execution.py only
@@ -658,7 +708,7 @@ def build_summary_code(variable, columns, value_column, filters=None, agg="sum",
             # above (the `if` block, the Pareto chart) is separate top-level
             # statements, so none of it affects this still being the cell's
             # final expression.
-            f"pd.DataFrame({{{value_column!r}: {value_expr}, '% del total': _pct, '% acumulado': _acum, '80/20': _marca}})",
+            frame,
         ]
     )
     return "\n".join(lines)
@@ -754,4 +804,196 @@ def build_summary_detail_code(
         )
     else:
         lines.append("_final")
+    return "\n".join(lines)
+
+
+# --- Manual builder (Sin código, paso 4): cross table ----------------------
+
+_AGG_FUNC = {"sum": "sum", "mean": "mean", "count": "count"}
+PIVOT_PERCENT_COLUMNS = ("% del total", "% acumulado")
+# Suffix of a real key that would clash with a label the table adds itself
+# ("Total general", the "Filas por" name, the % columns).
+DATA_SUFFIX = " (dato)"
+# Helpers the cross table leaves in the session namespace: removed at the
+# end of the generated code (the session must not keep copies of the data).
+PIVOT_SCRATCH = (
+    "_pv", "_pv_val", "_pv_f", "_pv_c", "_orden_f", "_orden_c", "_reales", "_sin", "_viejos",
+    "_etq", "_otros", "_gran", "_cuerpo", "_vista", "_c", "_clave", "_norm", "_sin_tz",
+    "_a_fecha", "_a_fecha_crudo", "_filtrado", "_f_num", "_f_fecha", "_sin_fecha",
+)
+# Blank keys become "(vacío)" (like the summary); a key equal to one of
+# `_res` gets DATA_SUFFIX so it never collides with the table's own labels.
+_KEY_LINE = (
+    "_clave = lambda _s, _res: " + repr(EMPTY_GROUP_LABEL) + " if not str(_s).strip() else "
+    "(str(_s) + " + repr(DATA_SUFFIX) + " if str(_s) in _res else str(_s))"
+)
+
+
+def scratch_cleanup_line(names=PIVOT_SCRATCH):
+    """One statement that removes `names` from the session namespace."""
+    return f"[globals().pop(_n, None) for _n in {tuple(names)!r}]"
+
+
+def _axis_lines(target, source, columns, is_date, top, agg, order_name, reserved=(MARGIN_LABEL,)):
+    """Key + order of one axis of the cross table.
+
+    Leaves `target` (a Series of text keys aligned with `source`, already
+    folded) and `order_name` (the list of keys in display order). Categories
+    are ranked by the aggregated value (largest first) and everything past
+    `top` becomes one "Otros (k)" key; a date axis is grouped by month, in
+    time order, and the oldest months past `top` are folded into one
+    "Antes de ..." key. Either way a NOTICE_PREFIX line says so."""
+    label = " - ".join(columns)
+    func = _AGG_FUNC[agg]
+    most = "filas" if agg == "count" else "valor"
+    top = int(top)
+    if is_date:
+        return [
+            f"{target} = _a_fecha({source}[{columns[0]!r}]).dt.strftime('%Y-%m').fillna({NO_DATE_LABEL!r})",
+            f"_reales = sorted(_k for _k in {target}.unique() if _k != {NO_DATE_LABEL!r})",
+            f"_sin = [{NO_DATE_LABEL!r}] if ({target} == {NO_DATE_LABEL!r}).any() else []",
+            f"{order_name} = _reales + _sin",
+            f"if len(_reales) > {top}:",
+            f"    _viejos = _reales[:-{top}]",
+            f"    _etq = 'Antes de ' + _reales[-{top}] + ' (' + str(len(_viejos)) + ' meses)'",
+            f"    {target} = {target}.where(~{target}.isin(_viejos), _etq)",
+            f"    {order_name} = [_etq] + _reales[-{top}:] + _sin",
+            f"    print({NOTICE_PREFIX!r} + 'Hay ' + str(len(_reales)) + ' meses en ' + {label!r} + "
+            f"'; muestro los {top} más recientes y los anteriores juntos en ' + _etq + '.')",
+        ]
+    if len(columns) == 1:
+        key = f"{source}[{columns[0]!r}].map(_norm)"
+    else:
+        key = f"{source}[{list(columns)!r}].apply(lambda _col: _col.map(_norm)).agg(' - '.join, axis=1)"
+    return [
+        f"{target} = {key}.map(lambda _s: _clave(_s, {tuple(reserved)!r}))",
+        f"{order_name} = list(_pv_val.groupby({target}).agg({func!r})"
+        ".sort_values(ascending=False, kind='stable').index)",
+        f"if len({order_name}) > {top}:",
+        f"    _otros = 'Otros (' + str(len({order_name}) - {top}) + ')'",
+        f"    print({NOTICE_PREFIX!r} + 'Hay ' + str(len({order_name})) + ' valores de ' + {label!r} + "
+        f"'; muestro los {top} con más {most} y el resto en «Otros».')",
+        f"    {target} = {target}.where({target}.isin({order_name}[:{top}]), _otros)",
+        f"    {order_name} = {order_name}[:{top}] + [_otros]",
+    ]
+
+
+def pivot_lines(
+    source,
+    rows,
+    columns=None,
+    value=None,
+    agg="sum",
+    top_rows=PIVOT_MAX_ROWS,
+    top_cols=PIVOT_MAX_COLS,
+    show_percent=True,
+    date_columns=(),
+):
+    """Lines that leave `_pv`, the NUMERIC cross table of the (already
+    filtered) `source`: one row per `rows` key, one column per `columns` key
+    (or only the MARGIN_LABEL column when there is no `columns`), a
+    MARGIN_LABEL totals row and column, and - when `show_percent` and the
+    values add up (sum/count, not mean) - '% del total' of each row's total
+    and, for ranked (non-date) rows, '% acumulado'. Values stay numbers;
+    formatting is the caller's (build_pivot_code for the screen; the Excel
+    export writes numbers with a number format).
+
+    `value` None counts rows (agg is then 'count'). Totals come from the raw
+    rows (pivot_table margins), so the total of a "mean" is the mean of
+    every row, not the mean of the cells.
+    """
+    if value is None:
+        agg = "count"
+    func = _AGG_FUNC[agg]
+    rows = list(rows)
+    date_columns = set(date_columns or ())
+    rows_are_dates = len(rows) == 1 and rows[0] in date_columns
+    cols_are_dates = bool(columns) and columns in date_columns
+    row_label = " - ".join(rows)
+    lines = [_NORMALIZER_LINE, _KEY_LINE]
+    if rows_are_dates or cols_are_dates:
+        lines += _DATE_PARSER_LINES
+    if value is None:
+        lines.append(f"_pv_val = pd.Series(1.0, index={source}.index)")
+    else:
+        lines.append(f"_pv_val = pd.to_numeric({source}[{value!r}], errors='coerce')")
+    lines += _axis_lines("_pv_f", source, rows, rows_are_dates, top_rows, agg, "_orden_f")
+    if columns:
+        reserved = (MARGIN_LABEL, row_label) + PIVOT_PERCENT_COLUMNS
+        lines += _axis_lines("_pv_c", source, [columns], cols_are_dates, top_cols, agg, "_orden_c", reserved)
+        lines += [
+            "_pv = pd.DataFrame({'_f': _pv_f, '_c': _pv_c, '_v': _pv_val}).pivot_table("
+            f"index='_f', columns='_c', values='_v', aggfunc={func!r}, margins=True, "
+            f"margins_name={MARGIN_LABEL!r})",
+            f"_pv = _pv.reindex(index=_orden_f + [{MARGIN_LABEL!r}], columns=_orden_c + [{MARGIN_LABEL!r}])",
+        ]
+    else:
+        lines += [
+            f"_pv = _pv_val.groupby(_pv_f).agg({func!r}).to_frame({MARGIN_LABEL!r}).reindex(index=_orden_f)",
+            f"_pv.loc[{MARGIN_LABEL!r}] = _pv_val.agg({func!r})",
+        ]
+    if agg == "count":
+        lines.append("_pv = _pv.fillna(0).astype('int64')")
+    elif agg == "sum":
+        lines.append("_pv = _pv.fillna(0)")
+    lines += [
+        f"_pv.index.name = {row_label!r}",
+        f"_pv.columns.name = {columns!r}",
+    ]
+    if show_percent and agg != "mean":
+        lines += [
+            f"_gran = _pv.loc[{MARGIN_LABEL!r}, {MARGIN_LABEL!r}]",
+            "if _gran > 0:",
+            f"    _pv['% del total'] = (_pv[{MARGIN_LABEL!r}] / _gran * 100).round(1).fillna(0)",
+        ]
+        if not rows_are_dates:
+            lines += [
+                f"    _cuerpo = _pv[{MARGIN_LABEL!r}].drop({MARGIN_LABEL!r})",
+                "    _pv['% acumulado'] = (_cuerpo.cumsum() / _gran * 100).round(1).fillna(0)",
+            ]
+        lines += [
+            "else:",
+            f"    print({NOTICE_PREFIX!r} + 'El total general es cero o negativo, así que no muestro "
+            "porcentajes: no se pueden leer como parte del total.')",
+        ]
+    return lines
+
+
+def build_pivot_code(
+    variable,
+    rows,
+    columns=None,
+    value=None,
+    agg="sum",
+    filters=None,
+    top_rows=PIVOT_MAX_ROWS,
+    top_cols=PIVOT_MAX_COLS,
+    show_percent=True,
+    date_columns=(),
+):
+    """Manual builder cross table ("Filas por" x "Columnas por"), run in the
+    worker like every other no-code table: filters first, then pivot_lines()
+    over the filtered rows, then a display copy - every value cell in pesos
+    when the value is money (and not a count). Rows past `top_rows` and
+    columns past `top_cols` go to "Otros (k)"; a date axis is grouped by
+    month. Notices are printed with NOTICE_PREFIX."""
+    filter_lines, source = _filter_lines(variable, filters or [])
+    lines = filter_lines + pivot_lines(
+        source, rows, columns, value, agg, top_rows, top_cols, show_percent, date_columns
+    )
+    money = value is not None and agg != "count" and _looks_like_money(value)
+    lines.append("_vista = _pv.copy()")
+    if money:
+        lines += [
+            "for _c in _vista.columns:",
+            f"    if _c not in {PIVOT_PERCENT_COLUMNS!r}:",
+            f"        _vista[_c] = {_money_format_expr('_vista[_c]')}",
+        ]
+    elif agg == "mean" and value is not None:
+        lines.append("_vista = _vista.round(2)")
+    # Bare expression: execution.py captures the cell's LAST expression. The
+    # helpers are removed first and _vista is popped by that last expression,
+    # so nothing of this table stays in the session.
+    lines.append(scratch_cleanup_line(tuple(n for n in PIVOT_SCRATCH if n != "_vista")))
+    lines.append("globals().pop('_vista')")
     return "\n".join(lines)

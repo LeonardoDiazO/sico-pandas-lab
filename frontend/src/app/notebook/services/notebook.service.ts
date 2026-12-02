@@ -7,6 +7,7 @@ import {
   Aggregation,
   ApiResponse,
   AutoAnalysisResult,
+  BuilderRequest,
   CellResult,
   ChartResult,
   ClassifyColumnsResult,
@@ -111,10 +112,11 @@ export class NotebookService {
   summaryTable(
     variable: string,
     columns: string[],
-    valueColumn: string,
+    valueColumn: string | null,
     detail = false,
     filters: ManualFilter[] = [],
     agg: Aggregation = 'sum',
+    options: { topN?: number | null; showPercent?: boolean } = {},
   ): Observable<ApiResponse<TableResult>> {
     return this.http.post<ApiResponse<TableResult>>(`${this.base}/api/notebook/summary-table`, {
       variable,
@@ -123,6 +125,16 @@ export class NotebookService {
       detail,
       filters,
       agg,
+      ...options,
+      ...moneyColumns(),
+    });
+  }
+
+  // Manual builder (paso 4): "Filas por" x "Columnas por" cross table with
+  // totals (also rows by month when "Filas por" is a date).
+  pivotTable(request: BuilderRequest): Observable<ApiResponse<TableResult>> {
+    return this.http.post<ApiResponse<TableResult>>(`${this.base}/api/notebook/pivot-table`, {
+      ...request,
       ...moneyColumns(),
     });
   }

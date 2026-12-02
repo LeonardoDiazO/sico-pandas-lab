@@ -79,6 +79,12 @@
           }
         </section>
       }
+      @if (excelProfile) {
+        <div class="own-analysis">
+          <p>¿Ya sabes qué quieres ver? Salta el tablero y arma tu propia tabla.</p>
+          <button type="button" class="btn-secondary" (click)="openBuilder()">Armar mi propio análisis</button>
+        </div>
+      }
     </section>
 
     <!-- 2. Classify -->
@@ -149,44 +155,42 @@
     <section class="pane" [hidden]="activeStep !== 4" aria-labelledby="pane4-title">
       <div class="pane-head">
         <h3 id="pane4-title">Análisis a mano</h3>
-        <span class="pane-meta">Elige tú la columna, el tipo de gráfica y los filtros</span>
+        <span class="pane-meta">Filtra, elige filas, columnas y valor, y arma tu propia tabla</span>
       </div>
       @if (excelProfile) {
         <app-manual-filters
           [profile]="excelProfile"
+          [sticky]="true"
           (filtersChange)="onManualFilters($event)"
           (rowsChange)="onFilteredRows($event)"
         ></app-manual-filters>
+        <app-manual-builder
+          [profile]="excelProfile"
+          [filters]="manualFilters"
+          [blockedReason]="manualBlockedReason"
+        ></app-manual-builder>
         <div class="export-bar">
           <div class="export-text">
             <strong>Descargar en Excel</strong>
-            <span>Las filas filtradas y las tablas que generes abajo, con el formato de tu archivo, el dinero en pesos y una gráfica editable.</span>
+            <span>{{ exportSummary }}</span>
           </div>
           <div class="export-action">
-            @if (manualBlockedReason) {
-              <span class="export-reason">{{ manualBlockedReason }}</span>
+            @if (exportBlockedReason) {
+              <span class="export-reason" role="status">{{ exportBlockedReason }}</span>
+            } @else if (exportError && !exporting) {
+              <span class="export-reason" role="alert">{{ exportError }}</span>
             }
             <button
               type="button"
               class="btn-export"
               (click)="downloadExcel()"
-              [disabled]="exporting || !!manualBlockedReason"
+              [disabled]="exporting || !!exportBlockedReason"
             >
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14" /></svg>
-              {{ exporting ? 'Preparando…' : 'Descargar Excel' }}
+              {{ exporting ? 'Preparando…' : exportError ? 'Reintentar descarga' : 'Descargar Excel' }}
             </button>
           </div>
         </div>
-        <app-no-code-chart
-          [profile]="excelProfile"
-          [filters]="manualFilters"
-          [blockedReason]="manualBlockedReason"
-        ></app-no-code-chart>
-        <app-no-code-table
-          [profile]="excelProfile"
-          [filters]="manualFilters"
-          [blockedReason]="manualBlockedReason"
-        ></app-no-code-table>
       }
     </section>
   </div>

@@ -1314,3 +1314,289 @@ def test_export_detail_sorts_numerically_with_text_cells_and_cleans_namespace(cl
     assert [detalle.cell(row=r, column=1).value for r in range(2, 6)] == ["C", "D", "A", "B"]
     leftover = client.post("/api/notebook/execute", json={"code": "'_xl_datos' in globals() or '_xl_datos' in dir()"})
     assert leftover.get_json()["data"]["result_text"] == "False"
+
+
+# --- Constructor del paso 4 (2026-12): tabla cruzada y descarga ------------
+
+
+def _cartera_xlsx(n=60):
+    buf = io.BytesIO()
+    pd.DataFrame(
+        {
+            "Nombre vendedor": [f"V{i % 25}" for i in range(n)],
+            "Zona": [f"Z{i % 15}" for i in range(n)],
+            "Saldo": [1000.0 * (i + 1) for i in range(n)],
+        }
+    ).to_excel(buf, index=False)
+    buf.seek(0)
+    return buf
+
+
+def _upload_cartera(client, n=60):
+    body = client.post(
+        "/api/notebook/upload-excel",
+        data={"file": (_cartera_xlsx(n), "cartera.xlsx")},
+        content_type="multipart/form-data",
+    ).get_json()
+    assert body["data"]["bound"] is True
+
+
+def test_pivot_table_cross_with_otros_notice_and_money(client):
+    _upload_cartera(client)
+    body = client.post(
+        "/api/notebook/pivot-table",
+        json={
+            "variable": "df",
+            "rows": ["Nombre vendedor"],
+            "columnsBy": "Zona",
+            "valueColumn": "Saldo",
+            "agg": "sum",
+            "moneyColumns": ["Saldo"],
+        },
+    ).get_json()
+    assert body["success"] is True
+    data = body["data"]
+    assert data["error"] is None
+    records = data["result_records"]
+    assert len(records) == 22  # 20 + Otros + Total general
+    assert records[-1]["Nombre vendedor"] == "Total general"
+    assert records[-1]["Total general"] == "$ 1.830.000"
+    assert "Otros (3)" in records[0]
+    assert any("Hay 25 valores de Nombre vendedor" in n for n in data["notices"])
+    assert any("Hay 15 valores de Zona" in n for n in data["notices"])
+    assert "AVISO" not in (data["stdout"] or "")
+    assert data["valueColumn"] == "Saldo"
+
+
+def test_pivot_table_count_without_value_and_validation(client):
+    _upload_cartera(client, 30)
+    data = client.post(
+        "/api/notebook/pivot-table",
+        json={"variable": "df", "rows": ["Zona"], "agg": "count"},
+    ).get_json()["data"]
+    assert data["result_records"][-1]["Total general"] == 30
+    assert data["valueColumn"] == "Cantidad de filas"
+    for bad in (
+        {"variable": "df", "rows": [], "valueColumn": "Saldo"},
+        {"variable": "df", "rows": ["Zona"], "agg": "sum"},  # sum needs a value
+        {"variable": "df", "rows": ["Zona"], "columnsBy": "Zona", "valueColumn": "Saldo"},
+        {"variable": "df", "rows": ["Zona"], "valueColumn": "Saldo", "agg": "max"},
+        {"variable": "df", "rows": ["Zona"], "valueColumn": "Saldo", "topN": 0},
+        {"variable": "df", "rows": ["Zona"], "valueColumn": "Saldo", "filters": [{"column": "Zona"}]},
+    ):
+        assert client.post("/api/notebook/pivot-table", json=bad).status_code == 400, bad
+
+
+def test_pivot_table_filters_leaving_no_rows_is_not_a_500(client):
+    _upload_cartera(client, 30)
+    response = client.post(
+        "/api/notebook/pivot-table",
+        json={
+            "variable": "df",
+            "rows": ["Zona"],
+            "valueColumn": "Saldo",
+            "filters": [{"column": "Zona", "values": ["Z1"]}, {"column": "Nombre vendedor", "values": ["V2"]}],
+        },
+    )
+    assert response.status_code == 200
+
+
+def test_pivot_table_date_rows_by_month(client):
+    _upload_styled(client)  # "Fecha" is a fecha column in the profile
+    data = client.post(
+        "/api/notebook/pivot-table",
+        json={"variable": "df", "rows": ["Fecha"], "valueColumn": "Total", "agg": "sum"},
+    ).get_json()["data"]
+    labels = [r["Fecha"] for r in data["result_records"]]
+    assert labels == ["2026-01", "2026-02", "2026-03", "Total general"]
+
+
+def test_summary_table_top_n_count_rows_and_hidden_percent(client):
+    _upload_cartera(client)
+    data = client.post(
+        "/api/notebook/summary-table",
+        json={"variable": "df", "columns": ["Nombre vendedor"], "agg": "count", "topN": 20, "showPercent": False},
+    ).get_json()["data"]
+    records = data["result_records"]
+    assert len(records) == 21 and records[-1]["Nombre vendedor"] == "Otros (5)"
+    assert set(records[0]) == {"Nombre vendedor", "Cantidad de filas"}
+    assert data["notices"] and "Hay 25 valores" in data["notices"][0]
+    assert client.post(
+        "/api/notebook/summary-table",
+        json={"variable": "df", "columns": ["Zona"], "valueColumn": "Saldo", "topN": "20"},
+    ).status_code == 400
+
+
+def test_export_excel_cross_table_matches_screen(client):
+    from openpyxl import load_workbook
+
+    _upload_cartera(client)
+    payload = {
+        "variable": "df",
+        "groupColumns": ["Nombre vendedor"],
+        "columnsBy": "Zona",
+        "valueColumn": "Saldo",
+        "agg": "sum",
+        "showPercent": True,
+        "topN": 20,
+        "moneyColumns": ["Saldo"],
+        "filters": [{"column": "Saldo", "min": 0}],
+    }
+    response = client.post("/api/notebook/export-excel", json=payload)
+    assert response.status_code == 200
+    wb = load_workbook(io.BytesIO(response.data))
+    assert wb.sheetnames == ["Tabla cruzada", "Datos", "Filtros"]
+    ws = wb["Tabla cruzada"]
+    header = [c.value for c in ws[1]]
+    assert header[0] == "Nombre vendedor" and "Otros (3)" in header and "Total general" in header
+    assert header[-2:] == ["% del total", "% acumulado"]
+    last = ws.max_row
+    assert last == 23  # header + 20 + Otros + Total general
+    assert ws.cell(row=last, column=1).value == "Total general"
+    total_col = header.index("Total general") + 1
+    assert ws.cell(row=last, column=total_col).value == 1830000
+    assert ws.cell(row=last, column=total_col).font.bold
+    assert ws.cell(row=2, column=total_col).number_format == '"$ "#,##0'
+    assert ws.cell(row=2, column=len(header) - 1).number_format == "0.0%"
+    # Same numbers as the screen
+    screen = client.post(
+        "/api/notebook/pivot-table",
+        json={**{k: v for k, v in payload.items() if k != "groupColumns"}, "rows": ["Nombre vendedor"]},
+    ).get_json()["data"]["result_records"]
+    first_label = ws.cell(row=2, column=1).value
+    assert screen[0]["Nombre vendedor"] == first_label
+    on_screen = int(screen[0]["Total general"].replace("$ ", "").replace(".", ""))
+    assert ws.cell(row=2, column=total_col).value == on_screen
+    assert len(ws._charts) == 1
+    filtros = [row[0].value for row in wb["Filtros"].iter_rows()]
+    assert any(str(v).startswith("Tabla: suma de Saldo") for v in filtros)
+    assert any("Hay 25 valores de Nombre vendedor" in str(v) for v in filtros)
+
+
+def test_export_excel_summary_follows_top_n_and_percent_choice(client):
+    from openpyxl import load_workbook
+
+    _upload_cartera(client)
+    response = client.post(
+        "/api/notebook/export-excel",
+        json={
+            "variable": "df",
+            "groupColumns": ["Nombre vendedor"],
+            "valueColumn": "Saldo",
+            "agg": "sum",
+            "topN": 5,
+            "showPercent": False,
+        },
+    )
+    wb = load_workbook(io.BytesIO(response.data))
+    resumen = wb["Resumen"]
+    assert [c.value for c in resumen[1]] == ["Nombre vendedor", "Saldo"]
+    assert resumen.cell(row=7, column=1).value == "Otros (20)"
+    assert resumen.cell(row=8, column=1).value == "Total"
+    assert len(wb["Gráfica"]._charts) == 1
+
+
+def _names_left(client, names):
+    code = f"print(sorted(n for n in {tuple(names)!r} if n in globals()))"
+    return client.post("/api/notebook/execute", json={"code": code}).get_json()["data"]["stdout"].strip()
+
+
+def test_pivot_and_count_summary_leave_nothing_in_the_session(client):
+    from app.notebook.table_builder import PIVOT_SCRATCH
+
+    _upload_cartera(client, 30)
+    client.post(
+        "/api/notebook/pivot-table",
+        json={"variable": "df", "rows": ["Nombre vendedor"], "columnsBy": "Zona", "valueColumn": "Saldo",
+              "filters": [{"column": "Saldo", "min": 0}]},
+    )
+    client.post("/api/notebook/summary-table", json={"variable": "df", "columns": ["Zona"], "agg": "count"})
+    client.post(
+        "/api/notebook/export-excel",
+        json={"variable": "df", "groupColumns": ["Zona"], "columnsBy": "Nombre vendedor", "agg": "count"},
+    )
+    assert _names_left(client, PIVOT_SCRATCH + ("_conteo", "_xl_conteo", "_xl_pivot")) == "[]"
+
+
+def test_pivot_and_export_reject_unknown_or_non_numeric_columns_in_plain_words(client):
+    _upload_cartera(client, 30)
+    missing = client.post(
+        "/api/notebook/pivot-table", json={"variable": "df", "rows": ["Zona"], "valueColumn": "Nada"}
+    )
+    assert missing.status_code == 400 and "no está en el archivo" in missing.get_json()["message"]
+    text_value = client.post(
+        "/api/notebook/pivot-table", json={"variable": "df", "rows": ["Zona"], "valueColumn": "Nombre vendedor"}
+    )
+    assert text_value.status_code == 400 and "no es una columna de números" in text_value.get_json()["message"]
+    bad_cols = client.post(
+        "/api/notebook/pivot-table",
+        json={"variable": "df", "rows": ["Zona"], "columnsBy": "Otra", "valueColumn": "Saldo"},
+    )
+    assert bad_cols.status_code == 400
+    no_rows = client.post("/api/notebook/export-excel", json={"variable": "df", "columnsBy": "Zona"})
+    assert no_rows.status_code == 400 and "Filas por" in no_rows.get_json()["message"]
+    export_missing = client.post(
+        "/api/notebook/export-excel", json={"variable": "df", "groupColumns": ["Zona"], "valueColumn": "Nada"}
+    )
+    assert export_missing.status_code == 400
+
+
+def test_pivot_table_says_when_top_n_was_capped_and_explains_itself(client):
+    _upload_cartera(client)
+    data = client.post(
+        "/api/notebook/pivot-table",
+        json={"variable": "df", "rows": ["Nombre vendedor"], "valueColumn": "Saldo", "topN": 50},
+    ).get_json()["data"]
+    assert "como máximo 20 filas" in data["notices"][0]
+    assert "Nombre vendedor" in data["explanation"]
+
+
+def test_pivot_counts_rows_without_touching_a_real_column_named_like_the_count(client):
+    buf = io.BytesIO()
+    pd.DataFrame({"Zona": ["A", "A", "B"], "Cantidad de filas": [10, 20, 30]}).to_excel(buf, index=False)
+    buf.seek(0)
+    client.post("/api/notebook/upload-excel", data={"file": (buf, "c.xlsx")}, content_type="multipart/form-data")
+    from openpyxl import load_workbook
+
+    wb = load_workbook(io.BytesIO(client.post(
+        "/api/notebook/export-excel",
+        json={"variable": "df", "groupColumns": ["Zona"], "valueColumn": "Cantidad de filas", "agg": "sum"},
+    ).data))
+    assert wb["Resumen"]["B2"].value == 30  # summed, not replaced by ones
+
+
+def test_export_excel_date_rows_by_month(client):
+    from openpyxl import load_workbook
+
+    _upload_styled(client)
+    response = client.post(
+        "/api/notebook/export-excel",
+        json={"variable": "df", "groupColumns": ["Fecha"], "valueColumn": "Total", "agg": "sum"},
+    )
+    assert response.status_code == 200
+    wb = load_workbook(io.BytesIO(response.data))
+    assert wb.sheetnames[0] == "Resumen"
+    ws = wb["Resumen"]
+    assert [ws.cell(row=r, column=1).value for r in range(2, 6)] == ["2026-01", "2026-02", "2026-03", "Total general"]
+    assert type(ws._charts[0]).__name__ == "LineChart"
+
+
+def test_export_excel_count_rows_without_value(client):
+    from openpyxl import load_workbook
+
+    _upload_cartera(client, 30)
+    summary = load_workbook(io.BytesIO(client.post(
+        "/api/notebook/export-excel",
+        json={"variable": "df", "groupColumns": ["Zona"], "valueColumn": None, "agg": "count"},
+    ).data))
+    resumen = summary["Resumen"]
+    assert [c.value for c in resumen[1]][:2] == ["Zona", "Cantidad de filas"]
+    assert resumen["B2"].value == 2
+    cross = load_workbook(io.BytesIO(client.post(
+        "/api/notebook/export-excel",
+        json={"variable": "df", "groupColumns": ["Zona"], "columnsBy": "Nombre vendedor", "valueColumn": None,
+              "agg": "count"},
+    ).data))
+    ws = cross["Tabla cruzada"]
+    header = [c.value for c in ws[1]]
+    assert ws.cell(row=ws.max_row, column=header.index("Total general") + 1).value == 30

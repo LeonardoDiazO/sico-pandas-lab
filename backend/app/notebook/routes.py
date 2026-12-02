@@ -36,21 +36,32 @@ from app.notebook.pareto_narrative import build_stats_payload, generate_pareto_n
 from app.notebook.table_builder import (
     AGG_LABELS,
     AGGREGATIONS,
+    COUNT_COLUMN,
+    MARGIN_LABEL,
     MAX_FILTER_VALUES,
+    NOTICE_PREFIX,
+    PIVOT_MAX_COLS,
+    PIVOT_MAX_ROWS,
+    PIVOT_SCRATCH,
     _filter_lines,
     _pareto_marker_lines,
+    _top_n_lines,
     build_column_range_code,
     build_column_values_code,
     build_filtered_count_code,
+    build_pivot_code,
     build_sort_code,
     build_summary_code,
     build_summary_detail_code,
     describe_filter,
     normalize_filters,
+    pivot_lines,
+    scratch_cleanup_line,
 )
 from app.notebook.table_explanation import (
     build_sort_explanation,
     build_summary_detail_explanation,
+    build_pivot_explanation,
     build_summary_explanation,
 )
 from app.utils.api_response import api_response
@@ -616,6 +627,9 @@ def summary_table():
     # How each group is summarized: 'sum' (default, pre-existing behavior),
     # 'mean' (prices, rates, percentages) or 'count'.
     agg = payload.get("agg") or "sum"
+    # Manual builder (paso 4): "Top N + Otros" and whether the % columns show.
+    top_ok, top_n = _top_n_value(payload)
+    show_percent = payload.get("showPercent") is not False
 
     if not isinstance(variable, str) or not variable.strip():
         return api_response(message="Falta la variable del DataFrame.", success=False, status=400)
@@ -623,29 +637,214 @@ def summary_table():
         return api_response(message="La forma de resumir no es válida.", success=False, status=400)
     if not _valid_columns_list(columns) or not columns:
         return api_response(message="Falta elegir al menos una columna para agrupar.", success=False, status=400)
-    if not isinstance(value_column, str) or not value_column.strip():
+    # Counting rows needs no value column ("cuántas filas por zona").
+    count_rows = agg == "count" and value_column in (None, "")
+    if not count_rows and (not isinstance(value_column, str) or not value_column.strip()):
         return api_response(message="Falta elegir una columna de valor para resumir.", success=False, status=400)
     if not _valid_filters_list(filters):
         return api_response(message="Los filtros no son válidos.", success=False, status=400)
+    if not top_ok:
+        return api_response(message="El número de grupos a mostrar no es válido.", success=False, status=400)
     money_ok, money = _money_list(payload)
     if not money_ok:
         return api_response(message=_INVALID_MONEY_MESSAGE, success=False, status=400)
 
+    prefix, source = "", variable
+    if count_rows:
+        prefix, source, value_column = _count_rows_source(variable)
     with money_columns(money):
         if detail:
-            code = build_summary_detail_code(variable, columns, value_column, filters=filters, agg=agg)
+            code = build_summary_detail_code(source, columns, value_column, filters=filters, agg=agg)
         else:
-            code = build_summary_code(variable, columns, value_column, filters=filters, agg=agg)
-    result = _manager().execute(_session_id(), code)
+            code = build_summary_code(
+                source,
+                columns,
+                value_column,
+                filters=filters,
+                agg=agg,
+                top_n=top_n,
+                show_percent=show_percent,
+                announce_top_n=True,
+            )
+    result = _manager().execute(_session_id(), prefix + code)
+    notices = _pop_notices(result)
     if result.get("error"):
         explanation = None
     elif detail:
         explanation = build_summary_detail_explanation(columns, value_column)
     else:
-        explanation = build_summary_explanation(columns, value_column)
+        explanation = build_summary_explanation(
+            columns, value_column, agg=agg, show_percent=show_percent, top_n=top_n
+        )
+    data = _table_response_data(result, explanation=explanation)
+    data["notices"] = notices
+    data["valueColumn"] = value_column
     return api_response(
-        data=_table_response_data(result, explanation=explanation),
+        data=data,
         message="Resumen generado." if not result.get("error") else "No se pudo generar el resumen.",
+    )
+
+
+_MAX_TOP_N = 500
+
+
+def _top_n_value(payload):
+    """(ok, int|None): optional `topN` - how many groups to show before the
+    rest goes to "Otros"."""
+    value = payload.get("topN")
+    if value is None:
+        return True, None
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= _MAX_TOP_N:
+        return False, None
+    return True, value
+
+
+def _count_rows_source(variable):
+    """Counting rows without a value column: the frame with a COUNT_COLUMN of
+    ones, as an inline expression (never a copy left in the session), so the
+    regular summary counts it. Returns (code prefix, source expression,
+    value column)."""
+    return "", f"{variable}.assign(**{{{COUNT_COLUMN!r}: 1}})", COUNT_COLUMN
+
+
+def _pop_notices(result):
+    """Takes the NOTICE_PREFIX lines ("Hay 312 valores de ...") out of a
+    result's stdout and returns them as plain sentences."""
+    notices, rest = [], []
+    for line in (result.get("stdout") or "").splitlines():
+        if line.startswith(NOTICE_PREFIX):
+            notices.append(line[len(NOTICE_PREFIX):].strip())
+        else:
+            rest.append(line)
+    if notices:
+        result["stdout"] = "\n".join(rest).strip("\n")
+    return notices
+
+
+def _date_columns(payload, variable):
+    """(ok, list): the columns to group by month. `dateColumns` when sent
+    (the frontend knows the profile's types), else the "fecha" columns of
+    the profile bound under `variable`."""
+    value = payload.get("dateColumns")
+    if value is not None:
+        if not isinstance(value, list) or not all(isinstance(c, str) for c in value):
+            return False, []
+        return True, value
+    profile = _manager().get_known_profile(_session_id())
+    if not profile or profile.get("variable") != variable:
+        return True, []
+    return True, [c["name"] for c in profile.get("columns") or [] if c.get("type") == "fecha"]
+
+
+def _builder_columns_problem(variable, rows, columns_by, value_column):
+    """Plain-language reason why the builder's columns can't be used (they
+    are not in the file, or the value is not a number), or None. Checked
+    against the profile of the file bound under `variable`; without one
+    (e.g. a table loaded elsewhere) nothing is checked here."""
+    profile = _manager().get_known_profile(_session_id())
+    if not profile or profile.get("variable") != variable:
+        return None
+    types = {c.get("name"): c.get("type") for c in profile.get("columns") or []}
+    for name in list(rows or []) + ([columns_by] if columns_by else []) + ([value_column] if value_column else []):
+        if name not in types:
+            return f"La columna «{name}» no está en el archivo. Vuelve a elegirla."
+    if value_column and types.get(value_column) != TYPE_NUMERICA:
+        return f"«{value_column}» no es una columna de números: elige otro valor o usa «Contar filas»."
+    return None
+
+
+def _cap_notice(top_n):
+    """The cross table shows at most PIVOT_MAX_ROWS rows: say so when more
+    were asked for."""
+    if top_n and top_n > PIVOT_MAX_ROWS:
+        return (
+            f"La tabla cruzada muestra como máximo {PIVOT_MAX_ROWS} filas; pediste {top_n}, "
+            "así que el resto va a «Otros»."
+        )
+    return None
+
+
+@notebook_bp.post("/pivot-table")
+def pivot_table_route():
+    """Manual builder (Sin código, paso 4) - "Filas por" x "Columnas por"
+    cross table, with totals per row and column, run in the worker like
+    every other table. Also used without `columnsBy` when the rows are a
+    date (grouped by month, in time order). At most PIVOT_MAX_ROWS rows and
+    PIVOT_MAX_COLS columns are shown; the rest go to "Otros" and `notices`
+    says so in plain words."""
+    payload = request.get_json(silent=True) or {}
+    variable = payload.get("variable")
+    rows = payload.get("rows")
+    columns_by = payload.get("columnsBy") or None
+    value_column = payload.get("valueColumn") or None
+    agg = payload.get("agg") or "sum"
+    filters = payload.get("filters")
+    if filters is None:
+        filters = []
+    show_percent = payload.get("showPercent") is not False
+    top_ok, top_n = _top_n_value(payload)
+
+    if not isinstance(variable, str) or not variable.strip():
+        return api_response(message="Falta la variable del DataFrame.", success=False, status=400)
+    if not _valid_columns_list(rows) or not rows:
+        return api_response(message="Falta elegir la columna de «Filas por».", success=False, status=400)
+    if columns_by is not None and not isinstance(columns_by, str):
+        return api_response(message="La columna de «Columnas por» no es válida.", success=False, status=400)
+    if columns_by is not None and columns_by in rows:
+        return api_response(
+            message="«Filas por» y «Columnas por» deben ser columnas distintas.", success=False, status=400
+        )
+    if agg not in AGGREGATIONS:
+        return api_response(message="La forma de resumir no es válida.", success=False, status=400)
+    if value_column is not None and not isinstance(value_column, str):
+        return api_response(message="La columna de valor no es válida.", success=False, status=400)
+    if value_column is None and agg != "count":
+        return api_response(message="Falta elegir una columna de valor para resumir.", success=False, status=400)
+    if not _valid_filters_list(filters):
+        return api_response(message="Los filtros no son válidos.", success=False, status=400)
+    if not top_ok:
+        return api_response(message="El número de filas a mostrar no es válido.", success=False, status=400)
+    money_ok, money = _money_list(payload)
+    if not money_ok:
+        return api_response(message=_INVALID_MONEY_MESSAGE, success=False, status=400)
+    dates_ok, date_columns = _date_columns(payload, variable)
+    if not dates_ok:
+        return api_response(message="La lista de columnas de fecha no es válida.", success=False, status=400)
+    problem = _builder_columns_problem(variable, rows, columns_by, value_column)
+    if problem:
+        return api_response(message=problem, success=False, status=400)
+
+    with money_columns(money):
+        code = build_pivot_code(
+            variable,
+            rows,
+            columns_by,
+            value_column,
+            agg,
+            filters=filters,
+            top_rows=min(top_n or PIVOT_MAX_ROWS, PIVOT_MAX_ROWS),
+            top_cols=PIVOT_MAX_COLS,
+            show_percent=show_percent,
+            date_columns=date_columns,
+        )
+    result = _manager().execute(_session_id(), code)
+    notices = _pop_notices(result)
+    cap = _cap_notice(top_n)
+    if cap and not result.get("error"):
+        notices.insert(0, cap)
+    explanation = None
+    if not result.get("error"):
+        by_month = len(rows) == 1 and rows[0] in set(date_columns)
+        explanation = build_pivot_explanation(
+            rows, columns_by, value_column, agg=agg, show_percent=show_percent, by_month=by_month
+        )
+    data = _table_response_data(result, explanation=explanation)
+    data["notices"] = notices
+    data["valueColumn"] = value_column or COUNT_COLUMN
+    data["totalLabel"] = MARGIN_LABEL
+    return api_response(
+        data=data,
+        message="Tabla armada." if not result.get("error") else "No se pudo armar la tabla.",
     )
 
 
@@ -1023,14 +1222,35 @@ def pareto_narrative_route():
     return api_response(data={"narrative": narrative}, message="Análisis generado.")
 
 
-def _export_code(variable, filters, group_columns, value_column, agg, sort_column, ascending):
+def _export_code(
+    variable,
+    filters,
+    group_columns,
+    value_column,
+    agg,
+    sort_column,
+    ascending,
+    columns_by=None,
+    show_percent=True,
+    top_n=None,
+    date_columns=(),
+    count_rows=False,
+):
     """Worker code that leaves the export's numeric DataFrames in the
     namespace (the _EXPORT_OBJECTS names) - read back and deleted with
     WorkerManager.run_and_collect(). Filters first, so every sum, % and
     80/20 is over the filtered rows. The summary ranks exactly like the
     on-screen one (negatives="separate"): groups with a net <= 0 and
     "(vacío)" leave the ranking and go to _xl_fuera; _xl_overall is the sum
-    of the ranked groups (the average of them for "mean")."""
+    of the ranked groups (the average of them for "mean").
+
+    Manual builder (paso 4): with `columns_by` (or rows that are a date)
+    the export carries the same cross table the screen showed (_xl_pivot,
+    pivot_lines - same "Otros" folding and totals); `top_n` folds the
+    summary exactly like the screen; `count_rows` (no value column, agg
+    count) counts rows - `value_column` is then only the COUNT_COLUMN
+    header, never a column read from the data. Every helper is removed
+    from the session at the end."""
     filter_lines, source = _filter_lines(variable, filters)
     lines = filter_lines + [
         f"_xl_total = len({source})",
@@ -1039,23 +1259,43 @@ def _export_code(variable, filters, group_columns, value_column, agg, sort_colum
         "_xl_fuera = None",
         "_xl_detalle = None",
         "_xl_overall = None",
+        "_xl_pivot = None",
     ]
-    if group_columns and value_column:
+    if group_columns and value_column and _is_pivot(group_columns, columns_by, date_columns):
+        lines += pivot_lines(
+            source,
+            group_columns,
+            columns_by,
+            None if count_rows else value_column,
+            agg,
+            top_rows=min(top_n or PIVOT_MAX_ROWS, PIVOT_MAX_ROWS),
+            top_cols=PIVOT_MAX_COLS,
+            show_percent=show_percent,
+            date_columns=date_columns,
+        )
+        lines += ["_xl_pivot = _pv.reset_index()"]
+    elif group_columns and value_column:
         label = " - ".join(group_columns)
         if label == value_column:
             label = f"{label} (grupo)"
-        grouping = _grouping_expr(source, group_columns)
+        # Counting rows: an inline frame with a column of ones (no copy kept).
+        summary_source = f"{source}.assign(**{{{value_column!r}: 1}})" if count_rows else source
+        grouping = _grouping_expr(summary_source, group_columns)
         motivo = "promedio ≤ 0" if agg == "mean" else "neto ≤ 0"
-        lines += _pareto_marker_lines(source, grouping, value_column, agg=agg, negatives="separate")
+        lines += _pareto_marker_lines(summary_source, grouping, value_column, agg=agg, negatives="separate")
+        lines += [
+            f"_xl_overall = float(_t.mean()) if {agg == 'mean'!r} and len(_t) else float(_t.sum())",
+            "_xl_fuera = pd.DataFrame({"
+            f"{label!r}: [str(_k) for _k in _fuera.index], {value_column!r}: list(_fuera.values), "
+            f"'Motivo': ['sin valor en la columna' if _fuera_vacio[_k] else {motivo!r} for _k in _fuera.index]}})",
+        ]
+        # Same "Top N + Otros" folding as the screen, after the totals.
+        lines += _top_n_lines(top_n, agg, announce=" - ".join(group_columns))
         lines += [
             f"_xl_resumen = pd.DataFrame({{{value_column!r}: _t, '% del total': _pct, "
             "'% acumulado': _acum, '80/20': _marca})",
             f"_xl_resumen.index.name = {label!r}",
             "_xl_resumen = _xl_resumen.reset_index()",
-            f"_xl_overall = float(_t.mean()) if {agg == 'mean'!r} and len(_t) else float(_t.sum())",
-            "_xl_fuera = pd.DataFrame({"
-            f"{label!r}: [str(_k) for _k in _fuera.index], {value_column!r}: list(_fuera.values), "
-            f"'Motivo': ['sin valor en la columna' if _fuera_vacio[_k] else {motivo!r} for _k in _fuera.index]}})",
         ]
     if sort_column:
         # Same numeric basis as the on-screen sort: text cells become NaN
@@ -1073,11 +1313,22 @@ def _export_code(variable, filters, group_columns, value_column, agg, sort_colum
             ".replace([float('inf'), float('-inf')], 0).fillna(0)})",
             f"_xl_detalle = _xl_detalle.head({MAX_DATA_ROWS})",
         ]
+    # Nothing of the export stays in the session but the _xl_ objects
+    # run_and_collect reads (and deletes).
+    lines.append(scratch_cleanup_line(PIVOT_SCRATCH))
     lines.append("_xl_total")
     return "\n".join(lines)
 
 
-_EXPORT_OBJECTS = ("_xl_datos", "_xl_resumen", "_xl_fuera", "_xl_detalle", "_xl_total", "_xl_overall")
+def _is_pivot(group_columns, columns_by, date_columns):
+    """The manual builder shows a cross table (not the Pareto summary) when
+    there is a "Columnas por" or the rows are a date (grouped by month)."""
+    return bool(columns_by) or (len(group_columns) == 1 and group_columns[0] in set(date_columns or ()))
+
+
+_EXPORT_OBJECTS = (
+    "_xl_datos", "_xl_resumen", "_xl_fuera", "_xl_detalle", "_xl_total", "_xl_overall", "_xl_pivot",
+)
 # Helpers of _export_code: read back only to be deleted from the namespace.
 _EXPORT_SCRATCH = ("_xl_num", "_xl_orden", "_xl_suma")
 
@@ -1101,6 +1352,10 @@ def export_excel():
     agg = payload.get("agg") or "sum"
     sort_column = payload.get("sortColumn") or None
     ascending = payload.get("ascending") is True
+    # Manual builder (paso 4): the cross table, "Mostrar %" and "Top N".
+    columns_by = payload.get("columnsBy") or None
+    show_percent = payload.get("showPercent") is not False
+    top_ok, top_n = _top_n_value(payload)
 
     if not isinstance(variable, str) or not variable.strip():
         return api_response(message="Falta la variable del DataFrame.", success=False, status=400)
@@ -1112,14 +1367,47 @@ def export_excel():
         return api_response(message="La columna de valor no es válida.", success=False, status=400)
     if sort_column is not None and not isinstance(sort_column, str):
         return api_response(message="La columna para ordenar no es válida.", success=False, status=400)
+    if columns_by is not None and (not isinstance(columns_by, str) or columns_by in group_columns):
+        return api_response(message="La columna de «Columnas por» no es válida.", success=False, status=400)
     if agg not in AGGREGATIONS:
         return api_response(message="La forma de resumir no es válida.", success=False, status=400)
+    if not top_ok:
+        return api_response(message="El número de grupos a mostrar no es válido.", success=False, status=400)
     money_ok, money = _money_list(payload)
     if not money_ok:
         return api_response(message=_INVALID_MONEY_MESSAGE, success=False, status=400)
+    dates_ok, date_columns = _date_columns(payload, variable)
+    if not dates_ok:
+        return api_response(message="La lista de columnas de fecha no es válida.", success=False, status=400)
+    if columns_by and not group_columns:
+        return api_response(
+            message="Para usar «Columnas por» falta elegir «Filas por».", success=False, status=400
+        )
+    if group_columns:
+        problem = _builder_columns_problem(variable, group_columns, columns_by, value_column)
+        if problem:
+            return api_response(message=problem, success=False, status=400)
+    # Counting rows needs no value column (an explicit flag: a real column
+    # named like COUNT_COLUMN is never touched).
+    count_rows = bool(group_columns) and value_column is None and agg == "count"
+    if count_rows:
+        value_column = COUNT_COLUMN
 
     canonical_filters = normalize_filters(filters)
-    code = _export_code(variable, canonical_filters, group_columns, value_column, agg, sort_column, ascending)
+    code = _export_code(
+        variable,
+        canonical_filters,
+        group_columns,
+        value_column,
+        agg,
+        sort_column,
+        ascending,
+        columns_by=columns_by,
+        show_percent=show_percent,
+        top_n=top_n,
+        date_columns=date_columns,
+        count_rows=count_rows,
+    )
     try:
         result, frames = _manager().run_and_collect(_session_id(), code, _EXPORT_OBJECTS + _EXPORT_SCRATCH)
     except TimeoutError:
@@ -1154,21 +1442,42 @@ def export_excel():
 
     profile = _manager().get_known_profile(_session_id()) or {}
     style = _manager().get_style(_session_id(), variable)
+    notices = _pop_notices(result)
+    resumen = frames["_xl_resumen"]
     resumen_meta = None
-    if frames["_xl_resumen"] is not None:
+    if resumen is not None:
+        if not show_percent:
+            resumen = resumen.drop(columns=["% del total", "% acumulado", "80/20"], errors="ignore")
         resumen_meta = {
-            "label_column": str(frames["_xl_resumen"].columns[0]),
+            "label_column": str(resumen.columns[0]),
             "value_column": value_column,
             "agg": agg,
             "overall": frames["_xl_overall"],
             "fuera": frames["_xl_fuera"],
         }
+    pivot_frame = frames["_xl_pivot"]
+    pivot_meta = None
+    if pivot_frame is not None:
+        pivot_agg = "count" if count_rows else agg
+        pivot_meta = {
+            "columns_by": columns_by,
+            "value_column": value_column,
+            "agg": pivot_agg,
+            "money": pivot_agg != "count" and value_column in set(money),
+            "total_label": MARGIN_LABEL,
+        }
     info = [
         f"Filas después de los filtros: {total_rows:,}".replace(",", "."),
         f"Filas del archivo: {int(profile['rows']):,}".replace(",", ".") if profile.get("rows") else None,
     ]
-    if value_column and resumen_meta:
+    if pivot_meta:
+        by = f" y {columns_by}" if columns_by else ""
+        what = "cantidad de filas" if pivot_meta["agg"] == "count" else f"{AGG_LABELS[agg].lower()} de {value_column}"
+        info.append(f"Tabla: {what} por {', '.join(group_columns)}{by}.")
+    elif value_column and resumen_meta:
         info.append(f"Resumen: {AGG_LABELS[agg].lower()} de {value_column} por {', '.join(group_columns)}.")
+    cap = _cap_notice(top_n) if pivot_meta else None
+    info += ([cap] if cap else []) + notices
     if sort_column:
         info.append(f"Detalle ordenado por {sort_column} ({'menor a mayor' if ascending else 'mayor a menor'}).")
     info.append(
@@ -1178,8 +1487,10 @@ def export_excel():
 
     content = build_export_workbook(
         datos,
-        resumen=frames["_xl_resumen"],
+        resumen=resumen,
         resumen_meta=resumen_meta,
+        pivot=pivot_frame,
+        pivot_meta=pivot_meta,
         detalle=frames["_xl_detalle"],
         filters_text=[describe_filter(f) for f in canonical_filters],
         info_lines=[line for line in info if line],

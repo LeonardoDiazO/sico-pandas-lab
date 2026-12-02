@@ -8,6 +8,8 @@ numbers with the `"$ "#,##0` number format, so they can be summed in Excel;
 percentages are fractions with a percent format.
 
 Sheets, in order (each only when there is something to put in it):
+- "Tabla cruzada" (or "Resumen" for rows by month): the manual builder's
+  cross table with its totals row/column and a native clustered-bar chart.
 - "Resumen": the grouped summary (value, % del total, % acumulado, 80/20)
   plus a totals row.
 - "Detalle": every filtered row ordered by the chosen column, with its
@@ -41,6 +43,8 @@ MAX_DATA_ROWS = 200_000
 MAX_STYLED_DATA_ROWS = 20_000
 # Groups drawn in the chart (the rest still are in "Resumen").
 MAX_CHART_GROUPS = 30
+# Series (columns) of the cross table's chart.
+MAX_PIVOT_SERIES = 12
 
 MONEY_FORMAT = '"$ "#,##0'
 PERCENT_FORMAT = "0.0%"
@@ -306,13 +310,20 @@ def _chart_sheet(wb, resumen, label_column, value_column, money, styles, used):
     ws.column_dimensions["A"].width = 32
     ws.column_dimensions["B"].width = 18
     ws.column_dimensions["C"].width = 14
-    ws.append(_header_row(ws, [label_column, value_column, "% acumulado"], styles))
-    for label, value, cum in zip(top[label_column], top[value_column], top["% acumulado"]):
+    # "Mostrar %" off: bars only, no cumulative line.
+    with_cum = "% acumulado" in top.columns
+    names = [label_column, value_column] + (["% acumulado"] if with_cum else [])
+    ws.append(_header_row(ws, names, styles))
+    cums = top["% acumulado"] if with_cum else [None] * len(top)
+    for label, value, cum in zip(top[label_column], top[value_column], cums):
         v = WriteOnlyCell(ws, value=_plain(value))
         v.number_format = MONEY_FORMAT if money else DECIMAL_FORMAT
-        c = WriteOnlyCell(ws, value=None if _plain(cum) is None else _plain(cum) / 100)
-        c.number_format = PERCENT_FORMAT
-        ws.append([_text_cell(ws, _plain(label)) if isinstance(_plain(label), str) else _plain(label), v, c])
+        row = [_text_cell(ws, _plain(label)) if isinstance(_plain(label), str) else _plain(label), v]
+        if with_cum:
+            c = WriteOnlyCell(ws, value=None if _plain(cum) is None else _plain(cum) / 100)
+            c.number_format = PERCENT_FORMAT
+            row.append(c)
+        ws.append(row)
     n = len(top)
     if n == 0:
         return
@@ -326,6 +337,13 @@ def _chart_sheet(wb, resumen, label_column, value_column, money, styles, used):
     categories = Reference(ws, min_col=1, min_row=2, max_row=n + 1)
     bars.add_data(data, titles_from_data=True)
     bars.set_categories(categories)
+    if not with_cum:
+        for axis in (bars.x_axis, bars.y_axis):
+            axis.delete = False
+        bars.height = 11
+        bars.width = 24
+        ws.add_chart(bars, "E2")
+        return
 
     line = LineChart()
     line.add_data(Reference(ws, min_col=3, min_row=1, max_row=n + 1), titles_from_data=True)
@@ -344,11 +362,80 @@ def _chart_sheet(wb, resumen, label_column, value_column, money, styles, used):
     ws.add_chart(bars, "E2")
 
 
+def _pivot_sheet(wb, pivot, meta, styles, used):
+    """The manual builder's cross table, as it was on screen: rows, one
+    column per "Columnas por" value (or only the total when there is none),
+    the "Total general" column, the optional '% del total' / '% acumulado',
+    and a bold "Total general" row last. Values are numbers - pesos with the
+    money format - and a native chart sits beside the table: clustered bars,
+    one series per column (at most MAX_PIVOT_SERIES), or a line over the
+    months when the rows are dates and there are no columns."""
+    total_label = meta.get("total_label", "Total general")
+    columns_by = meta.get("columns_by")
+    ws = wb.create_sheet(safe_sheet_name("Tabla cruzada" if columns_by else "Resumen", used))
+    label_column = pivot.columns[0]
+    # The totals row is always the last one (a real value that reads
+    # "Total general" was already renamed by the builder).
+    has_total = len(pivot) > 0 and str(pivot[label_column].iloc[-1]) == total_label
+    body = pivot.iloc[:-1] if has_total else pivot
+    totals = pivot.iloc[-1:] if has_total else pivot.iloc[0:0]
+    value_names = [str(c) for c in pivot.columns[1:] if str(c) not in PERCENT_COLUMNS]
+    money = set(value_names) if meta.get("money") else set()
+    _write_frame(ws, body, styles, money)
+    if len(totals):
+        row = []
+        for name, raw in zip(pivot.columns, totals.iloc[0]):
+            key = str(name)
+            value = _plain(raw)
+            if key in PERCENT_COLUMNS:
+                value = None if key == "% acumulado" or value is None else value / 100
+            cell = WriteOnlyCell(ws, value=value)
+            if key in PERCENT_COLUMNS and value is not None:
+                cell.number_format = PERCENT_FORMAT
+            elif key in money and value is not None:
+                cell.number_format = MONEY_FORMAT
+            elif isinstance(value, float):
+                cell.number_format = "#,##0" if float(value).is_integer() else DECIMAL_FORMAT
+            cell.font = styles.total_font
+            cell.border = Border(top=Side(style="thin", color="000000"))
+            row.append(cell)
+        ws.append(row)
+
+    n = len(body)
+    series = [c for c in value_names if c != total_label] if columns_by else [total_label]
+    if len(series) > MAX_PIVOT_SERIES:
+        # Keep "Otros (k)" (the screen draws it) within the cap.
+        others = [c for c in series if c.startswith("Otros (")]
+        series = [c for c in series if c not in others][: MAX_PIVOT_SERIES - len(others[:1])] + others[:1]
+    if n == 0 or not series:
+        return
+    positions = [list(map(str, pivot.columns)).index(c) + 1 for c in series]
+    chart = BarChart() if columns_by else LineChart()
+    if columns_by:
+        chart.type = "col"
+        chart.grouping = "clustered"
+        chart.title = f"{meta.get('value_column')} por {label_column} y {columns_by}"
+    else:
+        chart.title = f"{meta.get('value_column')} por {label_column}"
+    chart.y_axis.title = meta.get("value_column")
+    chart.y_axis.numFmt = MONEY_FORMAT if meta.get("money") else "#,##0"
+    for col in positions:
+        chart.add_data(Reference(ws, min_col=col, min_row=1, max_row=n + 1), titles_from_data=True)
+    chart.set_categories(Reference(ws, min_col=1, min_row=2, max_row=n + 1))
+    for axis in (chart.x_axis, chart.y_axis):
+        axis.delete = False
+    chart.height = 11
+    chart.width = 26
+    ws.add_chart(chart, f"{get_column_letter(len(pivot.columns) + 2)}2")
+
+
 def build_export_workbook(
     datos,
     *,
     resumen=None,
     resumen_meta=None,
+    pivot=None,
+    pivot_meta=None,
     detalle=None,
     filters_text=(),
     info_lines=(),
@@ -365,6 +452,10 @@ def build_export_workbook(
       '80/20'] with percentages 0-100; resumen_meta = {"label_column",
       "value_column", "agg", "overall", "fuera"?} - `fuera` is a DataFrame
       [label, value, motivo] of the groups out of the ranking.
+    pivot: the manual builder's numeric cross table [row label, column
+      values..., "Total general", '% del total'?, '% acumulado'?], its
+      "Total general" row last; pivot_meta = {"columns_by", "value_column",
+      "agg", "money", "total_label"}.
     detalle: ordered rows with '% del total' / '% acumulado' (0-100).
     filters_text / info_lines: plain lines for the "Filtros" sheet.
     style: excel_style dict of the uploaded file (or None -> fallback).
@@ -376,6 +467,9 @@ def build_export_workbook(
     money = {str(c) for c in (money_columns or ())}
     wb = Workbook(write_only=True)
     used = set()
+
+    if pivot is not None and pivot_meta:
+        _pivot_sheet(wb, pivot, pivot_meta, styles, used)
 
     if resumen is not None and resumen_meta:
         value_column = resumen_meta["value_column"]

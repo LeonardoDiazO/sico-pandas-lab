@@ -1,4 +1,5 @@
-import { fakeAsync, tick } from '@angular/core/testing';
+import { fakeAsync, TestBed, tick } from '@angular/core/testing';
+import { FormsModule } from '@angular/forms';
 import { of, throwError } from 'rxjs';
 
 import { ManualFilter } from '../../models/api.models';
@@ -173,4 +174,43 @@ describe('ManualFiltersComponent', () => {
     expect(notebook.filteredCount).toHaveBeenCalledTimes(2);
     expect(c.rows).toBe(1);
   }));
+
+  it('active filters show as chips with ✕, and "Limpiar todo" clears them all at once', fakeAsync(() => {
+    const { c } = make(1);
+    let emitted: ManualFilter[] | null = null;
+    c.filtersChange.subscribe((f) => (emitted = f));
+    c.columnToAdd = 'Ciudad';
+    c.addFilter();
+    c.toggleValue(c.filters[0], 'Pasto');
+    c.columnToAdd = 'Total';
+    c.addFilter();
+    c.filters[1].min = 5;
+    c.onRangeChange();
+    tick(400);
+    expect(c.chips.map((x) => x.column)).toEqual(['Ciudad', 'Total']);
+    c.removeFilter('Total');
+    tick(400);
+    expect(c.chips.map((x) => x.column)).toEqual(['Ciudad']);
+    c.clearAll();
+    tick(400);
+    expect(c.chips).toEqual([]);
+    expect(emitted!).toEqual([]);
+  }));
+
+});
+
+describe('ManualFiltersComponent sticky host', () => {
+  it('gets the is-sticky class when pinned at the top of the step', () => {
+    TestBed.configureTestingModule({
+      declarations: [ManualFiltersComponent],
+      imports: [FormsModule],
+      providers: [{ provide: NotebookService, useValue: {} }],
+    });
+    const fixture = TestBed.createComponent(ManualFiltersComponent);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.classList.contains('is-sticky')).toBeFalse();
+    fixture.componentRef.setInput('sticky', true);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.classList.contains('is-sticky')).toBeTrue();
+  });
 });

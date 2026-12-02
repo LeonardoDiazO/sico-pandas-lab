@@ -156,3 +156,76 @@ def test_out_of_ranking_groups_go_under_the_totals_row():
     assert resumen["A6"].value == "Fuera del ranking"
     assert [resumen["A7"].value, resumen["B7"].value, resumen["C7"].value] == ["(vacío)", 30, "sin valor en la columna"]
     assert resumen["B8"].value == -10
+
+
+# --- Constructor del paso 4: tabla cruzada ---------------------------------
+
+
+def _pivot_frame():
+    return pd.DataFrame(
+        {
+            "Vendedor": ["Ana", "Luis", "Total general"],
+            "Norte": [300.0, 0.0, 300.0],
+            "Sur": [100.0, 200.0, 300.0],
+            "Total general": [400.0, 200.0, 600.0],
+            "% del total": [66.7, 33.3, 100.0],
+            "% acumulado": [66.7, 100.0, np.nan],
+        }
+    )
+
+
+def test_cross_table_sheet_money_totals_and_native_chart():
+    wb = load_workbook(
+        io.BytesIO(
+            build_export_workbook(
+                _datos(),
+                pivot=_pivot_frame(),
+                pivot_meta={"columns_by": "Zona", "value_column": "Saldo", "agg": "sum", "money": True,
+                            "total_label": "Total general"},
+                style=_STYLE,
+                money_columns=["Total"],
+            )
+        )
+    )
+    assert wb.sheetnames == ["Tabla cruzada", "Datos", "Filtros"]
+    ws = wb["Tabla cruzada"]
+    assert [c.value for c in ws[1]] == ["Vendedor", "Norte", "Sur", "Total general", "% del total", "% acumulado"]
+    assert ws["A1"].fill.fgColor.rgb.endswith("1F7A3A")  # format of the uploaded file
+    assert ws["B2"].value == 300 and ws["B2"].number_format == MONEY_FORMAT
+    assert abs(ws["E2"].value - 0.667) < 1e-9 and ws["E2"].number_format == PERCENT_FORMAT
+    assert ws["A4"].value == "Total general" and ws["A4"].font.bold
+    assert ws["D4"].value == 600 and ws["D4"].number_format == MONEY_FORMAT
+    assert ws["E4"].value == 1 and ws["F4"].value is None
+    chart = ws._charts[0]
+    assert chart.grouping == "clustered"
+    assert len(chart.series) == 2  # Norte, Sur - never the totals or %
+
+
+def test_cross_table_series_are_capped():
+    cols = {f"C{i}": [float(i)] * 2 for i in range(15)}
+    frame = pd.DataFrame(
+        {"Fila": ["A", "Total general"], **cols, "Otros (3)": [1.0, 1.0], "Total general": [1.0, 1.0]}
+    )
+    wb = load_workbook(
+        io.BytesIO(
+            build_export_workbook(
+                _datos(),
+                pivot=frame,
+                pivot_meta={"columns_by": "X", "value_column": "Kilos", "agg": "count", "money": False},
+            )
+        )
+    )
+    series = wb["Tabla cruzada"]._charts[0].series
+    assert len(series) == excel_export.MAX_PIVOT_SERIES
+    # "Otros (3)" is kept within the cap (its header is in the last series' title reference)
+    last_title = series[-1].tx.strRef.f
+    ws = wb["Tabla cruzada"]
+    col = "".join(ch for ch in last_title.split("!")[1] if ch.isalpha())
+    assert ws[f"{col}1"].value == "Otros (3)"
+
+
+def test_summary_without_percent_draws_bars_only():
+    resumen = _resumen()[["Cliente", "Total"]]
+    wb = _book(resumen=resumen, detalle=None)
+    assert [c.value for c in wb["Resumen"][1]] == ["Cliente", "Total"]
+    assert len(wb["Gráfica"]._charts) == 1

@@ -15,7 +15,7 @@ import { ActiveElement, Chart, ChartConfiguration, ChartEvent, Plugin, registera
 import annotationPlugin from 'chartjs-plugin-annotation';
 
 import { looksLikeMoney } from '../money-format';
-import { buildParetoRows, formatCompact, formatPct, formatValue, ParetoRow } from '../pareto-data';
+import { buildParetoRows, formatCompact, formatPct, formatValue, ParetoRow, toNumber } from '../pareto-data';
 
 Chart.register(...registerables, annotationPlugin);
 
@@ -28,8 +28,28 @@ Chart.register(...registerables, annotationPlugin);
  *   full and its share printed at the bar end - the easiest view for
  *   someone who has never read a Pareto chart.
  * - dona: share of the total (top 5 + "Otros"), for "how big is each slice".
+ * - agrupadas / apiladas: the manual builder's cross table - one bar series
+ *   per column (`seriesKeys`), side by side or stacked.
  */
-export type ChartView = 'pareto' | 'ranking' | 'dona' | 'tendencia';
+export type ChartView = 'pareto' | 'ranking' | 'dona' | 'tendencia' | 'agrupadas' | 'apiladas';
+
+// Series of the grouped/stacked bars (up to 12 + "Otros"): read from the
+// design tokens --chart-series-1..12 (styles.scss); these are the fallbacks,
+// keep them in sync. "Otros" takes the neutral --ink-faint.
+const SERIES_COLORS = [
+  '#2a78d6',
+  '#eb6834',
+  '#1baf7a',
+  '#eda100',
+  '#e87ba4',
+  '#7a5bd6',
+  '#2fa8b8',
+  '#a0662a',
+  '#c23b3b',
+  '#5f9e3a',
+  '#b04fb8',
+  '#3d4f9e',
+];
 
 // Reads a color off the app's shared design tokens (styles.scss :root) at
 // render time instead of a hardcoded hex. The fallbacks duplicate the
@@ -100,6 +120,8 @@ export class ChartCanvasComponent implements AfterViewInit, OnChanges, OnDestroy
   @Input() topN: number | null = null;
   @Input() selectedIndex: number | null = null;
   @Input() height = 320;
+  // agrupadas / apiladas: the record keys drawn as series (one per column).
+  @Input() seriesKeys: string[] = [];
   @Output() selectedIndexChange = new EventEmitter<number | null>();
 
   @ViewChild('canvasEl') private canvasEl?: ElementRef<HTMLCanvasElement>;
@@ -160,7 +182,15 @@ export class ChartCanvasComponent implements AfterViewInit, OnChanges, OnDestroy
     this.chart = null;
   }
 
+  private get isMultiSeries(): boolean {
+    return this.view === 'agrupadas' || this.view === 'apiladas';
+  }
+
   get chartAriaLabel(): string {
+    if (this.isMultiSeries) {
+      const how = this.view === 'apiladas' ? 'apiladas' : 'agrupadas';
+      return `Barras ${how} de ${this.valueKey} por ${this.categoryKey}: ${this.records.length} filas y ${this.seriesKeys.length} series (${this.seriesKeys.join(', ')}). Los valores exactos están en la tabla.`;
+    }
     const viewLabel =
       this.view === 'tendencia'
         ? 'Gráfica de línea de tendencia mensual'
@@ -597,6 +627,72 @@ export class ChartCanvasComponent implements AfterViewInit, OnChanges, OnDestroy
     };
   }
 
+  private seriesColor(i: number): string {
+    const slot = i % SERIES_COLORS.length;
+    return designToken(`--chart-series-${slot + 1}`, SERIES_COLORS[slot]);
+  }
+
+  // Cross table: one series per column, side by side or stacked. Identity
+  // is never color alone: the legend and the tooltip name each series and
+  // the table next to the chart has every value.
+  private groupedConfig(): ChartConfiguration<'bar'> {
+    const c = this.resolveColors();
+    const stacked = this.view === 'apiladas';
+    const records = this.records ?? [];
+    const labels = records.map((r) => String(r[this.categoryKey] ?? '(vacío)'));
+    const datasets = this.seriesKeys.map((key, i) => ({
+      label: key,
+      data: records.map((r) => toNumber(r[key])),
+      backgroundColor: /^Otros \(/.test(key) ? c.other : this.seriesColor(i),
+      borderColor: c.surface,
+      borderWidth: stacked ? 1 : 0,
+      borderRadius: stacked ? 0 : 3,
+      maxBarThickness: 40,
+    }));
+    return {
+      type: 'bar',
+      data: { labels, datasets },
+      options: {
+        ...this.commonOptions(),
+        interaction: { mode: 'index', intersect: false },
+        plugins: {
+          legend: {
+            display: true,
+            position: 'bottom',
+            labels: { color: c.ink, boxWidth: 10, boxHeight: 10, padding: 10, font: { size: 12 } },
+          },
+          tooltip: {
+            ...this.baseTooltip(),
+            callbacks: {
+              label: (context) =>
+                `${context.dataset.label}: ${formatValue(Number(context.parsed.y), this.valueKey)}`,
+            },
+          },
+          annotation: { annotations: {} },
+        },
+        scales: {
+          x: {
+            stacked,
+            ticks: {
+              color: c.text,
+              autoSkip: true,
+              maxRotation: 45,
+              callback: (_v, i) => truncate(labels[i] ?? '', 14),
+            },
+            grid: { display: false },
+          },
+          y: {
+            stacked,
+            beginAtZero: true,
+            border: { display: false },
+            ticks: { color: c.text, callback: (v) => formatCompact(Number(v), this.valueKey), maxTicksLimit: 6 },
+            grid: { color: c.grid },
+          },
+        },
+      },
+    };
+  }
+
   private commonOptions() {
     return {
       responsive: true,
@@ -617,13 +713,14 @@ export class ChartCanvasComponent implements AfterViewInit, OnChanges, OnDestroy
 
   private renderChart(): void {
     const canvas = this.canvasEl?.nativeElement;
-    if (!canvas || !this.categoryKey || !this.valueKey) {
+    if (!canvas || !this.categoryKey || !this.valueKey || (this.isMultiSeries && !this.seriesKeys.length)) {
       return;
     }
     this.rows = buildParetoRows(this.records, this.categoryKey, this.valueKey);
 
-    const config =
-      this.view === 'tendencia'
+    const config = this.isMultiSeries
+      ? (this.groupedConfig() as unknown as ChartConfiguration)
+      : this.view === 'tendencia'
         ? (this.trendConfig() as unknown as ChartConfiguration)
         : this.view === 'ranking'
         ? (this.rankingConfig() as unknown as ChartConfiguration)

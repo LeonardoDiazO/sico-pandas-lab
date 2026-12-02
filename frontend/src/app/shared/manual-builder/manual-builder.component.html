@@ -1,0 +1,157 @@
+<section class="builder" aria-labelledby="mb-title">
+  <div class="mb-head">
+    <h4 id="mb-title">Arma tu análisis</h4>
+    <p class="mb-note">Como una tabla dinámica: elige filas, columnas (opcional) y el valor.</p>
+  </div>
+
+  @if (!profile) {
+    <p class="mb-note">Sube un archivo para armar un análisis.</p>
+  } @else {
+    <form class="mb-form" (ngSubmit)="build()">
+      <label class="field">
+        <span class="field-label">Filas por</span>
+        <select name="rowsBy" [(ngModel)]="rowsBy" (ngModelChange)="onShapeChange()">
+          <option [ngValue]="null">Elige una columna…</option>
+          @for (col of groupableColumns; track col.name) {
+            <option [ngValue]="col.name">{{ col.name }}{{ col.type === 'fecha' ? ' (por mes)' : '' }}</option>
+          }
+        </select>
+      </label>
+
+      <label class="field">
+        <span class="field-label">Columnas por <span class="optional">(opcional)</span></span>
+        <select name="columnsBy" [(ngModel)]="columnsBy" (ngModelChange)="onShapeChange()">
+          <option [ngValue]="null">Sin columnas</option>
+          @for (col of groupableColumns; track col.name) {
+            @if (col.name !== rowsBy) {
+              <option [ngValue]="col.name">{{ col.name }}</option>
+            }
+          }
+        </select>
+      </label>
+
+      <label class="field">
+        <span class="field-label">Valor</span>
+        <select name="valueColumn" [(ngModel)]="valueColumn" (ngModelChange)="onValueChange()">
+          <option [ngValue]="null">Ninguno (contar filas)</option>
+          @for (col of numericColumns; track col.name) {
+            <option [ngValue]="col.name">{{ col.name }}</option>
+          }
+        </select>
+      </label>
+
+      <label class="field">
+        <span class="field-label">Cómo</span>
+        <select name="agg" [(ngModel)]="agg">
+          @for (opt of aggOptions; track opt.value) {
+            <option [ngValue]="opt.value" [disabled]="!valueColumn && opt.value !== 'count'">{{ opt.label }}</option>
+          }
+        </select>
+      </label>
+
+      <fieldset class="field show-field">
+        <legend class="field-label">Mostrar</legend>
+        <label class="check">
+          <input type="checkbox" name="showPercent" [(ngModel)]="showPercent" />
+          % del total y % acumulado
+        </label>
+        <select name="topN" [(ngModel)]="topN" aria-label="Cuántas filas mostrar antes de juntar el resto en Otros">
+          @for (opt of topNOptions; track opt.label) {
+            @if (opt.value !== null || !formIsPivot) {
+              <option [ngValue]="opt.value">{{ opt.label }}{{ opt.value ? ' + Otros' : '' }}</option>
+            }
+          }
+        </select>
+      </fieldset>
+
+      <label class="field">
+        <span class="field-label">Gráfica</span>
+        <select name="chart" [(ngModel)]="chart" (ngModelChange)="onChartChange()">
+          @for (opt of chartOptions; track opt.value) {
+            <option [ngValue]="opt.value">{{ opt.label }}</option>
+          }
+        </select>
+        @if (svgChartsNote) {
+          <span class="field-hint">{{ svgChartsNote }}</span>
+        }
+      </label>
+
+      @if (chart === 'dispersion') {
+        <label class="field">
+          <span class="field-label">Eje X (dispersión)</span>
+          <select name="scatterX" [(ngModel)]="scatterX" (ngModelChange)="onChartChange()">
+            <option [ngValue]="null">Elige una columna…</option>
+            @for (col of numericColumns; track col.name) {
+              @if (col.name !== valueColumn) {
+                <option [ngValue]="col.name">{{ col.name }}</option>
+              }
+            }
+          </select>
+        </label>
+      }
+
+      <div class="mb-actions">
+        <button type="submit" class="btn-build" [disabled]="loading || !!buildBlockedReason">
+          {{ loading ? 'Armando…' : 'Armar análisis' }}
+        </button>
+        @if (buildBlockedReason) {
+          <span class="mb-reason" role="status">{{ buildBlockedReason }}</span>
+        } @else if (outdated) {
+          <span class="mb-reason" role="status">Cambiaste la selección: arma de nuevo para verla.</span>
+        }
+      </div>
+    </form>
+
+    <div class="mb-result" aria-live="polite">
+      @if (loading) {
+        <p class="mb-loading" role="status"><span class="spinner" aria-hidden="true"></span> Calculando con los filtros actuales…</p>
+      } @else if (requestError) {
+        <p class="mb-error" role="alert">{{ requestError }}</p>
+      } @else if (result && shown) {
+        <h5 class="mb-result-title">{{ resultTitle }}</h5>
+        @for (notice of notices; track notice) {
+          <p class="mb-notice">{{ notice }}</p>
+        }
+
+        @if (cards.length > 0) {
+          <div class="mb-cards">
+            @for (card of cards; track card.label) {
+              <div class="mb-card">
+                <div class="card-label">{{ card.label }}</div>
+                <div class="card-value tabular-nums">
+                  @if (valueIsMoney) {
+                    {{ card.value | currency: 'COP' : 'symbol-narrow' : '1.0-0' }}
+                  } @else {
+                    {{ card.value | number: '1.0-2' }}
+                  }
+                </div>
+                <div class="card-pct">{{ card.pct | number: '1.0-1' }}% del total</div>
+              </div>
+            }
+          </div>
+        }
+
+        @if (!result.error) {
+          <div class="mb-chart">
+            @if (canvasView) {
+              <app-chart-canvas
+                [records]="chartRecords"
+                [categoryKey]="shown.rows"
+                [valueKey]="chartValueKey"
+                [view]="canvasView"
+                [seriesKeys]="seriesKeys"
+                [height]="320"
+              ></app-chart-canvas>
+            } @else if (svgLoading) {
+              <p class="mb-loading" role="status"><span class="spinner" aria-hidden="true"></span> Dibujando la gráfica…</p>
+            } @else if (svgChart) {
+              <app-cell-result [result]="svgChart"></app-cell-result>
+            }
+          </div>
+        }
+
+        <app-cell-result [result]="result" [hideChart]="true"></app-cell-result>
+      }
+    </div>
+  }
+</section>

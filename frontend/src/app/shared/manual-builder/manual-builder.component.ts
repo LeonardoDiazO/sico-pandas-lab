@@ -1,0 +1,639 @@
+import { HttpErrorResponse } from '@angular/common/http';
+import { Component, Input, OnChanges, OnDestroy, SimpleChanges } from '@angular/core';
+import { Observable, Subscription } from 'rxjs';
+
+import {
+  Aggregation,
+  ApiResponse,
+  ChartResult,
+  ExcelProfileColumn,
+  ManualFilter,
+  TableResult,
+} from '../../models/api.models';
+import { NotebookService } from '../../notebook/services/notebook.service';
+import { ChartView } from '../chart-canvas/chart-canvas.component';
+import { looksLikeMoney, moneyColumnsChanged } from '../money-format';
+import { ExcelProfileState } from '../no-code-chart/no-code-chart.component';
+import { AGG_OPTIONS } from '../no-code-table/no-code-table.component';
+import { toNumber } from '../pareto-data';
+
+/** Charts drawn in the browser (Chart.js) from the result's records. */
+type CanvasChart = ChartView;
+/** Charts drawn by the backend (matplotlib, /generate-chart). */
+type SvgChart = 'histograma' | 'heatmap' | 'dispersion';
+export type BuilderChart = 'auto' | CanvasChart | SvgChart;
+
+const SVG_CHARTS: SvgChart[] = ['histograma', 'heatmap', 'dispersion'];
+
+export const CHART_LABELS: Record<Exclude<BuilderChart, 'auto'>, string> = {
+  pareto: 'Pareto (barras + % acumulado)',
+  ranking: 'Ranking (barras horizontales)',
+  dona: 'Dona (participación)',
+  tendencia: 'Línea (por mes)',
+  agrupadas: 'Barras agrupadas',
+  apiladas: 'Barras apiladas',
+  histograma: 'Histograma (distribución del valor)',
+  heatmap: 'Mapa de calor',
+  dispersion: 'Dispersión (dos valores)',
+};
+
+// Same limit as the summary's KPI cards: more groups read better as a table.
+const MAX_GROUPS_FOR_CARDS = 8;
+// "≤ 6 grupos y %" -> dona by default (Design Notes of the spec).
+const MAX_GROUPS_FOR_DONUT = 6;
+const PERCENT_KEYS = ['% del total', '% acumulado', '80/20'];
+const DEFAULT_TOP_N = 20;
+// Header of a row count (same as the backend's COUNT_COLUMN).
+const COUNT_LABEL = 'Cantidad de filas';
+export const TOP_N_OPTIONS: { value: number | null; label: string }[] = [
+  { value: 5, label: 'Los 5 primeros' },
+  { value: 10, label: 'Los 10 primeros' },
+  { value: 20, label: 'Los 20 primeros' },
+  { value: null, label: 'Todos' },
+];
+
+/** What one "Armar análisis" asked for. */
+export interface BuilderParams {
+  rows: string;
+  columnsBy: string | null;
+  valueColumn: string | null;
+  agg: Aggregation;
+  showPercent: boolean;
+  topN: number | null;
+}
+
+/** What "Descargar Excel" exports: exactly the analysis on screen. */
+export interface BuilderSelection {
+  groupColumns: string[];
+  columnsBy: string | null;
+  valueColumn: string | null;
+  agg: Aggregation;
+  showPercent: boolean;
+  topN: number | null;
+  dateColumns: string[];
+}
+
+export interface BuilderCard {
+  label: string;
+  value: number;
+  pct: number;
+}
+
+/**
+ * Sin código, paso 4 - one builder like a pivot table: "Filas por",
+ * "Columnas por" (optional, cross table), "Valor" + how (sum, average,
+ * count), what to show (% del total / % acumulado, Top N + "Otros") and the
+ * chart. "Armar análisis" sends ONE request - /summary-table for a plain
+ * summary (the same Pareto ranking as the dashboard), /pivot-table for a
+ * cross table or rows by month - and shows the table, KPI cards and the
+ * chart. Every calculation runs in pandas on the backend. A new filter
+ * re-runs what is on screen (the previous request is cancelled and its
+ * result cleared first, so numbers from old filters never show).
+ */
+@Component({
+  selector: 'app-manual-builder',
+  standalone: false,
+  templateUrl: './manual-builder.component.html',
+  styleUrl: './manual-builder.component.scss',
+})
+export class ManualBuilderComponent implements OnChanges, OnDestroy {
+  @Input() profile: ExcelProfileState | null = null;
+  @Input() filters: ManualFilter[] = [];
+  // Set when the filters leave no rows: nothing is requested, and the
+  // button says why.
+  @Input() blockedReason: string | null = null;
+
+  rowsBy: string | null = null;
+  columnsBy: string | null = null;
+  valueColumn: string | null = null;
+  agg: Aggregation = 'sum';
+  showPercent = true;
+  topN: number | null = DEFAULT_TOP_N;
+  chart: BuilderChart = 'auto';
+  scatterX: string | null = null;
+
+  readonly aggOptions = AGG_OPTIONS;
+  readonly topNOptions = TOP_N_OPTIONS;
+
+  loading = false;
+  result: TableResult | null = null;
+  requestError: string | null = null;
+  // Params of the result on screen (what the Excel exports) and of the last
+  // request (what a filter change repeats).
+  shown: BuilderParams | null = null;
+  private requested: BuilderParams | null = null;
+  // A re-run that waited for the "no rows" block to end.
+  private pendingRerun = false;
+
+  svgChart: ChartResult | null = null;
+  svgLoading = false;
+
+  private sub?: Subscription;
+  private svgSub?: Subscription;
+  private moneySub: Subscription;
+
+  constructor(private notebook: NotebookService) {
+    // "Es dinero" changed in step 2: re-run what is on screen.
+    this.moneySub = moneyColumnsChanged.subscribe(() => this.rerun());
+  }
+
+  ngOnDestroy(): void {
+    this.sub?.unsubscribe();
+    this.svgSub?.unsubscribe();
+    this.moneySub.unsubscribe();
+  }
+
+  ngOnChanges(changes: SimpleChanges): void {
+    if (changes['profile']) {
+      this.reset();
+      return;
+    }
+    const filtersChanged = !!changes['filters'] && !changes['filters'].firstChange;
+    if (filtersChanged || (changes['blockedReason'] && this.pendingRerun && !this.blockedReason)) {
+      this.rerun();
+    } else if (changes['blockedReason'] && this.blockedReason) {
+      // Never leave numbers on screen that the current filters don't produce.
+      this.clearResult();
+      this.pendingRerun = !!this.requested;
+    }
+  }
+
+  // --- columns -----------------------------------------------------------
+
+  private get columns(): ExcelProfileColumn[] {
+    return this.profile?.columns ?? [];
+  }
+
+  get groupableColumns(): ExcelProfileColumn[] {
+    return this.columns.filter((c) => c.type === 'categorica' || c.type === 'fecha');
+  }
+
+  get numericColumns(): ExcelProfileColumn[] {
+    return this.columns.filter((c) => c.type === 'numerica');
+  }
+
+  get dateColumns(): string[] {
+    return this.columns.filter((c) => c.type === 'fecha').map((c) => c.name);
+  }
+
+  isDate(name: string | null): boolean {
+    return !!name && this.dateColumns.includes(name);
+  }
+
+  private isCategory(name: string | null): boolean {
+    return !!name && this.columns.some((c) => c.name === name && c.type === 'categorica');
+  }
+
+  // --- form state ---------------------------------------------------------
+
+  private get formParams(): BuilderParams | null {
+    if (!this.rowsBy) {
+      return null;
+    }
+    return {
+      rows: this.rowsBy,
+      columnsBy: this.columnsBy && this.columnsBy !== this.rowsBy ? this.columnsBy : null,
+      valueColumn: this.valueColumn,
+      agg: this.valueColumn ? this.agg : 'count',
+      showPercent: this.showPercent,
+      topN: this.topN,
+    };
+  }
+
+  /** Cross table (/pivot-table): with "Columnas por" or rows by month. */
+  private isPivot(p: { rows: string; columnsBy: string | null }): boolean {
+    return !!p.columnsBy || this.isDate(p.rows);
+  }
+
+  get formIsPivot(): boolean {
+    return !!this.rowsBy && this.isPivot({ rows: this.rowsBy, columnsBy: this.columnsBy });
+  }
+
+  /** Why "Armar análisis" can't run right now, in plain words (or null). */
+  get buildBlockedReason(): string | null {
+    if (this.blockedReason) {
+      return this.blockedReason;
+    }
+    if (!this.profile) {
+      return 'Sube un archivo para armar un análisis.';
+    }
+    if (!this.rowsBy) {
+      return 'Elige qué va en «Filas por».';
+    }
+    if (this.columnsBy && this.columnsBy === this.rowsBy) {
+      return '«Filas por» y «Columnas por» deben ser columnas distintas.';
+    }
+    if (!this.valueColumn && this.agg !== 'count') {
+      return 'Elige un «Valor», o en «Cómo» elige «Contar filas».';
+    }
+    if (this.resolveChart(this.formParams!, null) === 'dispersion' && !this.scatterX) {
+      return 'La dispersión necesita una segunda columna numérica (eje X).';
+    }
+    return null;
+  }
+
+  /** The form changed since the result on screen was armed. */
+  get outdated(): boolean {
+    const form = this.formParams;
+    return !!this.shown && !!form && JSON.stringify(form) !== JSON.stringify(this.shown);
+  }
+
+  // No value -> count rows; choosing a value goes back to adding it up
+  // (always the same, whatever is on screen).
+  onValueChange(): void {
+    this.agg = this.valueColumn ? (this.agg === 'count' ? 'sum' : this.agg) : 'count';
+  }
+
+  // "Todos" is not offered for a cross table / rows by month (at most 20
+  // rows there): go back to the default instead of keeping a hidden choice.
+  onShapeChange(): void {
+    if (this.formIsPivot && this.topN === null) {
+      this.topN = DEFAULT_TOP_N;
+    }
+  }
+
+  /**
+   * Histogram, heat map and dispersion are drawn by the backend over every
+   * filtered row: they can't follow "Promediar"/"Contar filas" or the Top N
+   * + "Otros" folding, so they are offered only when adding up.
+   */
+  get svgChartsNote(): string | null {
+    const p = this.formParams;
+    if (!p || !p.valueColumn) {
+      return null;
+    }
+    return p.agg === 'sum'
+      ? 'Histograma, mapa de calor y dispersión usan todas las filas filtradas, sin juntar el resto en «Otros».'
+      : 'Histograma, mapa de calor y dispersión solo están con «Sumar»: no pueden promediar ni contar.';
+  }
+
+  // --- chart choice -------------------------------------------------------
+
+  /** Charts that fit the form's shape (the picker only offers these). */
+  get chartOptions(): { value: BuilderChart; label: string }[] {
+    const p = this.formParams;
+    if (!p) {
+      return [{ value: 'auto', label: 'Automática' }];
+    }
+    const groups = this.shown && !this.outdated ? this.groupCount : null;
+    const auto = { value: 'auto' as BuilderChart, label: `Automática (${this.chartLabel(this.autoChart(p, groups))})` };
+    return [auto, ...this.fittingCharts(p).map((value) => ({ value, label: CHART_LABELS[value] }))];
+  }
+
+  private fittingCharts(p: BuilderParams): Exclude<BuilderChart, 'auto'>[] {
+    const list: Exclude<BuilderChart, 'auto'>[] = [];
+    if (p.columnsBy) {
+      list.push('agrupadas', 'apiladas');
+      if (p.valueColumn && p.agg === 'sum' && this.isCategory(p.rows) && this.isCategory(p.columnsBy)) {
+        list.push('heatmap');
+      }
+    } else if (this.isDate(p.rows)) {
+      list.push('tendencia', 'ranking');
+    } else {
+      list.push('pareto', 'ranking', 'dona');
+    }
+    if (p.valueColumn && p.agg === 'sum') {
+      list.push('histograma');
+      if (!p.columnsBy && this.numericColumns.length > 1) {
+        list.push('dispersion');
+      }
+    }
+    return list;
+  }
+
+  chartLabel(chart: Exclude<BuilderChart, 'auto'>): string {
+    return CHART_LABELS[chart].split(' (')[0].toLowerCase();
+  }
+
+  /**
+   * The chart to draw. "Automática": rows by date -> line; with columns ->
+   * grouped bars; ≤ 6 groups with % -> donut; otherwise Pareto. A choice
+   * that no longer fits the shape falls back to the automatic one.
+   */
+  resolveChart(p: BuilderParams, groups: number | null): Exclude<BuilderChart, 'auto'> {
+    const chosen = this.chart;
+    if (chosen !== 'auto' && this.fittingCharts(p).includes(chosen)) {
+      return chosen;
+    }
+    return this.autoChart(p, groups);
+  }
+
+  private autoChart(p: BuilderParams, groups: number | null): Exclude<BuilderChart, 'auto'> {
+    if (p.columnsBy) {
+      return 'agrupadas';
+    }
+    if (this.isDate(p.rows)) {
+      return 'tendencia';
+    }
+    if (p.showPercent && groups !== null && groups > 0 && groups <= MAX_GROUPS_FOR_DONUT) {
+      return 'dona';
+    }
+    return 'pareto';
+  }
+
+  get activeChart(): Exclude<BuilderChart, 'auto'> | null {
+    return this.shown ? this.resolveChart(this.shown, this.groupCount) : null;
+  }
+
+  get canvasView(): ChartView | null {
+    const chart = this.activeChart;
+    return chart && !SVG_CHARTS.includes(chart as SvgChart) ? (chart as ChartView) : null;
+  }
+
+  onChartChange(): void {
+    // A canvas chart redraws from the records already here; an SVG chart is
+    // asked for once (same data the table used).
+    if (this.shown && this.result && !this.result.error) {
+      this.loadSvgChart(this.shown);
+    }
+  }
+
+  // --- arming -------------------------------------------------------------
+
+  build(): void {
+    this.onShapeChange();
+    const params = this.formParams;
+    if (!params || this.buildBlockedReason || this.loading) {
+      return;
+    }
+    this.run(params);
+  }
+
+  private rerun(): void {
+    if (!this.requested) {
+      return;
+    }
+    if (this.blockedReason) {
+      this.clearResult();
+      this.pendingRerun = true;
+      return;
+    }
+    this.run(this.requested);
+  }
+
+  private run(params: BuilderParams): void {
+    if (!this.profile || this.blockedReason) {
+      return;
+    }
+    this.pendingRerun = false;
+    // Only the latest request may show its result; the previous one is
+    // cancelled and its numbers cleared right away.
+    this.sub?.unsubscribe();
+    this.clearResult();
+    this.requested = params;
+    this.loading = true;
+    this.sub = this.request(params).subscribe({
+      next: (res) => {
+        this.loading = false;
+        const data = res.data ?? null;
+        if (data && !data.error) {
+          this.result = data;
+          this.shown = params;
+          this.loadSvgChart(params);
+        } else {
+          // A 200 that carries an execution error: say it in words.
+          this.shown = null;
+          this.requestError =
+            data?.error?.message ?? 'No se pudo armar el análisis. Inténtalo otra vez.';
+        }
+      },
+      error: (err: HttpErrorResponse) => {
+        this.loading = false;
+        this.shown = null;
+        this.requestError =
+          (typeof err.error?.message === 'string' ? err.error.message : null) ??
+          'No se pudo armar el análisis. Revisa tu conexión e inténtalo otra vez.';
+      },
+    });
+  }
+
+  private request(p: BuilderParams): Observable<ApiResponse<TableResult>> {
+    const variable = this.profile!.variable;
+    if (this.isPivot(p)) {
+      return this.notebook.pivotTable({
+        variable,
+        rows: [p.rows],
+        columnsBy: p.columnsBy,
+        valueColumn: p.valueColumn,
+        agg: p.agg,
+        filters: this.filters ?? [],
+        showPercent: p.showPercent,
+        topN: p.topN,
+        dateColumns: this.dateColumns,
+      });
+    }
+    return this.notebook.summaryTable(variable, [p.rows], p.valueColumn, false, this.filters ?? [], p.agg, {
+      topN: p.topN,
+      showPercent: p.showPercent,
+    });
+  }
+
+  private loadSvgChart(p: BuilderParams): void {
+    this.svgSub?.unsubscribe();
+    this.svgChart = null;
+    this.svgLoading = false;
+    const chart = this.resolveChart(p, this.groupCount);
+    if (!SVG_CHARTS.includes(chart as SvgChart) || !this.profile || !p.valueColumn) {
+      return;
+    }
+    const columns =
+      chart === 'heatmap' ? [p.rows, p.columnsBy!] : chart === 'dispersion' ? [this.scatterX!, p.valueColumn] : [];
+    if (chart === 'dispersion' && !this.scatterX) {
+      return;
+    }
+    this.svgLoading = true;
+    this.svgSub = this.notebook
+      .generateChart(this.profile.variable, columns, p.valueColumn, chart, true, this.filters ?? [])
+      .subscribe({
+        next: (res) => {
+          this.svgLoading = false;
+          this.svgChart = res.data ?? null;
+        },
+        error: (err: HttpErrorResponse) => {
+          this.svgLoading = false;
+          this.svgChart = {
+            stdout: null,
+            result_html: null,
+            result_text: null,
+            chart_svg: null,
+            error: {
+              type: 'Gráfica',
+              message: typeof err.error?.message === 'string' ? err.error.message : 'No se pudo dibujar la gráfica.',
+              traceback: '',
+            },
+            needsConfirmation: false,
+            cardinalityWarning: null,
+            explanation: null,
+          };
+        },
+      });
+  }
+
+  private clearResult(): void {
+    this.sub?.unsubscribe();
+    this.svgSub?.unsubscribe();
+    this.loading = false;
+    this.svgLoading = false;
+    this.result = null;
+    this.svgChart = null;
+    this.shown = null;
+    this.requestError = null;
+  }
+
+  private reset(): void {
+    this.clearResult();
+    this.requested = null;
+    this.pendingRerun = false;
+    const names = new Set(this.columns.map((c) => c.name));
+    if (!this.rowsBy || !names.has(this.rowsBy)) {
+      this.rowsBy = null;
+    }
+    if (!this.columnsBy || !names.has(this.columnsBy)) {
+      this.columnsBy = null;
+    }
+    if (!this.numericColumns.some((c) => c.name === this.valueColumn)) {
+      // Smart default: the first money column, else the first number.
+      const money = this.numericColumns.find((c) => looksLikeMoney(c.name));
+      this.valueColumn = (money ?? this.numericColumns[0])?.name ?? null;
+    }
+    this.agg = this.valueColumn ? 'sum' : 'count';
+    this.scatterX = null;
+    this.chart = 'auto';
+  }
+
+  // --- result views -------------------------------------------------------
+
+  get notices(): string[] {
+    return this.result?.notices ?? [];
+  }
+
+  /** Value column the result used ("Cantidad de filas" when counting). */
+  get resultValueKey(): string {
+    return this.result?.valueColumn ?? this.shown?.valueColumn ?? '';
+  }
+
+  get totalLabel(): string {
+    return this.result?.totalLabel ?? 'Total general';
+  }
+
+  private get records(): Record<string, unknown>[] {
+    return this.result?.result_records ?? [];
+  }
+
+  /**
+   * Rows of the result, without the cross table's totals row - only ever
+   * the LAST record of a pivot result (a real group named "Total general"
+   * in a plain summary is a group like any other).
+   */
+  private get bodyRecords(): Record<string, unknown>[] {
+    const p = this.shown;
+    if (!p) {
+      return [];
+    }
+    const records = this.records;
+    const last = records[records.length - 1];
+    if (this.isPivot(p) && last && String(last[p.rows]) === this.totalLabel) {
+      return records.slice(0, -1);
+    }
+    return records;
+  }
+
+  get groupCount(): number | null {
+    return this.shown ? this.bodyRecords.length : null;
+  }
+
+  /** Series of the grouped/stacked bars: one per "Columnas por" value. */
+  get seriesKeys(): string[] {
+    const first = this.bodyRecords[0];
+    const rows = this.shown?.rows;
+    if (!first || !rows || !this.shown?.columnsBy) {
+      return [];
+    }
+    return Object.keys(first).filter((k) => k !== rows && k !== this.totalLabel && !PERCENT_KEYS.includes(k));
+  }
+
+  /**
+   * Key the chart formats its values with: a count is never pesos, so it
+   * uses "Cantidad de filas" even when a money column was counted.
+   */
+  get chartValueKey(): string {
+    return this.shown?.agg === 'count' ? COUNT_LABEL : this.resultValueKey;
+  }
+
+  /** Records for the canvas chart: {row label, value[, % columns]}. */
+  get chartRecords(): Record<string, unknown>[] {
+    const p = this.shown;
+    if (!p) {
+      return [];
+    }
+    if (p.columnsBy) {
+      return this.bodyRecords;
+    }
+    const valueKey = this.chartValueKey;
+    // Rows by month: the pivot's only value column is the totals column.
+    const source = this.isPivot(p) ? this.totalLabel : this.resultValueKey;
+    if (source === valueKey) {
+      return this.bodyRecords;
+    }
+    return this.bodyRecords.map((r) => {
+      const out: Record<string, unknown> = { ...r, [valueKey]: r[source] };
+      if (valueKey !== source) {
+        delete out[source];
+      }
+      return out;
+    });
+  }
+
+  get valueIsMoney(): boolean {
+    return !!this.shown && this.shown.agg !== 'count' && looksLikeMoney(this.resultValueKey);
+  }
+
+  /** KPI cards: a plain summary with % and a handful of groups. */
+  get cards(): BuilderCard[] {
+    const p = this.shown;
+    if (!p || this.isPivot(p) || !p.showPercent) {
+      return [];
+    }
+    const rows = this.bodyRecords;
+    if (!rows.length || rows.length > MAX_GROUPS_FOR_CARDS) {
+      return [];
+    }
+    const valueKey = this.resultValueKey;
+    return rows.map((r) => ({
+      label: String(r[p.rows] ?? ''),
+      value: toNumber(r[valueKey]),
+      pct: Number(r['% del total']),
+    }));
+  }
+
+  /** One line saying what is on screen, in plain words. */
+  get resultTitle(): string {
+    const p = this.shown;
+    if (!p) {
+      return '';
+    }
+    const how = p.agg === 'count' || !p.valueColumn
+      ? 'Cantidad de filas'
+      : p.agg === 'mean'
+        ? `Promedio de ${p.valueColumn}`
+        : `Suma de ${p.valueColumn}`;
+    const by = p.columnsBy ? `${p.rows} y ${p.columnsBy}` : this.isDate(p.rows) ? `${p.rows} (por mes)` : p.rows;
+    return `${how} por ${by}`;
+  }
+
+  get exportSelection(): BuilderSelection | null {
+    const p = this.shown;
+    if (!p) {
+      return null;
+    }
+    return {
+      groupColumns: [p.rows],
+      columnsBy: p.columnsBy,
+      valueColumn: p.valueColumn,
+      agg: p.agg,
+      showPercent: p.showPercent,
+      topN: p.topN,
+      dateColumns: this.dateColumns,
+    };
+  }
+}

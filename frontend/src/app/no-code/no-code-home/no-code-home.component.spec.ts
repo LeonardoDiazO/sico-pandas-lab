@@ -56,6 +56,13 @@ describe('NoCodeHomeComponent', () => {
     expect(c.direction).toBe('back');
   });
 
+  it('"Armar mi propio análisis" in step 1 goes straight to the builder', () => {
+    const c = make();
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    c.openBuilder();
+    expect(c.activeStep).toBe(4);
+  });
+
   it('picks up an Excel loaded in another screen before this one opened, without a warning', () => {
     const c = make((d) => d.registerLoad(EXCEL, 'notebook'));
     expect(c.canGoTo(2)).toBeTrue();
@@ -105,14 +112,22 @@ describe('NoCodeHomeComponent "Descargar Excel"', () => {
     setMoneyColumns(null);
   });
 
-  it('sends the filters, the shown tables params and the money marks', () => {
+  it('sends the filters, the analysis armed in the builder and the money marks', () => {
     const dataset = new DatasetService();
     const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset);
     dataset.registerLoad(EXCEL, 'sin-codigo');
     setMoneyColumns(['Total']);
     c.onManualFilters([{ column: 'a', values: ['x'], exclude: true }]);
-    (c as unknown as { manualTable: unknown }).manualTable = {
-      exportSelection: { groupColumns: ['a'], valueColumn: 'Total', agg: 'mean', sortColumn: 'Total', ascending: true },
+    (c as unknown as { builder: unknown }).builder = {
+      exportSelection: {
+        groupColumns: ['a'],
+        columnsBy: 'Zona',
+        valueColumn: 'Total',
+        agg: 'mean',
+        showPercent: false,
+        topN: 10,
+        dateColumns: ['Fecha'],
+      },
     };
     const save = spyOn(c as unknown as { saveBlob: () => void }, 'saveBlob');
 
@@ -125,12 +140,63 @@ describe('NoCodeHomeComponent "Descargar Excel"', () => {
       groupColumns: ['a'],
       valueColumn: 'Total',
       agg: 'mean',
-      sortColumn: 'Total',
-      ascending: true,
+      columnsBy: 'Zona',
+      showPercent: false,
+      topN: 10,
+      dateColumns: ['Fecha'],
       moneyColumns: ['Total'],
     });
     req.flush(new Blob(['xlsx']));
     expect(save).toHaveBeenCalled();
+  });
+
+  it('a server error is shown next to the button, which then offers to retry', async () => {
+    const dataset = new DatasetService();
+    const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset);
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    (c as unknown as { builder: unknown }).builder = { loading: false, exportSelection: { groupColumns: ['a'] } };
+    spyOn(c as unknown as { saveBlob: () => void }, 'saveBlob');
+    c.downloadExcel();
+    const req = http.expectOne((r) => r.url.endsWith('/export-excel'));
+    req.flush(new Blob([JSON.stringify({ message: 'La sesión se reinició.' })]), {
+      status: 409,
+      statusText: 'Conflict',
+    });
+    for (let i = 0; i < 50 && !c.exportError; i++) {
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    expect(c.exporting).toBeFalse();
+    expect(c.exportError).toBe('La sesión se reinició.');
+    c.downloadExcel();
+    expect(c.exportError).toBeNull();
+    http.expectOne((r) => r.url.endsWith('/export-excel')).flush(new Blob(['xlsx']));
+  });
+
+  it('is disabled, saying why, before an analysis is armed and while it is recalculated', () => {
+    const dataset = new DatasetService();
+    const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset);
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    expect(c.exportBlockedReason).toContain('Arma un análisis');
+    (c as unknown as { builder: unknown }).builder = { loading: true, exportSelection: null };
+    expect(c.exportBlockedReason).toContain('Espera');
+    c.downloadExcel();
+    http.expectNone((r) => r.url.endsWith('/export-excel'));
+  });
+
+  it('a late error of an older download does not come back after a newer one', async () => {
+    const dataset = new DatasetService();
+    const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset);
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    (c as unknown as { builder: unknown }).builder = { loading: false, exportSelection: { groupColumns: ['a'] } };
+    spyOn(c as unknown as { saveBlob: () => void }, 'saveBlob');
+    c.downloadExcel();
+    http
+      .expectOne((r) => r.url.endsWith('/export-excel'))
+      .flush(new Blob([JSON.stringify({ message: 'viejo' })]), { status: 500, statusText: 'x' });
+    c.downloadExcel(); // retry starts before the old message was read
+    http.expectOne((r) => r.url.endsWith('/export-excel')).flush(new Blob(['xlsx']));
+    await new Promise((r) => setTimeout(r, 100)); // the old message has been read by now
+    expect(c.exportError).toBeNull();
   });
 
   it('with no rows left it does not ask the backend', () => {

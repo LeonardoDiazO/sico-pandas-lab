@@ -1173,3 +1173,145 @@ def test_units_are_never_money():
     for name in ("Total kilos", "Total unidades", "Horas", "Total cajas", "Días", "Margen %", "Porcentaje"):
         assert _looks_like_money(name) is False, name
     assert _looks_like_money("Total") is True
+
+
+# --- Constructor del paso 4 (2026-12): tabla cruzada -----------------------
+
+from app.notebook.table_builder import (  # noqa: E402
+    MARGIN_LABEL,
+    NOTICE_PREFIX,
+    PIVOT_SCRATCH,
+    build_pivot_code,
+    pivot_lines,
+)
+
+
+def _cartera(n=200):
+    return _pd.DataFrame(
+        {
+            "Vendedor": [f"V{i % 25}" for i in range(n)],
+            "Zona": [f"Z{i % 15}" for i in range(n)],
+            "Saldo": [float(i * 10) for i in range(n)],
+            "Fecha": _pd.date_range("2023-01-01", periods=n, freq="5D"),
+        }
+    )
+
+
+def _pivot(df, rows, columns=None, value=None, agg="sum", money=None, filters=None, **kwargs):
+    """(screen result, namespace holding the numeric `_pv`). The screen code
+    leaves nothing behind, so the numeric table comes from pivot_lines()."""
+    with money_columns(money):
+        code = build_pivot_code("df", rows, columns, value, agg, filters=filters, **kwargs)
+    _assert_valid_python(code)
+    result, ns = _run_cell(code, df)
+    assert not [n for n in PIVOT_SCRATCH if n in ns], "helpers left in the session"
+    lines, source = _filter_lines("df", filters or [])
+    _r, numeric = _run_cell("\n".join(lines + pivot_lines(source, rows, columns, value, agg, **kwargs)), df)
+    return result, numeric
+
+
+def test_pivot_cross_table_totals_and_otros():
+    df = _cartera()
+    result, ns = _pivot(df, ["Vendedor"], "Zona", "Saldo", "sum", money=["Saldo"])
+    pv = ns["_pv"]
+    # 20 rows + "Otros (5)" + totals; 12 columns + "Otros (3)" + totals + % columns
+    assert list(pv.index[-2:]) == ["Otros (5)", MARGIN_LABEL]
+    assert len(pv.index) == 22
+    assert "Otros (3)" in pv.columns and MARGIN_LABEL in pv.columns
+    assert pv.loc[MARGIN_LABEL, MARGIN_LABEL] == df["Saldo"].sum()
+    # Totals per row and per column add up
+    body = pv.drop(index=MARGIN_LABEL)
+    value_cols = [c for c in pv.columns if c not in (MARGIN_LABEL, "% del total", "% acumulado")]
+    assert abs(body[value_cols].sum(axis=1) - body[MARGIN_LABEL]).max() < 1e-6
+    assert abs(pv.loc[MARGIN_LABEL, value_cols] - body[value_cols].sum()).max() < 1e-6
+    # Rows ranked by their total, largest first
+    assert list(body[MARGIN_LABEL].iloc[:20]) == sorted(body[MARGIN_LABEL].iloc[:20], reverse=True)
+    assert pv.loc[MARGIN_LABEL, "% del total"] == 100.0
+    # Notices in plain words, out of the table
+    notices = [line for line in result["stdout"].splitlines() if line.startswith(NOTICE_PREFIX)]
+    assert any("Hay 25 valores de Vendedor" in n and "«Otros»" in n for n in notices)
+    assert any("Hay 15 valores de Zona" in n for n in notices)
+    # Money on screen: every value cell in pesos, percentages as numbers
+    first = result["result_records"][0]
+    assert str(first[MARGIN_LABEL]).startswith("$ ")
+    assert isinstance(first["% del total"], float)
+
+
+def test_pivot_count_without_value_counts_rows():
+    df = _cartera(30)
+    result, ns = _pivot(df, ["Zona"], None, None, "count")
+    pv = ns["_pv"]
+    assert pv.loc[MARGIN_LABEL, MARGIN_LABEL] == 30
+    assert pv.loc["Z0", MARGIN_LABEL] == 2
+    assert str(pv[MARGIN_LABEL].dtype) == "int64"
+    assert not str(result["result_records"][0][MARGIN_LABEL]).startswith("$")
+
+
+def test_pivot_date_rows_group_by_month_in_time_order():
+    df = _cartera(200)  # ~33 months
+    result, ns = _pivot(df, ["Fecha"], None, "Saldo", "sum", date_columns=["Fecha"])
+    pv = ns["_pv"]
+    labels = list(pv.index)
+    assert labels[0].startswith("Antes de ")
+    months = labels[1:-1]
+    assert months == sorted(months) and len(months) == 20
+    assert pv.loc[MARGIN_LABEL, MARGIN_LABEL] == df["Saldo"].sum()
+    assert "% acumulado" not in pv.columns  # no running share over time
+    assert "meses en Fecha" in result["stdout"]
+
+
+def test_pivot_mean_totals_come_from_raw_rows_and_no_percent():
+    df = _pd.DataFrame({"Zona": ["A", "A", "B"], "Tipo": ["x", "y", "x"], "Precio": [10.0, 20.0, 60.0]})
+    _result, ns = _pivot(df, ["Zona"], "Tipo", "Precio", "mean")
+    pv = ns["_pv"]
+    assert pv.loc[MARGIN_LABEL, MARGIN_LABEL] == 30.0  # mean of every row, not of the cells
+    assert "% del total" not in pv.columns
+
+
+def test_pivot_respects_filters_and_show_percent_off():
+    df = _cartera(60)
+    _result, ns = _pivot(
+        df, ["Vendedor"], "Zona", "Saldo", "sum",
+        filters=[{"column": "Zona", "values": ["Z1", "Z2"]}], show_percent=False,
+    )
+    pv = ns["_pv"]
+    assert set(pv.columns) == {"Z1", "Z2", MARGIN_LABEL}
+    assert pv.loc[MARGIN_LABEL, MARGIN_LABEL] == df[df["Zona"].isin(["Z1", "Z2"])]["Saldo"].sum()
+
+
+def test_summary_top_n_announces_and_hides_percent():
+    df = _cartera(60)
+    code = build_summary_code("df", ["Vendedor"], "Saldo", top_n=20, show_percent=False, announce_top_n=True)
+    result, _ = _run_cell(code, df)
+    assert NOTICE_PREFIX + "Hay 25 valores de Vendedor" in result["stdout"]
+    records = result["result_records"]
+    assert len(records) == 21 and records[-1]["Vendedor"].startswith("Otros (")
+    assert set(records[0]) == {"Vendedor", "Saldo"}
+
+
+def test_pivot_blank_keys_become_vacio_and_are_counted():
+    df = _pd.DataFrame({"Zona": ["A", None, "  ", "B"], "Tipo": ["x", "y", None, ""], "Saldo": [1.0, 2.0, 3.0, 4.0]})
+    _result, ns = _pivot(df, ["Zona"], "Tipo", "Saldo", "sum")
+    pv = ns["_pv"]
+    assert "(vacío)" in pv.index and "(vacío)" in pv.columns
+    body = pv.drop(index=MARGIN_LABEL)
+    assert body[MARGIN_LABEL].sum() == pv.loc[MARGIN_LABEL, MARGIN_LABEL] == 10.0
+
+
+def test_pivot_real_values_named_like_its_own_labels_are_renamed():
+    df = _pd.DataFrame(
+        {"Zona": ["Total general", "B"], "Tipo": ["Zona", "% del total"], "Saldo": [5.0, 7.0]}
+    )
+    result, ns = _pivot(df, ["Zona"], "Tipo", "Saldo", "sum")
+    pv = ns["_pv"]
+    assert "Total general (dato)" in pv.index
+    assert {"Zona (dato)", "% del total (dato)"} <= set(pv.columns)
+    assert pv.loc[MARGIN_LABEL, MARGIN_LABEL] == 12.0
+    assert result["result_records"][-1]["Zona"] == MARGIN_LABEL  # reset_index works
+
+
+def test_pivot_without_positive_total_shows_no_percent():
+    df = _pd.DataFrame({"Zona": ["A", "B"], "Saldo": [100.0, -300.0]})
+    result, ns = _pivot(df, ["Zona"], None, "Saldo", "sum")
+    assert "% del total" not in ns["_pv"].columns and "% acumulado" not in ns["_pv"].columns
+    assert NOTICE_PREFIX + "El total general es cero o negativo" in result["stdout"]
