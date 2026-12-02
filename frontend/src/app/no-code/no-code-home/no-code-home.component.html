@@ -152,8 +152,41 @@
         <span class="pane-meta">Elige tú la columna, el tipo de gráfica y los filtros</span>
       </div>
       @if (excelProfile) {
-        <app-no-code-chart [profile]="excelProfile"></app-no-code-chart>
-        <app-no-code-table [profile]="excelProfile"></app-no-code-table>
+        <app-manual-filters
+          [profile]="excelProfile"
+          (filtersChange)="onManualFilters($event)"
+          (rowsChange)="onFilteredRows($event)"
+        ></app-manual-filters>
+        <div class="export-bar">
+          <div class="export-text">
+            <strong>Descargar en Excel</strong>
+            <span>Las filas filtradas y las tablas que generes abajo, con el formato de tu archivo, el dinero en pesos y una gráfica editable.</span>
+          </div>
+          <div class="export-action">
+            @if (manualBlockedReason) {
+              <span class="export-reason">{{ manualBlockedReason }}</span>
+            }
+            <button
+              type="button"
+              class="btn-export"
+              (click)="downloadExcel()"
+              [disabled]="exporting || !!manualBlockedReason"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14" /></svg>
+              {{ exporting ? 'Preparando…' : 'Descargar Excel' }}
+            </button>
+          </div>
+        </div>
+        <app-no-code-chart
+          [profile]="excelProfile"
+          [filters]="manualFilters"
+          [blockedReason]="manualBlockedReason"
+        ></app-no-code-chart>
+        <app-no-code-table
+          [profile]="excelProfile"
+          [filters]="manualFilters"
+          [blockedReason]="manualBlockedReason"
+        ></app-no-code-table>
       }
     </section>
   </div>

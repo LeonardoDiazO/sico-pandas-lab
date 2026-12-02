@@ -49,6 +49,12 @@
               <span class="col-type">{{ t }}</span>
             }
           </label>
+          @if (isNumeric(c.name)) {
+            <label class="money-check" [title]="'Mostrar ' + c.name + ' en pesos ($) en tablas, gráficas y el Excel'">
+              <input type="checkbox" [ngModel]="!!money[c.name]" (ngModelChange)="setMoney(c.name, $event)" />
+              Es dinero
+            </label>
+          }
           @if (c.role === 'metrica') {
             <select
               class="agg-select"

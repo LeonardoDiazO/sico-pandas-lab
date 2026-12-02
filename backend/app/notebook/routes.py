@@ -4,27 +4,49 @@ All responses go through api_response() so the envelope matches the shared
 SICO ApiResponse contract. The worker lifecycle is delegated entirely to the
 WorkerManager stored on the Flask app.
 """
-from flask import Blueprint, current_app, request
+import datetime
+import io
 
-from app.data_access.excel_profiler import VERDICT_NO_USABLE, profile_workbook, sheet_summary, stack_sheets
+from flask import Blueprint, current_app, request, send_file
+
+from app.data_access.excel_profiler import (
+    TYPE_NUMERICA,
+    VERDICT_NO_USABLE,
+    profile_workbook,
+    sheet_summary,
+    stack_sheets,
+)
+from app.data_access.excel_style import capture_styles, money_columns_from_style
 from app.notebook.analysis_catalog import MAX_AUTO_BLOCKS, build_catalog
 from app.notebook.chart_builder import (
     CHART_TYPES,
     HIGH_CARDINALITY_THRESHOLD,
     build_cardinality_check_code,
+    _grouping_expr,
     build_chart_code,
+    looks_like_money_by_name,
+    money_columns,
     needs_cardinality_check,
 )
+from app.notebook.excel_export import MAX_DATA_ROWS, build_export_workbook
 from app.notebook.chart_explanation import build_chart_explanation
 from app.notebook.nl_chart_interpreter import InterpreterUnavailableError, interpret_chart_request
 from app.notebook.semantic_classifier import ROLES as CLASSIFICATION_ROLES, classify_columns
 from app.notebook.pareto_narrative import build_stats_payload, generate_pareto_narrative
 from app.notebook.table_builder import (
+    AGG_LABELS,
     AGGREGATIONS,
+    MAX_FILTER_VALUES,
+    _filter_lines,
+    _pareto_marker_lines,
+    build_column_range_code,
     build_column_values_code,
+    build_filtered_count_code,
     build_sort_code,
     build_summary_code,
     build_summary_detail_code,
+    describe_filter,
+    normalize_filters,
 )
 from app.notebook.table_explanation import (
     build_sort_explanation,
@@ -58,6 +80,38 @@ def _serialize_profile(profile):
     }
 
 
+def _mark_money(profile):
+    """Suggests the "Es dinero" mark on every numeric column: its name looks
+    like money (chart_builder heuristic) or its cells are formatted with a
+    currency sign in the uploaded file. The user can correct it in step 2;
+    from then on the explicit list (`moneyColumns`) is what counts."""
+    by_format = money_columns_from_style(profile.get("style"))
+    for column in profile.get("columns") or []:
+        name = column.get("name")
+        column["money"] = bool(
+            column.get("type") == TYPE_NUMERICA and (looks_like_money_by_name(name) or name in by_format)
+        )
+    return profile
+
+
+def _capture_upload_styles(file, sheets):
+    """Attaches the visual format of each usable sheet (excel_style) to its
+    profile under "style" - internal only, never serialized. Best-effort."""
+    try:
+        file.seek(0)
+        data = file.read()
+    except Exception:  # noqa: BLE001
+        return
+    targets = {
+        name: [c["name"] for c in profile.get("columns") or []]
+        for name, profile in sheets
+        if profile.get("dataframe") is not None
+    }
+    styles = capture_styles(data, targets)
+    for name, profile in sheets:
+        profile["style"] = styles.get(name)
+
+
 def _bind_or_stage(var_name, profile, extra=None):
     """Shared tail of /upload-excel and /select-sheets: bind a clean table
     right away, stage one that needs cleanup confirmation, or do nothing for
@@ -65,9 +119,11 @@ def _bind_or_stage(var_name, profile, extra=None):
     df = profile["dataframe"]
     verdict = profile["verdict"]
     bound = False
+    _mark_money(profile)
     if verdict == "usable":
         _manager().bind(_session_id(), var_name, df)
         _manager().remember_profile(_session_id(), var_name, profile["columns"], rows=int(df.shape[0]))
+        _manager().remember_style(_session_id(), var_name, profile.get("style"))
         bound = True
     elif verdict == "usable_con_limpieza":
         _manager().stage_pending_upload(_session_id(), var_name, df, profile)
@@ -121,6 +177,7 @@ def upload_excel():
         return api_response(message=str(exc), success=False, status=400)
     if not sheets:
         return api_response(message="El archivo no tiene hojas.", success=False, status=400)
+    _capture_upload_styles(file, sheets)
 
     # A new upload always supersedes whatever this session had pending before,
     # regardless of this upload's own verdict -- otherwise a stale staged
@@ -185,6 +242,9 @@ def select_sheets():
         stacked = stack_sheets([(n, by_name[n]) for n in chosen])
     except ValueError as exc:
         return api_response(message=str(exc), success=False, status=400)
+    # Stacked sheets: the format of the first sheet used ("Hoja" gets the
+    # header style like every other header).
+    stacked["style"] = by_name[chosen[0]].get("style")
     return _bind_or_stage(
         var_name, stacked, {"sheetsUsed": stacked["sheets_used"], "warning": stacked["warning"]}
     )
@@ -248,7 +308,9 @@ def confirm_excel_cleanup():
             success=False,
             status=504,
         )
+    _mark_money(profile)
     _manager().remember_profile(_session_id(), variable, profile["columns"], rows=int(df.shape[0]))
+    _manager().remember_style(_session_id(), variable, profile.get("style"))
     return api_response(
         data={
             "variable": variable,
@@ -302,25 +364,33 @@ def _valid_columns_list(columns):
 
 
 def _valid_filters_list(filters):
-    """`filters` (Story 8.4) must be a list of {"column": non-empty str,
-    "values": list[str]} dicts - the Excel-style "choose which values to
-    include" shape table_builder.py's _filter_lines() expects. An empty
-    `values` list is valid (means "nothing matches this filter", same as
-    unchecking every box in Excel's own filter dropdown) - only the TYPES
-    are validated here, not that the values/column actually exist in the
-    DataFrame (that's discovered at execution time, same as value_column
-    elsewhere in this module)."""
-    if not isinstance(filters, list):
+    """`filters` must be a list of filters in one of the three shapes
+    table_builder.normalize_filters() accepts: {"column", "values",
+    "exclude"?} (category, Story 8.4), {"column", "min"?, "max"?} (numeric
+    range) or {"column", "from"?, "to"?} (date range). An empty `values`
+    list is valid (means "nothing matches this filter", same as unchecking
+    every box in Excel's own filter dropdown) - only the SHAPES are
+    validated here, not that the column actually exists in the DataFrame
+    (that's discovered at execution time)."""
+    try:
+        normalize_filters(filters)
+    except ValueError:
         return False
-    for f in filters:
-        if not isinstance(f, dict):
-            return False
-        if not isinstance(f.get("column"), str) or not f.get("column").strip():
-            return False
-        values = f.get("values")
-        if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
-            return False
     return True
+
+
+def _money_list(payload):
+    """(ok, list|None): optional `moneyColumns` - the explicit "Es dinero"
+    list from step 2. Absent -> None, which keeps the name heuristic."""
+    value = payload.get("moneyColumns")
+    if value is None:
+        return True, None
+    if not isinstance(value, list) or not all(isinstance(c, str) for c in value):
+        return False, None
+    return True, value
+
+
+_INVALID_MONEY_MESSAGE = "La lista de columnas de dinero no es válida."
 
 
 @notebook_bp.post("/generate-chart")
@@ -346,9 +416,19 @@ def generate_chart():
     # (not required) so an older caller that doesn't send it keeps the
     # pre-existing behavior instead of a hard 400.
     column_types = payload.get("columnTypes")
+    # Filters of the "Análisis a mano" panel (optional): the chart is drawn
+    # over the filtered rows only.
+    filters = payload.get("filters")
+    if filters is None:
+        filters = []
+    money_ok, money = _money_list(payload)
 
     if not isinstance(variable, str) or not variable.strip():
         return api_response(message="Falta la variable del DataFrame.", success=False, status=400)
+    if not _valid_filters_list(filters):
+        return api_response(message="Los filtros no son válidos.", success=False, status=400)
+    if not money_ok:
+        return api_response(message=_INVALID_MONEY_MESSAGE, success=False, status=400)
     if chart_type not in CHART_TYPES:
         return api_response(message="Tipo de gráfica no reconocido.", success=False, status=400)
     if not _valid_columns_list(columns):
@@ -409,8 +489,13 @@ def generate_chart():
                     status=400,
                 )
 
+    filter_lines, source = _filter_lines(variable, filters)
+    filter_prefix = "\n".join(filter_lines) + "\n" if filter_lines else ""
+
     if needs_cardinality_check(chart_type) and not force:
-        check_result = _manager().execute(_session_id(), build_cardinality_check_code(variable, columns))
+        check_result = _manager().execute(
+            _session_id(), filter_prefix + build_cardinality_check_code(source, columns)
+        )
         if check_result.get("error"):
             return api_response(
                 data=_chart_response_data(check_result), message="No se pudo generar la gráfica."
@@ -443,7 +528,8 @@ def generate_chart():
                 message=f"'{columns_label}' tiene {unique_count} valores distintos — la gráfica podría no verse bien.",
             )
 
-    code = build_chart_code(chart_type, variable, columns, value_column)
+    with money_columns(money):
+        code = filter_prefix + build_chart_code(chart_type, source, columns, value_column)
     result = _manager().execute(_session_id(), code)
     explanation = None if result.get("error") else build_chart_explanation(chart_type, columns, value_column)
     return api_response(
@@ -486,8 +572,12 @@ def sort_table():
         return api_response(message="Falta elegir una columna para ordenar.", success=False, status=400)
     if not _valid_filters_list(filters):
         return api_response(message="Los filtros no son válidos.", success=False, status=400)
+    money_ok, money = _money_list(payload)
+    if not money_ok:
+        return api_response(message=_INVALID_MONEY_MESSAGE, success=False, status=400)
 
-    code = build_sort_code(variable, value_column, ascending, filters=filters)
+    with money_columns(money):
+        code = build_sort_code(variable, value_column, ascending, filters=filters)
     result = _manager().execute(_session_id(), code)
     explanation = None if result.get("error") else build_sort_explanation(value_column)
     return api_response(
@@ -537,11 +627,15 @@ def summary_table():
         return api_response(message="Falta elegir una columna de valor para resumir.", success=False, status=400)
     if not _valid_filters_list(filters):
         return api_response(message="Los filtros no son válidos.", success=False, status=400)
+    money_ok, money = _money_list(payload)
+    if not money_ok:
+        return api_response(message=_INVALID_MONEY_MESSAGE, success=False, status=400)
 
-    if detail:
-        code = build_summary_detail_code(variable, columns, value_column, filters=filters, agg=agg)
-    else:
-        code = build_summary_code(variable, columns, value_column, filters=filters, agg=agg)
+    with money_columns(money):
+        if detail:
+            code = build_summary_detail_code(variable, columns, value_column, filters=filters, agg=agg)
+        else:
+            code = build_summary_code(variable, columns, value_column, filters=filters, agg=agg)
     result = _manager().execute(_session_id(), code)
     if result.get("error"):
         explanation = None
@@ -570,12 +664,110 @@ def column_values():
         return api_response(message="Falta la variable del DataFrame.", success=False, status=400)
     if not isinstance(column, str) or not column.strip():
         return api_response(message="Falta la columna.", success=False, status=400)
+    # Optional server-side search (columns with more than MAX_FILTER_VALUES
+    # distinct values).
+    search = payload.get("search")
+    if search is not None and not isinstance(search, str):
+        return api_response(message="La búsqueda no es válida.", success=False, status=400)
 
-    code = build_column_values_code(variable, column)
+    code = build_column_values_code(variable, column, search=(search or "").strip() or None)
     result = _manager().execute(_session_id(), code)
+    total, _notes = _pop_marker(result, "TOTAL_VALORES=")
+    data = _table_response_data(result)
+    if not result.get("error"):
+        shown = len(result.get("result_records") or [])
+        data["totalValues"] = int(total) if total and total.isdigit() else shown
+        data["truncated"] = data["totalValues"] > shown
+        data["maxValues"] = MAX_FILTER_VALUES
     return api_response(
-        data=_table_response_data(result),
+        data=data,
         message="Valores obtenidos." if not result.get("error") else "No se pudieron obtener los valores.",
+    )
+
+
+def _pop_marker(result, prefix):
+    """Takes the "<prefix><value>" line out of a result's stdout. Returns
+    (value or None, the remaining non-empty lines); the result's stdout is
+    rewritten without the marker line."""
+    value = None
+    rest = []
+    for line in (result.get("stdout") or "").splitlines():
+        stripped = line.strip()
+        if value is None and stripped.startswith(prefix):
+            value = stripped[len(prefix):]
+        elif stripped:
+            rest.append(stripped)
+    result["stdout"] = "\n".join(rest)
+    return value, rest
+
+
+@notebook_bp.post("/filtered-count")
+def filtered_count():
+    """How many rows the "Análisis a mano" filters leave, out of the total -
+    the panel's "X de N filas" counter. `notes` carries the date-filter
+    warnings ("N filas con fecha no reconocible ... quedaron fuera")."""
+    payload = request.get_json(silent=True) or {}
+    variable = payload.get("variable")
+    filters = payload.get("filters")
+    if filters is None:
+        filters = []
+    if not isinstance(variable, str) or not variable.strip():
+        return api_response(message="Falta la variable del DataFrame.", success=False, status=400)
+    if not _valid_filters_list(filters):
+        return api_response(message="Los filtros no son válidos.", success=False, status=400)
+
+    result = _manager().execute(_session_id(), build_filtered_count_code(variable, filters))
+    if result.get("error"):
+        return api_response(
+            data={"rows": None, "total": None, "notes": [], "error": result["error"]},
+            message="No se pudieron contar las filas.",
+        )
+    marker, notes = _pop_marker(result, "FILAS=")
+    try:
+        rows, total = (int(x) for x in (marker or "").split("/"))
+    except ValueError:
+        return api_response(message="No se pudieron contar las filas.", success=False, status=502)
+    return api_response(
+        data={"rows": rows, "total": total, "notes": notes, "error": None}, message="Filas contadas."
+    )
+
+
+@notebook_bp.post("/column-range")
+def column_range():
+    """Min/max of a numeric (`kind: 'numero'`) or date (`kind: 'fecha'`)
+    column, shown as hints in the range filter. `invalid` = non-empty cells
+    that aren't a number/date."""
+    payload = request.get_json(silent=True) or {}
+    variable = payload.get("variable")
+    column = payload.get("column")
+    kind = payload.get("kind") or "numero"
+    if not isinstance(variable, str) or not variable.strip():
+        return api_response(message="Falta la variable del DataFrame.", success=False, status=400)
+    if not isinstance(column, str) or not column.strip():
+        return api_response(message="Falta la columna.", success=False, status=400)
+    if kind not in ("numero", "fecha"):
+        return api_response(message="El tipo de rango no es válido.", success=False, status=400)
+
+    result = _manager().execute(_session_id(), build_column_range_code(variable, column, kind))
+    if result.get("error"):
+        return api_response(
+            data={"min": None, "max": None, "invalid": 0, "error": result["error"]},
+            message="No se pudo calcular el rango.",
+        )
+    marker, _notes = _pop_marker(result, "RANGO=")
+    parts = (marker or "||0").split("|")
+    if len(parts) != 3:
+        return api_response(message="No se pudo calcular el rango.", success=False, status=502)
+    low, high, invalid = parts
+    if kind == "numero":
+        low = float(low) if low else None
+        high = float(high) if high else None
+    else:
+        low = low or None
+        high = high or None
+    return api_response(
+        data={"min": low, "max": high, "invalid": int(invalid or 0), "error": None},
+        message="Rango calculado.",
     )
 
 
@@ -657,16 +849,21 @@ def auto_analysis_route():
     ):
         return api_response(message="Las formas de resumir no son válidas.", success=False, status=400)
 
+    money_ok, money = _money_list(payload)
+    if not money_ok:
+        return api_response(message=_INVALID_MONEY_MESSAGE, success=False, status=400)
+
     report = {}
-    blocks = build_catalog(
-        _session_id(),
-        _manager(),
-        profile["variable"],
-        classifications,
-        report,
-        filters=filters,
-        aggregations=aggregations,
-    )
+    with money_columns(money):
+        blocks = build_catalog(
+            _session_id(),
+            _manager(),
+            profile["variable"],
+            classifications,
+            report,
+            filters=filters,
+            aggregations=aggregations,
+        )
     # Executive-summary panel (Story: "contextualizaciones amplias") - the
     # counts a user would want before diving into individual blocks. `rows`
     # can be None for a session profiled before this field existed (a
@@ -824,3 +1021,176 @@ def pareto_narrative_route():
         return api_response(message=str(exc), success=False, status=503)
 
     return api_response(data={"narrative": narrative}, message="Análisis generado.")
+
+
+def _export_code(variable, filters, group_columns, value_column, agg, sort_column, ascending):
+    """Worker code that leaves the export's numeric DataFrames in the
+    namespace (the _EXPORT_OBJECTS names) - read back and deleted with
+    WorkerManager.run_and_collect(). Filters first, so every sum, % and
+    80/20 is over the filtered rows. The summary ranks exactly like the
+    on-screen one (negatives="separate"): groups with a net <= 0 and
+    "(vacío)" leave the ranking and go to _xl_fuera; _xl_overall is the sum
+    of the ranked groups (the average of them for "mean")."""
+    filter_lines, source = _filter_lines(variable, filters)
+    lines = filter_lines + [
+        f"_xl_total = len({source})",
+        f"_xl_datos = {source}.head({MAX_DATA_ROWS})",
+        "_xl_resumen = None",
+        "_xl_fuera = None",
+        "_xl_detalle = None",
+        "_xl_overall = None",
+    ]
+    if group_columns and value_column:
+        label = " - ".join(group_columns)
+        if label == value_column:
+            label = f"{label} (grupo)"
+        grouping = _grouping_expr(source, group_columns)
+        motivo = "promedio ≤ 0" if agg == "mean" else "neto ≤ 0"
+        lines += _pareto_marker_lines(source, grouping, value_column, agg=agg, negatives="separate")
+        lines += [
+            f"_xl_resumen = pd.DataFrame({{{value_column!r}: _t, '% del total': _pct, "
+            "'% acumulado': _acum, '80/20': _marca})",
+            f"_xl_resumen.index.name = {label!r}",
+            "_xl_resumen = _xl_resumen.reset_index()",
+            f"_xl_overall = float(_t.mean()) if {agg == 'mean'!r} and len(_t) else float(_t.sum())",
+            "_xl_fuera = pd.DataFrame({"
+            f"{label!r}: [str(_k) for _k in _fuera.index], {value_column!r}: list(_fuera.values), "
+            f"'Motivo': ['sin valor en la columna' if _fuera_vacio[_k] else {motivo!r} for _k in _fuera.index]}})",
+        ]
+    if sort_column:
+        # Same numeric basis as the on-screen sort: text cells become NaN
+        # and go last instead of breaking the sort/sum.
+        lines += [
+            f"_xl_num = pd.to_numeric({source}[{sort_column!r}], errors='coerce')",
+            f"_xl_orden = _xl_num.reset_index(drop=True).sort_values(ascending={bool(ascending)!r}, "
+            "na_position='last', kind='stable').index",
+            f"_xl_detalle = {source}.iloc[_xl_orden]",
+            "_xl_num = _xl_num.iloc[_xl_orden]",
+            "_xl_suma = _xl_num.sum()",
+            "_xl_detalle = _xl_detalle.assign(**{'% del total': (_xl_num / _xl_suma * 100)"
+            ".replace([float('inf'), float('-inf')], 0).fillna(0), "
+            "'% acumulado': (_xl_num.cumsum() / _xl_suma * 100)"
+            ".replace([float('inf'), float('-inf')], 0).fillna(0)})",
+            f"_xl_detalle = _xl_detalle.head({MAX_DATA_ROWS})",
+        ]
+    lines.append("_xl_total")
+    return "\n".join(lines)
+
+
+_EXPORT_OBJECTS = ("_xl_datos", "_xl_resumen", "_xl_fuera", "_xl_detalle", "_xl_total", "_xl_overall")
+# Helpers of _export_code: read back only to be deleted from the namespace.
+_EXPORT_SCRATCH = ("_xl_num", "_xl_orden", "_xl_suma")
+
+
+@notebook_bp.post("/export-excel")
+def export_excel():
+    """Sin código -> paso 4 "Descargar Excel": a native .xlsx with what the
+    user is looking at - the filtered rows, the grouped summary (with a
+    totals row and a native Pareto chart) and the ordered detail - in the
+    format of the file they uploaded (fallback style otherwise). Pesos are
+    numbers with a "$" number format; percentages are percentages. Built in
+    this process from the numeric DataFrames the worker hands back; nothing
+    leaves the server."""
+    payload = request.get_json(silent=True) or {}
+    variable = payload.get("variable")
+    filters = payload.get("filters")
+    if filters is None:
+        filters = []
+    group_columns = payload.get("groupColumns") or []
+    value_column = payload.get("valueColumn") or None
+    agg = payload.get("agg") or "sum"
+    sort_column = payload.get("sortColumn") or None
+    ascending = payload.get("ascending") is True
+
+    if not isinstance(variable, str) or not variable.strip():
+        return api_response(message="Falta la variable del DataFrame.", success=False, status=400)
+    if not _valid_filters_list(filters):
+        return api_response(message="Los filtros no son válidos.", success=False, status=400)
+    if not _valid_columns_list(group_columns):
+        return api_response(message="La lista de columnas para agrupar no es válida.", success=False, status=400)
+    if value_column is not None and not isinstance(value_column, str):
+        return api_response(message="La columna de valor no es válida.", success=False, status=400)
+    if sort_column is not None and not isinstance(sort_column, str):
+        return api_response(message="La columna para ordenar no es válida.", success=False, status=400)
+    if agg not in AGGREGATIONS:
+        return api_response(message="La forma de resumir no es válida.", success=False, status=400)
+    money_ok, money = _money_list(payload)
+    if not money_ok:
+        return api_response(message=_INVALID_MONEY_MESSAGE, success=False, status=400)
+
+    canonical_filters = normalize_filters(filters)
+    code = _export_code(variable, canonical_filters, group_columns, value_column, agg, sort_column, ascending)
+    try:
+        result, frames = _manager().run_and_collect(_session_id(), code, _EXPORT_OBJECTS + _EXPORT_SCRATCH)
+    except TimeoutError:
+        return api_response(message="La sesión no respondió a tiempo. Intenta de nuevo.", success=False, status=504)
+    except Exception:  # noqa: BLE001 - a broken worker must not become a 500
+        return api_response(
+            message="No se pudo preparar el Excel: la sesión de análisis falló. Intenta de nuevo.",
+            success=False,
+            status=502,
+        )
+    if result.get("error"):
+        return api_response(
+            message=f"No se pudo preparar el Excel: {result['error'].get('message', '')}".strip(),
+            success=False,
+            status=422,
+        )
+    if any(name not in frames for name in _EXPORT_OBJECTS):
+        return api_response(
+            message="La sesión se reinició, vuelve a subir el archivo.", success=False, status=409
+        )
+    datos = frames["_xl_datos"]
+    total_rows = int(frames["_xl_total"] or 0)
+    if datos is None or total_rows == 0:
+        return api_response(message="Los filtros no dejan ninguna fila para descargar.", success=False, status=400)
+
+    # Money: the explicit list when sent, else the name heuristic over the
+    # columns actually present (the same rule the tables use).
+    explicit_money = money is not None
+    if money is None:
+        names = [str(c) for c in datos.columns] + ([value_column] if value_column else [])
+        money = [c for c in names if looks_like_money_by_name(c)]
+
+    profile = _manager().get_known_profile(_session_id()) or {}
+    style = _manager().get_style(_session_id(), variable)
+    resumen_meta = None
+    if frames["_xl_resumen"] is not None:
+        resumen_meta = {
+            "label_column": str(frames["_xl_resumen"].columns[0]),
+            "value_column": value_column,
+            "agg": agg,
+            "overall": frames["_xl_overall"],
+            "fuera": frames["_xl_fuera"],
+        }
+    info = [
+        f"Filas después de los filtros: {total_rows:,}".replace(",", "."),
+        f"Filas del archivo: {int(profile['rows']):,}".replace(",", ".") if profile.get("rows") else None,
+    ]
+    if value_column and resumen_meta:
+        info.append(f"Resumen: {AGG_LABELS[agg].lower()} de {value_column} por {', '.join(group_columns)}.")
+    if sort_column:
+        info.append(f"Detalle ordenado por {sort_column} ({'menor a mayor' if ascending else 'mayor a menor'}).")
+    info.append(
+        "Formato copiado de tu archivo." if (style or {}).get("has_format") else "Formato propio (tu archivo no traía encabezado con formato)."
+    )
+    info.append(f"Generado el {datetime.datetime.now():%d/%m/%Y %H:%M}.")
+
+    content = build_export_workbook(
+        datos,
+        resumen=frames["_xl_resumen"],
+        resumen_meta=resumen_meta,
+        detalle=frames["_xl_detalle"],
+        filters_text=[describe_filter(f) for f in canonical_filters],
+        info_lines=[line for line in info if line],
+        style=style,
+        money_columns=money,
+        datos_total_rows=total_rows,
+        explicit_money=explicit_money,
+    )
+    return send_file(
+        io.BytesIO(content),
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        as_attachment=True,
+        download_name=f"analisis-{datetime.date.today():%Y-%m-%d}.xlsx",
+    )

@@ -12,13 +12,27 @@ import {
   ClassifyColumnsResult,
   ColumnClassification,
   ColumnFilter,
+  ColumnRange,
+  ColumnValuesResult,
+  ExcelExportRequest,
+  FilteredCount,
   HealthResult,
+  ManualFilter,
   LoadResult,
   ParetoNarrativeResponse,
   ParetoStats,
   TablesPayload,
   TableResult,
 } from '../../models/api.models';
+import { getMoneyColumns } from '../../shared/money-format';
+
+// The explicit "Es dinero" list (step 2 of Sin código) travels with every
+// request that formats numbers; absent until the user has a classification,
+// and then the backend keeps its name heuristic.
+function moneyColumns(): { moneyColumns?: string[] } {
+  const list = getMoneyColumns();
+  return list ? { moneyColumns: list } : {};
+}
 
 @Injectable({ providedIn: 'root' })
 export class NotebookService {
@@ -66,6 +80,7 @@ export class NotebookService {
     valueColumn: string | null,
     chartType: string,
     force = false,
+    filters: ManualFilter[] = [],
   ): Observable<ApiResponse<ChartResult>> {
     return this.http.post<ApiResponse<ChartResult>>(`${this.base}/api/notebook/generate-chart`, {
       variable,
@@ -73,6 +88,8 @@ export class NotebookService {
       valueColumn,
       chartType,
       force,
+      filters,
+      ...moneyColumns(),
     });
   }
 
@@ -80,13 +97,14 @@ export class NotebookService {
     variable: string,
     valueColumn: string,
     ascending: boolean,
-    filters: ColumnFilter[] = [],
+    filters: ManualFilter[] = [],
   ): Observable<ApiResponse<TableResult>> {
     return this.http.post<ApiResponse<TableResult>>(`${this.base}/api/notebook/sort-table`, {
       variable,
       valueColumn,
       ascending,
       filters,
+      ...moneyColumns(),
     });
   }
 
@@ -95,7 +113,8 @@ export class NotebookService {
     columns: string[],
     valueColumn: string,
     detail = false,
-    filters: ColumnFilter[] = [],
+    filters: ManualFilter[] = [],
+    agg: Aggregation = 'sum',
   ): Observable<ApiResponse<TableResult>> {
     return this.http.post<ApiResponse<TableResult>>(`${this.base}/api/notebook/summary-table`, {
       variable,
@@ -103,16 +122,48 @@ export class NotebookService {
       valueColumn,
       detail,
       filters,
+      agg,
+      ...moneyColumns(),
     });
   }
 
   // Story 8.4: distinct values of a column, for the "Filtrar por columna"
   // checkbox list (Excel-style: "choose which values to include").
-  columnValues(variable: string, column: string): Observable<ApiResponse<TableResult>> {
-    return this.http.post<ApiResponse<TableResult>>(`${this.base}/api/notebook/column-values`, {
+  // `search` narrows a column with more than 500 distinct values on the
+  // server; totalValues/truncated say how many there are in all.
+  columnValues(variable: string, column: string, search?: string): Observable<ApiResponse<ColumnValuesResult>> {
+    return this.http.post<ApiResponse<ColumnValuesResult>>(`${this.base}/api/notebook/column-values`, {
       variable,
       column,
+      ...(search ? { search } : {}),
     });
+  }
+
+  // "X de N filas" counter of the Análisis a mano filters.
+  filteredCount(variable: string, filters: ManualFilter[]): Observable<ApiResponse<FilteredCount>> {
+    return this.http.post<ApiResponse<FilteredCount>>(`${this.base}/api/notebook/filtered-count`, {
+      variable,
+      filters,
+    });
+  }
+
+  // Min/max hints for a numeric or date range filter.
+  columnRange(variable: string, column: string, kind: 'numero' | 'fecha'): Observable<ApiResponse<ColumnRange>> {
+    return this.http.post<ApiResponse<ColumnRange>>(`${this.base}/api/notebook/column-range`, {
+      variable,
+      column,
+      kind,
+    });
+  }
+
+  // Native .xlsx of what step 4 shows (filters applied, the uploaded file's
+  // format). An error comes back as a JSON ApiResponse inside the Blob.
+  exportExcel(request: ExcelExportRequest): Observable<Blob> {
+    return this.http.post(
+      `${this.base}/api/notebook/export-excel`,
+      { ...request, ...moneyColumns() },
+      { responseType: 'blob' },
+    );
   }
 
   // User feedback (replaces the removed deterministic/hardcoded comparison
@@ -164,6 +215,7 @@ export class NotebookService {
       classifications,
       aggregations,
       filters,
+      ...moneyColumns(),
     });
   }
 

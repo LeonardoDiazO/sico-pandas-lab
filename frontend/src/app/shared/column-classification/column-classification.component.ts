@@ -3,6 +3,7 @@ import { Subscription } from 'rxjs';
 
 import { Aggregation, ColumnClassification, ColumnRole, ExcelProfileColumn } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
+import { looksLikeMoneyByName, setMoneyColumns } from '../money-format';
 
 export interface ProfileState {
   variable: string;
@@ -76,6 +77,12 @@ export class ColumnClassificationComponent implements OnChanges, OnDestroy {
   classifications: ColumnClassification[] = [];
   errorMessage: string | null = null;
   private suggested: ColumnClassification[] = [];
+  // "Es dinero" per numeric column: suggested at upload (column name or a
+  // "$" cell format in the file), corrected here. It rules everywhere -
+  // tables, cards, charts, dashboard and the Excel download - through the
+  // money registry (money-format.ts), which is updated on every change.
+  money: Record<string, boolean> = {};
+  private suggestedMoney: Record<string, boolean> = {};
   private confirmedSnapshot: string | null = null;
   private sub?: Subscription;
 
@@ -106,6 +113,9 @@ export class ColumnClassificationComponent implements OnChanges, OnDestroy {
         );
         this.classifications = withAgg.map((c) => ({ ...c }));
         this.suggested = withAgg.map((c) => ({ ...c }));
+        this.suggestedMoney = this.initialMoney();
+        this.money = { ...this.suggestedMoney };
+        this.publishMoney();
         this.usedAssistant = res.data.usedAssistant;
       },
       error: () => {
@@ -113,6 +123,34 @@ export class ColumnClassificationComponent implements OnChanges, OnDestroy {
         this.errorMessage = 'No se pudo sugerir la clasificación de columnas.';
       },
     });
+  }
+
+  // Only numeric columns can be money.
+  isNumeric(name: string): boolean {
+    return this.profile?.columns.find((c) => c.name === name)?.type === 'numerica';
+  }
+
+  setMoney(name: string, value: boolean): void {
+    this.money = { ...this.money, [name]: value };
+    this.publishMoney();
+  }
+
+  get moneyColumns(): string[] {
+    return Object.keys(this.money).filter((name) => this.money[name]);
+  }
+
+  private initialMoney(): Record<string, boolean> {
+    const result: Record<string, boolean> = {};
+    for (const column of this.profile?.columns ?? []) {
+      if (column.type === 'numerica') {
+        result[column.name] = column.money ?? looksLikeMoneyByName(column.name);
+      }
+    }
+    return result;
+  }
+
+  private publishMoney(): void {
+    setMoneyColumns(this.moneyColumns);
   }
 
   typeOf(name: string): string | null {
@@ -158,7 +196,8 @@ export class ColumnClassificationComponent implements OnChanges, OnDestroy {
     const now = this.classifications.find((c) => c.name === name)?.role;
     const sug = this.suggested.find((s) => s.name === name);
     const cur = this.classifications.find((c) => c.name === name);
-    return sug?.role !== now || (now === 'metrica' && sug?.agg !== cur?.agg);
+    const moneyChanged = !!this.money[name] !== !!this.suggestedMoney[name];
+    return sug?.role !== now || (now === 'metrica' && sug?.agg !== cur?.agg) || moneyChanged;
   }
 
   setRole(name: string, role: ColumnRole): void {
@@ -178,6 +217,8 @@ export class ColumnClassificationComponent implements OnChanges, OnDestroy {
 
   resetToSuggestion(): void {
     this.classifications = this.suggested.map((c) => ({ ...c }));
+    this.money = { ...this.suggestedMoney };
+    this.publishMoney();
   }
 
   confirm(): void {
@@ -189,6 +230,9 @@ export class ColumnClassificationComponent implements OnChanges, OnDestroy {
   }
 
   private snapshot(): string {
-    return JSON.stringify(this.classifications.map((c) => [c.name, c.role, c.agg ?? null]));
+    return JSON.stringify([
+      this.classifications.map((c) => [c.name, c.role, c.agg ?? null]),
+      this.moneyColumns.sort(),
+    ]);
   }
 }

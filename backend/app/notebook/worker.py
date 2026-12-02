@@ -146,6 +146,18 @@ def worker_loop(input_q, output_q, mem_bytes, cpu_seconds):
             namespace[message["name"]] = value
             pristine[message["name"]] = value.copy() if hasattr(value, "copy") else value
             reply({"bound": message["name"]})
+        elif kind == "get":
+            # Hands back objects of the namespace as-is (e.g. the full
+            # DataFrames the Excel export computed) - no 200-row display cap,
+            # unlike an "exec" result - and removes them (`delete`), so they
+            # don't linger in the learner's namespace. Only names the backend
+            # itself chose.
+            names = message.get("names") or []
+            values = {n: namespace[n] for n in names if n in namespace}
+            if message.get("delete"):
+                for n in names:
+                    namespace.pop(n, None)
+            reply({"found": [n for n in names if n in values], "values": values})
         elif kind == "check":
             # Runs a guided-lesson challenge checker against the learner's own
             # live namespace, right here in the sandboxed process -- the

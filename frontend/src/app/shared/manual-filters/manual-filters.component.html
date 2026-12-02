@@ -1,0 +1,148 @@
+<section class="manual-filters" aria-labelledby="mf-title">
+  <div class="mf-head">
+    <h4 id="mf-title">Filtros</h4>
+    <p class="mf-count" role="status" aria-live="polite">
+      @if (counting) {
+        <span class="spinner" aria-hidden="true"></span> Contando filas…
+      } @else {
+        <strong class="tabular-nums" [class.zero]="rows === 0">{{ rowsLabel(rows) }}</strong>
+        de <span class="tabular-nums">{{ rowsLabel(total) }}</span> filas
+      }
+    </p>
+  </div>
+  <p class="mf-note">Aplican a la gráfica, a las tablas y a la descarga en Excel.</p>
+
+  @if (chips.length > 0) {
+    <ul class="mf-chips" aria-label="Filtros activos">
+      @for (chip of chips; track chip.column) {
+        <li class="chip">
+          <span>{{ chip.text }}</span>
+          <button type="button" (click)="removeFilter(chip.column)" [attr.aria-label]="'Quitar filtro de ' + chip.column">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+          </button>
+        </li>
+      }
+      <li><button type="button" class="link" (click)="clearAll()">Quitar todos</button></li>
+    </ul>
+  }
+
+  @if (countError) {
+    <p class="mf-error" role="alert">{{ countError }}</p>
+  }
+  @for (note of countNotes; track note) {
+    <p class="mf-warn">{{ note }}</p>
+  }
+  @if (rows === 0 && !counting) {
+    <p class="mf-warn">Ninguna fila cumple todos los filtros. Afloja o quita alguno para generar o descargar.</p>
+  }
+
+  @for (filter of filters; track filter.column) {
+    <div class="mf-filter" [class.open]="filter.open">
+      <div class="mf-filter-head">
+        <button type="button" class="mf-toggle" (click)="toggleOpen(filter)" [attr.aria-expanded]="filter.open">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+          <strong>{{ filter.column }}</strong>
+          <span class="mf-kind">
+            {{ filter.kind === 'values' ? 'valores' : filter.kind === 'range' ? 'rango numérico' : 'rango de fechas' }}
+          </span>
+        </button>
+        <button type="button" class="link" (click)="removeFilter(filter.column)">Quitar</button>
+      </div>
+
+      @if (filter.open) {
+        @if (filter.loading && filter.kind === 'values') {
+          <p class="mf-note">Cargando valores…</p>
+        } @else if (filter.error) {
+          <p class="mf-error">{{ filter.error }}</p>
+        } @else if (filter.kind === 'values') {
+          <input
+            type="search"
+            class="mf-search"
+            placeholder="Buscar valor…"
+            [(ngModel)]="filter.search"
+            (ngModelChange)="onSearch(filter)"
+            [attr.aria-label]="'Buscar en ' + filter.column"
+          />
+          @if (filter.truncated) {
+            <p class="mf-warn">
+              Mostrando {{ filter.available.length.toLocaleString('es-CO') }} de
+              {{ filter.totalValues.toLocaleString('es-CO') }} valores: busca para encontrar otros.
+              @if (filter.mode === 'exclude') {
+                Los valores que no desmarques siguen incluidos.
+              } @else {
+                Solo se incluyen los valores que marques.
+              }
+            </p>
+          }
+          <div class="mf-select-all">
+            <button type="button" class="link" (click)="setVisible(filter, true)">Marcar {{ filter.search ? 'los encontrados' : 'todos' }}</button>
+            <button type="button" class="link" (click)="setVisible(filter, false)">Desmarcar {{ filter.search ? 'los encontrados' : 'todos' }}</button>
+            @if (filter.searching) {
+              <span class="mf-note">Buscando…</span>
+            }
+          </div>
+          <div class="mf-values">
+            @for (value of visibleValues(filter); track value) {
+              <label class="checkbox-option">
+                <input type="checkbox" [checked]="isChecked(filter, value)" (change)="toggleValue(filter, value)" />
+                {{ value }}
+              </label>
+            } @empty {
+              <p class="mf-note">Ningún valor coincide.</p>
+            }
+          </div>
+        } @else if (filter.kind === 'range') {
+          <div class="mf-range">
+            <label>
+              <span>Desde</span>
+              <input type="number" [(ngModel)]="filter.min" (ngModelChange)="onRangeChange()" placeholder="sin mínimo" />
+            </label>
+            <label>
+              <span>Hasta</span>
+              <input type="number" [(ngModel)]="filter.max" (ngModelChange)="onRangeChange()" placeholder="sin máximo" />
+            </label>
+          </div>
+          @if (rangeHint(filter); as hint) {
+            <p class="mf-note">{{ hint }}</p>
+          }
+          <p class="mf-note">Basta con un límite. Las celdas vacías quedan fuera mientras el filtro esté activo.</p>
+        } @else {
+          <div class="mf-range">
+            <label>
+              <span>Desde</span>
+              <input type="date" [(ngModel)]="filter.from" (ngModelChange)="onRangeChange()" />
+            </label>
+            <label>
+              <span>Hasta</span>
+              <input type="date" [(ngModel)]="filter.to" (ngModelChange)="onRangeChange()" />
+            </label>
+          </div>
+          @if (rangeHint(filter); as hint) {
+            <p class="mf-note">{{ hint }}</p>
+          }
+          @if (filter.invalid > 0) {
+            <p class="mf-warn">
+              {{ filter.invalid.toLocaleString('es-CO') }} {{ filter.invalid === 1 ? 'celda no es' : 'celdas no son' }}
+              una fecha reconocible: quedan fuera mientras el filtro esté activo.
+            </p>
+          }
+        }
+      }
+    </div>
+  }
+
+  @if (addableColumns.length > 0) {
+    <div class="mf-add">
+      <label>
+        <span class="sr-only">Columna a filtrar</span>
+        <select [(ngModel)]="columnToAdd" aria-label="Columna a filtrar">
+          <option [ngValue]="null">+ Filtrar por columna…</option>
+          @for (col of addableColumns; track col.name) {
+            <option [ngValue]="col.name">{{ col.name }}</option>
+          }
+        </select>
+      </label>
+      <button type="button" class="btn-add" (click)="addFilter()" [disabled]="!columnToAdd">Agregar filtro</button>
+    </div>
+  }
+</section>

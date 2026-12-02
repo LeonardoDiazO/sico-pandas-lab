@@ -16,11 +16,15 @@ import {
   ColumnFilter,
   DataQuality,
   ExcelProfileColumn,
+  ManualFilter,
 } from '../../models/api.models';
 import { DatasetService, DatasetState, ExcelDataset, ORIGIN_LABELS } from '../../core/dataset.service';
 import { ToastService } from '../../core/toast.service';
 import { NotebookService } from '../../notebook/services/notebook.service';
 import { ColumnClassificationComponent } from '../../shared/column-classification/column-classification.component';
+import { FilteredRows } from '../../shared/manual-filters/manual-filters.component';
+import { setMoneyColumns } from '../../shared/money-format';
+import { NoCodeTableComponent } from '../../shared/no-code-table/no-code-table.component';
 
 /**
  * Standalone screen for the "sin código" workflow: upload an Excel,
@@ -38,6 +42,7 @@ import { ColumnClassificationComponent } from '../../shared/column-classificatio
 export class NoCodeHomeComponent implements OnDestroy {
   @ViewChild('wizardTop') private wizardTop?: ElementRef<HTMLElement>;
   @ViewChild(ColumnClassificationComponent) private classification?: ColumnClassificationComponent;
+  @ViewChild(NoCodeTableComponent) private manualTable?: NoCodeTableComponent;
 
   // Step-by-step flow (user feedback: scrolling down a long page to reach the
   // next step was uncomfortable) - one step on screen at a time, moved with
@@ -74,6 +79,13 @@ export class NoCodeHomeComponent implements OnDestroy {
   // Shown when the data changed from another screen (dismissible).
   dataChangedNote: string | null = null;
 
+  // Step 4 ("Análisis a mano"): the shared filter panel feeds the chart, the
+  // tables and the Excel download.
+  manualFilters: ManualFilter[] = [];
+  filteredRows: FilteredRows | null = null;
+  exporting = false;
+  private exportSub?: Subscription;
+
   constructor(
     private notebook: NotebookService,
     private toast: ToastService,
@@ -85,6 +97,93 @@ export class NoCodeHomeComponent implements OnDestroy {
   ngOnDestroy(): void {
     this.analysisSub?.unsubscribe();
     this.datasetSub?.unsubscribe();
+    this.exportSub?.unsubscribe();
+    // The "Es dinero" marks belong to this screen's file: don't leave them
+    // ruling money formatting elsewhere.
+    setMoneyColumns(null);
+  }
+
+  onManualFilters(filters: ManualFilter[]): void {
+    this.manualFilters = filters;
+  }
+
+  onFilteredRows(rows: FilteredRows | null): void {
+    this.filteredRows = rows;
+  }
+
+  // Filters that leave no rows: nothing is generated or downloaded, and the
+  // buttons say why.
+  get manualBlockedReason(): string | null {
+    return this.filteredRows?.rows === 0
+      ? 'Los filtros no dejan ninguna fila: quita o afloja alguno para continuar.'
+      : null;
+  }
+
+  downloadExcel(): void {
+    if (!this.excelProfile || this.exporting || this.manualBlockedReason) {
+      return;
+    }
+    const selection = this.manualTable?.exportSelection;
+    this.exporting = true;
+    this.exportSub?.unsubscribe();
+    this.exportSub = this.notebook
+      .exportExcel({
+        variable: this.excelProfile.variable,
+        filters: this.manualFilters,
+        groupColumns: selection?.groupColumns ?? [],
+        valueColumn: selection?.valueColumn ?? null,
+        agg: selection?.agg ?? 'sum',
+        sortColumn: selection?.sortColumn ?? null,
+        ascending: selection?.ascending ?? false,
+      })
+      .subscribe({
+        next: (blob) => {
+          this.exporting = false;
+          this.saveBlob(blob, `analisis-${this.localDate()}.xlsx`);
+          this.toast.show('Excel descargado.', true);
+        },
+        error: (err: { error?: unknown }) => {
+          this.exporting = false;
+          this.readBlobMessage(err?.error).then((message) =>
+            this.toast.show(message ?? 'No se pudo generar el Excel. Inténtalo otra vez.', false),
+          );
+        },
+      });
+  }
+
+  // YYYY-MM-DD in the user's own time zone (toISOString is UTC: late in
+  // the evening in Colombia it already says tomorrow).
+  private localDate(): string {
+    const d = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+
+  private saveBlob(blob: Blob, fileName: string): void {
+    if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  // A failed blob request still carries the backend's JSON ApiResponse.
+  private async readBlobMessage(body: unknown): Promise<string | null> {
+    try {
+      if (body instanceof Blob) {
+        const parsed = JSON.parse(await body.text());
+        return typeof parsed?.message === 'string' ? parsed.message : null;
+      }
+    } catch {
+      return null;
+    }
+    return null;
   }
 
   private onDatasetChange(state: DatasetState): void {
@@ -117,7 +216,18 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.dataChangedNote = null;
   }
 
+  private resetManual(): void {
+    this.manualFilters = [];
+    this.filteredRows = null;
+    this.exportSub?.unsubscribe();
+    this.exporting = false;
+    // The "Es dinero" marks belong to the file: the classification step
+    // publishes the new file's marks once it loads them.
+    setMoneyColumns(null);
+  }
+
   private resetAll(): void {
+    this.resetManual();
     this.analysisSub?.unsubscribe();
     this.generatingAnalysis = false;
     this.analysisError = null;
@@ -225,6 +335,7 @@ export class NoCodeHomeComponent implements OnDestroy {
   // A new Excel in the session (from this screen or another): start the
   // analysis over on it. The classification step re-suggests roles itself.
   private applyExcel(excel: ExcelDataset): void {
+    this.resetManual();
     this.analysisSub?.unsubscribe();
     this.generatingAnalysis = false;
     this.analysisError = null;

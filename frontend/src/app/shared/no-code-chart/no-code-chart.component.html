@@ -75,6 +75,9 @@
     }
 
     @if (chartTypeOptions.length > 0) {
+      @if (blockedReason) {
+        <p class="note chart-error" role="status">{{ blockedReason }}</p>
+      }
       <button class="generate-btn" (click)="generateChart()" [disabled]="!canGenerate">
         {{ generating ? 'Generando…' : 'Generar gráfica' }}
       </button>

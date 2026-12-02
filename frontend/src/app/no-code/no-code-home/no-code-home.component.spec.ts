@@ -1,9 +1,13 @@
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 
 import { DatasetService } from '../../core/dataset.service';
 import { ToastService } from '../../core/toast.service';
 import { LoadResult } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
+import { setMoneyColumns } from '../../shared/money-format';
 import { NoCodeHomeComponent } from './no-code-home.component';
 
 const EXCEL: LoadResult = {
@@ -85,5 +89,57 @@ describe('NoCodeHomeComponent', () => {
     dataset.registerLoad({ variable: 'df_item', rows: 5, columns: ['x'] }, 'notebook');
     expect(c.bloques.length).toBe(1);
     expect(c.dataChangedNote).toBeNull();
+  });
+});
+
+describe('NoCodeHomeComponent "Descargar Excel"', () => {
+  let http: HttpTestingController;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => {
+    http.verify();
+    setMoneyColumns(null);
+  });
+
+  it('sends the filters, the shown tables params and the money marks', () => {
+    const dataset = new DatasetService();
+    const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset);
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    setMoneyColumns(['Total']);
+    c.onManualFilters([{ column: 'a', values: ['x'], exclude: true }]);
+    (c as unknown as { manualTable: unknown }).manualTable = {
+      exportSelection: { groupColumns: ['a'], valueColumn: 'Total', agg: 'mean', sortColumn: 'Total', ascending: true },
+    };
+    const save = spyOn(c as unknown as { saveBlob: () => void }, 'saveBlob');
+
+    c.downloadExcel();
+    const req = http.expectOne((r) => r.url.endsWith('/export-excel'));
+    expect(req.request.responseType).toBe('blob');
+    expect(req.request.body).toEqual({
+      variable: 'df',
+      filters: [{ column: 'a', values: ['x'], exclude: true }],
+      groupColumns: ['a'],
+      valueColumn: 'Total',
+      agg: 'mean',
+      sortColumn: 'Total',
+      ascending: true,
+      moneyColumns: ['Total'],
+    });
+    req.flush(new Blob(['xlsx']));
+    expect(save).toHaveBeenCalled();
+  });
+
+  it('with no rows left it does not ask the backend', () => {
+    const dataset = new DatasetService();
+    const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset);
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    c.onFilteredRows({ rows: 0, total: 3 });
+    expect(c.manualBlockedReason).toBeTruthy();
+    c.downloadExcel();
+    http.expectNone((r) => r.url.endsWith('/export-excel'));
   });
 });

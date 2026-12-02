@@ -1,9 +1,11 @@
 import { HttpErrorResponse } from '@angular/common/http';
-import { Component, Input, OnChanges, SimpleChanges } from '@angular/core';
+import { Component, Input, OnChanges, OnDestroy, SimpleChanges } from '@angular/core';
+import { Subscription } from 'rxjs';
 
-import { ColumnFilter, ExcelProfileColumn, ParetoStats, TableResult } from '../../models/api.models';
+import { Aggregation, ExcelProfileColumn, ManualFilter, ParetoStats, TableResult } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
-import { looksLikeMoney } from '../money-format';
+import { looksLikeMoney, moneyColumnsChanged } from '../money-format';
+import { toNumber } from '../pareto-data';
 import { ExcelProfileState } from '../no-code-chart/no-code-chart.component';
 
 // Same set Story 7.2 already established for chart grouping - a numeric
@@ -44,16 +46,23 @@ interface ParetoInfo {
   pctCruce: number;
 }
 
-// Story 8.4 (user feedback: "colocar los filtros para ordenar también en
-// ordenar tabla" / "también en Resumen y porcentaje por columna") - one
-// shared "Filtrar por columna" panel narrows the rows BEFORE either
-// "Ordenar tabla" or "Resumen y porcentaje por columna" runs, Excel-style:
-// per column, choose which values to include (all included by default).
-export interface ActiveFilter {
+// Forms of summarizing a group (same as the dashboard's metric aggregation).
+export const AGG_OPTIONS: { value: Aggregation; label: string }[] = [
+  { value: 'sum', label: 'Sumar' },
+  { value: 'mean', label: 'Promediar' },
+  { value: 'count', label: 'Contar filas' },
+];
+
+interface SortParams {
   column: string;
-  availableValues: string[];
-  selectedValues: Set<string>;
-  loading: boolean;
+  ascending: boolean;
+}
+
+interface SummaryParams {
+  groupColumns: string[];
+  valueColumn: string;
+  agg: Aggregation;
+  detail: boolean;
 }
 
 /**
@@ -69,8 +78,15 @@ export interface ActiveFilter {
   templateUrl: './no-code-table.component.html',
   styleUrl: './no-code-table.component.scss',
 })
-export class NoCodeTableComponent implements OnChanges {
+export class NoCodeTableComponent implements OnChanges, OnDestroy {
   @Input() profile: ExcelProfileState | null = null;
+  // Filters of the shared "Análisis a mano" panel (manual-filters) - applied
+  // before sorting/grouping. When they change, whatever was already
+  // generated here is recalculated with them.
+  @Input() filters: ManualFilter[] = [];
+  // Set when the filters leave no rows: the buttons are disabled and this
+  // says why (no request is sent).
+  @Input() blockedReason: string | null = null;
 
   selectedValueColumn: string | null = null;
   // "Mayor a menor" first - matches the literal user request ("ordenar el
@@ -97,65 +113,52 @@ export class NoCodeTableComponent implements OnChanges {
   // summarizeTable() below); the user can still flip back to the table.
   viewAsCards = false;
 
-  // Story 8.4: shared by both "Ordenar tabla" and "Resumen y porcentaje por
-  // columna" below - filtering once and exploring both views is the real
-  // workflow (Excel's own filter dropdown works the same way, applying to
-  // whatever view/formula reads the filtered range).
-  activeFilters: ActiveFilter[] = [];
-  filterColumnToAdd: string | null = null;
-  filterLoadError: string | null = null;
+  // How each group is summarized ("Forma de resumir").
+  agg: Aggregation = 'sum';
+  readonly aggOptions = AGG_OPTIONS;
 
-  constructor(private notebook: NotebookService) {}
+  // Params of the table on screen (or on its way) - what a recalculation
+  // repeats - and of the last one that succeeded - what the Excel exports.
+  private sortParams: SortParams | null = null;
+  private summaryParams: SummaryParams | null = null;
+  private sortShown: SortParams | null = null;
+  private summaryShown: SummaryParams | null = null;
+  // A recalculation that arrived while the filters left no rows.
+  private pendingRecalc = false;
+  private sortSub?: Subscription;
+  private summarySub?: Subscription;
+  private moneySub: Subscription;
 
-  get filterableColumns(): ExcelProfileColumn[] {
-    const active = new Set(this.activeFilters.map((f) => f.column));
-    return this.groupableColumns.filter((c) => !active.has(c.name));
+  constructor(private notebook: NotebookService) {
+    // "Es dinero" changed in step 2: recalculate what is on screen.
+    this.moneySub = moneyColumnsChanged.subscribe(() => this.recalculate());
   }
 
-  get filtersPayload(): ColumnFilter[] {
-    return this.activeFilters.map((f) => ({ column: f.column, values: Array.from(f.selectedValues) }));
+  ngOnDestroy(): void {
+    this.sortSub?.unsubscribe();
+    this.summarySub?.unsubscribe();
+    this.moneySub.unsubscribe();
   }
 
-  addFilter(): void {
-    if (!this.profile || !this.filterColumnToAdd) {
+  private recalculate(): void {
+    if (!this.sortParams && !this.summaryParams) {
       return;
     }
-    const column = this.filterColumnToAdd;
-    const filter: ActiveFilter = { column, availableValues: [], selectedValues: new Set(), loading: true };
-    this.activeFilters = [...this.activeFilters, filter];
-    this.filterColumnToAdd = null;
-    this.filterLoadError = null;
-    this.notebook.columnValues(this.profile.variable, column).subscribe({
-      next: (res) => {
-        const values = (res.data?.result_records ?? []).map((row) => String(row[column]));
-        filter.availableValues = values;
-        filter.selectedValues = new Set(values); // Excel default: everything selected
-        filter.loading = false;
-      },
-      error: (err: HttpErrorResponse) => {
-        this.activeFilters = this.activeFilters.filter((f) => f !== filter);
-        const backendMessage = typeof err.error?.message === 'string' ? err.error.message : null;
-        this.filterLoadError = backendMessage ?? `No se pudieron cargar los valores de '${column}'.`;
-      },
-    });
-  }
-
-  removeFilter(column: string): void {
-    this.activeFilters = this.activeFilters.filter((f) => f.column !== column);
-  }
-
-  toggleFilterValue(filter: ActiveFilter, value: string): void {
-    const next = new Set(filter.selectedValues);
-    if (next.has(value)) {
-      next.delete(value);
-    } else {
-      next.add(value);
+    if (this.blockedReason) {
+      this.pendingRecalc = true;
+      return;
     }
-    filter.selectedValues = next;
+    this.pendingRecalc = false;
+    if (this.sortParams) {
+      this.runSort(this.sortParams);
+    }
+    if (this.summaryParams) {
+      this.runSummary(this.summaryParams);
+    }
   }
 
-  setAllFilterValues(filter: ActiveFilter, selected: boolean): void {
-    filter.selectedValues = selected ? new Set(filter.availableValues) : new Set();
+  get filtersPayload(): ManualFilter[] {
+    return this.filters ?? [];
   }
 
   // Cards only make sense for the aggregate view (one row per group) - the
@@ -175,7 +178,7 @@ export class NoCodeTableComponent implements OnChanges {
   // The value column is the same for every card in a given summary - whether
   // it's money is a property of that column, not of each individual group.
   get summaryValueIsMoney(): boolean {
-    return looksLikeMoney(this.selectedSummaryValueColumn);
+    return this.agg !== 'count' && looksLikeMoney(this.selectedSummaryValueColumn);
   }
 
   get summaryCards(): SummaryCard[] {
@@ -190,7 +193,7 @@ export class NoCodeTableComponent implements OnChanges {
       );
       return {
         label: labelKey ? String(row[labelKey]) : '',
-        value: Number(row[valueKey]),
+        value: toNumber(row[valueKey]),
         pctTotal: Number(row['% del total']),
         pctAcum: Number(row['% acumulado']),
         marker: row['80/20'] ? String(row['80/20']) : '',
@@ -365,7 +368,7 @@ export class NoCodeTableComponent implements OnChanges {
   }
 
   get canSort(): boolean {
-    return !!this.profile && !!this.selectedValueColumn && !this.sorting;
+    return !!this.profile && !!this.selectedValueColumn && !this.sorting && !this.blockedReason;
   }
 
   get canSummarize(): boolean {
@@ -373,11 +376,42 @@ export class NoCodeTableComponent implements OnChanges {
       !!this.profile &&
       this.selectedGroupColumns.length > 0 &&
       !!this.selectedSummaryValueColumn &&
-      !this.summarizing
+      !this.summarizing &&
+      !this.blockedReason
     );
   }
 
+  // What "Descargar Excel" includes besides the rows: only views that were
+  // generated (what the user is looking at).
+  get exportSelection(): {
+    groupColumns: string[];
+    valueColumn: string | null;
+    agg: Aggregation;
+    sortColumn: string | null;
+    ascending: boolean;
+  } {
+    // The params the shown tables were generated with, not the dropdowns'
+    // current values (they may have changed without generating again).
+    const summary = this.summaryShown;
+    const sort = this.sortShown;
+    return {
+      groupColumns: summary ? summary.groupColumns : [],
+      valueColumn: summary ? summary.valueColumn : null,
+      agg: summary ? summary.agg : 'sum',
+      sortColumn: sort ? sort.column : null,
+      ascending: sort ? sort.ascending : false,
+    };
+  }
+
   ngOnChanges(changes: SimpleChanges): void {
+    const filtersChanged = !!changes['filters'] && !changes['filters'].firstChange;
+    if ((filtersChanged || changes['blockedReason']) && !changes['profile']) {
+      // New filters: recalculate what was already generated, same choices;
+      // or run the recalculation that waited for the "no rows" block to end.
+      if (filtersChanged || (this.pendingRecalc && !this.blockedReason)) {
+        this.recalculate();
+      }
+    }
     if (changes['profile']) {
       // Smart default (user feedback): auto-pick the first numeric column
       // for both the sort and summary value selectors on a fresh profile,
@@ -398,13 +432,15 @@ export class NoCodeTableComponent implements OnChanges {
       // that reverted this default in no-code-chart.component.ts (real bug:
       // it broke línea there by picking a non-"fecha" column). Grouping
       // selection stays manual; only the value-column default below is kept.
+      this.sortSub?.unsubscribe();
+      this.summarySub?.unsubscribe();
+      this.sorting = false;
+      this.summarizing = false;
       this.sortResult = null;
       this.summaryResult = null;
-      // Filters are file-specific (column names/values) - a new profile
-      // means starting the filter panel fresh, same as sort/summary results.
-      this.activeFilters = [];
-      this.filterColumnToAdd = null;
-      this.filterLoadError = null;
+      this.sortParams = this.summaryParams = this.sortShown = this.summaryShown = null;
+      this.pendingRecalc = false;
+      this.agg = 'sum';
       this.resetNarrative();
     }
   }
@@ -427,25 +463,43 @@ export class NoCodeTableComponent implements OnChanges {
     if (!this.profile || !this.canSummarize || !this.selectedSummaryValueColumn) {
       return;
     }
+    this.runSummary({
+      groupColumns: [...this.selectedGroupColumns],
+      valueColumn: this.selectedSummaryValueColumn,
+      agg: this.agg,
+      detail: this.showDetail,
+    });
+  }
+
+  private runSummary(params: SummaryParams): void {
+    if (!this.profile || this.blockedReason) {
+      return;
+    }
+    // Only the latest request may show its table.
+    this.summarySub?.unsubscribe();
+    this.summaryParams = params;
     this.summarizing = true;
     this.summaryResult = null;
     this.resetNarrative();
-    this.notebook
+    this.summarySub = this.notebook
       .summaryTable(
         this.profile.variable,
-        this.selectedGroupColumns,
-        this.selectedSummaryValueColumn,
-        this.showDetail,
+        params.groupColumns,
+        params.valueColumn,
+        params.detail,
         this.filtersPayload,
+        params.agg,
       )
       .subscribe({
         next: (res) => {
           this.summarizing = false;
           this.summaryResult = res.data ?? null;
+          this.summaryShown = this.summaryResult && !this.summaryResult.error ? params : null;
           this.viewAsCards = this.cardsEligible;
         },
         error: (err: HttpErrorResponse) => {
           this.summarizing = false;
+          this.summaryShown = null;
           const backendMessage = typeof err.error?.message === 'string' ? err.error.message : null;
           this.summaryResult = {
             stdout: null,
@@ -468,20 +522,32 @@ export class NoCodeTableComponent implements OnChanges {
     if (!this.profile || !this.selectedValueColumn || !this.canSort) {
       return;
     }
+    this.runSort({ column: this.selectedValueColumn, ascending: this.ascending });
+  }
+
+  private runSort(params: SortParams): void {
+    if (!this.profile || this.blockedReason) {
+      return;
+    }
+    // Only the latest request may show its table.
+    this.sortSub?.unsubscribe();
+    this.sortParams = params;
     this.sorting = true;
     this.sortResult = null;
     this.resetNarrative();
-    this.notebook
-      .sortTable(this.profile.variable, this.selectedValueColumn, this.ascending, this.filtersPayload)
+    this.sortSub = this.notebook
+      .sortTable(this.profile.variable, params.column, params.ascending, this.filtersPayload)
       .subscribe({
       next: (res) => {
         this.sorting = false;
         this.sortResult = res.data ?? null;
+        this.sortShown = this.sortResult && !this.sortResult.error ? params : null;
       },
       error: (err: HttpErrorResponse) => {
         // Same pattern as no-code-chart's generateChart() error handling -
         // surface the backend's specific message instead of a generic one.
         this.sorting = false;
+        this.sortShown = null;
         const backendMessage = typeof err.error?.message === 'string' ? err.error.message : null;
         this.sortResult = {
           stdout: null,

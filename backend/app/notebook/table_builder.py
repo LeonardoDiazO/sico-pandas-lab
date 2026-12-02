@@ -10,7 +10,12 @@ df.head()) come for free. No new execution or rendering mechanism needed.
 """
 import re
 
-from app.notebook.chart_builder import HIGH_CARDINALITY_THRESHOLD, _grouping_expr, _looks_like_money
+from app.notebook.chart_builder import (
+    HIGH_CARDINALITY_THRESHOLD,
+    _grouping_expr,
+    _looks_like_money,
+    current_money_columns,
+)
 
 # How each group is summarized (no-code dashboard, auditoría 2026-11-18: a
 # price/rate column summed across rows is meaningless - it must be averaged).
@@ -54,52 +59,252 @@ def agg_title(metric, dimension_label, agg="sum"):
 MAX_FILTER_VALUES = 500
 
 
-def build_column_values_code(variable, column):
+def build_column_values_code(variable, column, search=None):
     """Distinct values of a column, as strings, for the "Filtrar por
     columna" checkbox list (Excel-style: "choose which values to include").
 
     Reuses execution.py's existing DataFrame -> result_records capture
-    (the same one the KPI cards already use) instead of a new stdout/JSON
-    mechanism: the result is a one-column DataFrame, so result_records comes
-    back as [{column: value}, ...] with zero new code in execution.py.
+    (the same one the KPI cards already use): the result is a one-column
+    DataFrame, so result_records comes back as [{column: value}, ...].
 
-    .astype(str) before .unique() - not because every column is text, but
-    so the values compare consistently with how _filter_lines() below
-    applies the filter (also via .astype(str).isin(...)), regardless of the
-    column's real dtype (a numeric code or an unparsed "fecha" column both
-    just become their string form on both sides of the comparison).
+    Values are normalized with the same _norm the filter itself applies, so
+    what the user picks matches what _filter_lines() compares against,
+    regardless of the column's real dtype.
+
+    `search` (optional): only values containing that text (case-insensitive)
+    - the server-side search for columns with more than MAX_FILTER_VALUES
+    distinct values. The number of matching distinct values is printed as
+    "TOTAL_VALORES=<n>" so the caller can say "mostrando 500 de N".
     """
-    return (
-        f"{_NORMALIZER_LINE}\n"
-        f"_valores = sorted({variable}[{column!r}].dropna().map(_norm).unique().tolist())"
-        f"[:{MAX_FILTER_VALUES}]\n"
-        f"pd.DataFrame({{{column!r}: _valores}})"
-    )
+    lines = [
+        _NORMALIZER_LINE,
+        f"_valores = sorted({variable}[{column!r}].dropna().map(_norm).unique().tolist())",
+    ]
+    if search:
+        lines.append(f"_buscar = {str(search).lower()!r}")
+        lines.append("_valores = [_v for _v in _valores if _buscar in _v.lower()]")
+    lines += [
+        "print(f'TOTAL_VALORES={len(_valores)}')",
+        f"pd.DataFrame({{{column!r}: _valores[:{MAX_FILTER_VALUES}]}})",
+    ]
+    return "\n".join(lines)
+
+
+# Parses a date column the same tolerant way the monthly trend does: real
+# dates, YYYYMMDD numbers, Excel serial numbers and day-first text. Emitted
+# once into the generated code whenever a date filter or date range needs it.
+_DATE_PARSER_LINES = [
+    # tz-aware dates are made naive, so comparing with a plain date works.
+    "_sin_tz = lambda _s: _s.dt.tz_localize(None) if getattr(_s.dt, 'tz', None) is not None else _s",
+    "def _a_fecha(_crudo):",
+    "    return _sin_tz(_a_fecha_crudo(_crudo))",
+    "def _a_fecha_crudo(_crudo):",
+    "    if pd.api.types.is_datetime64_any_dtype(_crudo):",
+    "        return _crudo",
+    "    _num = pd.to_numeric(_crudo, errors='coerce')",
+    "    _llenas = _crudo.notna().sum()",
+    "    if _num.notna().sum() > 0 and _num.notna().sum() >= 0.5 * _llenas:",
+    "        _v = _num.dropna()",
+    "        if ((_v >= 19000101) & (_v <= 21001231)).mean() >= 0.9:",
+    "            return pd.to_datetime(_num.round().astype('Int64').astype(str), format='%Y%m%d', errors='coerce')",
+    "        return pd.to_datetime(_num.where((_num > 0) & (_num < 2958466)), unit='D', origin='1899-12-30', errors='coerce')",
+    "    _iso = _crudo.astype(str).str.strip().str.match(r'^\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}').mean() >= 0.5",
+    "    _r = pd.to_datetime(_crudo.where(_num.isna()), errors='coerce', dayfirst=not _iso, utc=_crudo.map(lambda _x: getattr(_x, 'tzinfo', None) is not None).any())",
+    "    return _r",
+]
+
+
+def filter_kind(f):
+    """'values' | 'range' | 'date' for a filter dict."""
+    if "values" in f:
+        return "values"
+    if "from" in f or "to" in f:
+        return "date"
+    return "range"
+
+
+def normalize_filters(filters):
+    """Validates and canonicalizes the three filter shapes:
+
+    - {"column", "values": [str], "exclude"?: bool} - category: keep (or,
+      with exclude=True, drop) the listed values. exclude is what the
+      frontend sends when the listing was truncated, so values it never
+      listed are not lost.
+    - {"column", "min"?: number, "max"?: number} - numeric range, inclusive;
+      one limit is enough, min > max is swapped. Nulls are left out.
+    - {"column", "from"?: "YYYY-MM-DD", "to"?: "YYYY-MM-DD"} - date range,
+      inclusive of the whole "to" day; unparseable dates are left out.
+
+    Returns the canonical list, or raises ValueError. None -> [].
+    """
+    import datetime
+
+    if filters is None:
+        return []
+    if not isinstance(filters, list):
+        raise ValueError("filters must be a list")
+    result = []
+    for f in filters:
+        if not isinstance(f, dict):
+            raise ValueError("filter must be an object")
+        column = f.get("column")
+        if not isinstance(column, str) or not column.strip():
+            raise ValueError("filter column missing")
+        if "values" in f:
+            values = f.get("values")
+            if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+                raise ValueError("values must be a list of strings")
+            exclude = f.get("exclude", False)
+            if not isinstance(exclude, bool):
+                raise ValueError("exclude must be a boolean")
+            result.append({"column": column, "values": list(values), "exclude": exclude})
+        elif "from" in f or "to" in f:
+            bounds = {}
+            for key in ("from", "to"):
+                value = f.get(key)
+                if value is None or value == "":
+                    continue
+                if not isinstance(value, str):
+                    raise ValueError("date bound must be a string")
+                try:
+                    bounds[key] = datetime.date.fromisoformat(value[:10])
+                except ValueError as exc:
+                    raise ValueError("invalid date bound") from exc
+            if not bounds:
+                raise ValueError("date filter needs from or to")
+            if "from" in bounds and "to" in bounds and bounds["from"] > bounds["to"]:
+                bounds["from"], bounds["to"] = bounds["to"], bounds["from"]
+            result.append({"column": column, **{k: v.isoformat() for k, v in bounds.items()}})
+        elif "min" in f or "max" in f:
+            bounds = {}
+            for key in ("min", "max"):
+                value = f.get(key)
+                if value is None:
+                    continue
+                if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+                    raise ValueError("range bound must be a number")
+                bounds[key] = float(value)
+            if not bounds:
+                raise ValueError("range filter needs min or max")
+            if "min" in bounds and "max" in bounds and bounds["min"] > bounds["max"]:
+                bounds["min"], bounds["max"] = bounds["max"], bounds["min"]
+            result.append({"column": column, **bounds})
+        else:
+            raise ValueError("unknown filter shape")
+    return result
+
+
+def describe_filter(f):
+    """One plain-language line per filter (code header, Excel "Filtros" sheet)."""
+    kind = filter_kind(f)
+    if kind == "values":
+        verb = "excepto" if f.get("exclude") else "="
+        shown = ", ".join(str(v) for v in f["values"][:20])
+        more = f" (y {len(f['values']) - 20} más)" if len(f["values"]) > 20 else ""
+        if not f["values"]:
+            return f"{f['column']}: ningún valor" if not f.get("exclude") else f"{f['column']}: todos"
+        return f"{f['column']} {verb} {shown}{more}"
+    lo_key, hi_key = ("from", "to") if kind == "date" else ("min", "max")
+    lo, hi = f.get(lo_key), f.get(hi_key)
+
+    def fmt(v):
+        if kind == "date":
+            return v
+        return f"{v:,.2f}".rstrip("0").rstrip(".").replace(",", "X").replace(".", ",").replace("X", ".")
+
+    if lo is not None and hi is not None:
+        return f"{f['column']} entre {fmt(lo)} y {fmt(hi)}"
+    if lo is not None:
+        return f"{f['column']} desde {fmt(lo)}"
+    return f"{f['column']} hasta {fmt(hi)}"
 
 
 def _filter_lines(variable, filters):
-    """Code lines that narrow `variable` down to only the selected values
-    per column (AND across multiple filters, Excel-style), one line per
-    filter so each step is independently readable/debuggable. Returns
-    (lines, source_name): source_name is `variable` itself when there are
-    no filters (skips a redundant copy), or `_filtrado` once at least one
-    filter has narrowed it - callers use source_name everywhere they'd
-    otherwise reference `variable`, so every computation downstream (sums,
-    percentages, sorting) reflects the filtered subset, not the whole file
-    (matching Excel's own "% of what's visible" behavior when you filter).
+    """Code lines that narrow `variable` down per filter (AND across
+    filters, Excel-style), one step per filter so each is independently
+    readable/debuggable. Returns (lines, source_name): source_name is
+    `variable` itself when there are no filters (skips a redundant copy), or
+    `_filtrado` once at least one filter has narrowed it - callers use
+    source_name everywhere they'd otherwise reference `variable`, so every
+    computation downstream (sums, percentages, sorting, charts) reflects the
+    filtered subset, not the whole file (matching Excel's own "% of what's
+    visible" behavior when you filter).
 
-    .astype(str) before .isin() - same reasoning as build_column_values_code:
-    the values a user picks come from that function's own .astype(str)
-    listing, so the comparison must use the same string form regardless of
-    the column's real dtype.
+    Three filter shapes - see normalize_filters(); the pre-existing
+    {"column", "values"} shape still works as-is. Category values are
+    compared through the same _norm the values listing uses
+    (build_column_values_code), regardless of the column's real dtype.
     """
     if not filters:
         return [], variable
-    lines = [_NORMALIZER_LINE, f"_filtrado = {variable}"]
+    filters = normalize_filters(filters)
+    lines = [_NORMALIZER_LINE]
+    if any(filter_kind(f) == "date" for f in filters):
+        lines += _DATE_PARSER_LINES
+    lines.append(f"_filtrado = {variable}")
     for f in filters:
-        values = [_normalize_filter_value(v) for v in f["values"]]
-        lines.append(f"_filtrado = _filtrado[_filtrado[{f['column']!r}].map(_norm).isin({values!r})]")
+        column = f["column"]
+        kind = filter_kind(f)
+        if kind == "values":
+            values = [_normalize_filter_value(v) for v in f["values"]]
+            negate = "~" if f.get("exclude") else ""
+            lines.append(f"_filtrado = _filtrado[{negate}_filtrado[{column!r}].map(_norm).isin({values!r})]")
+        elif kind == "range":
+            conds = ["_f_num.notna()"]
+            if "min" in f:
+                conds.append(f"(_f_num >= {f['min']!r})")
+            if "max" in f:
+                conds.append(f"(_f_num <= {f['max']!r})")
+            lines.append(f"_f_num = pd.to_numeric(_filtrado[{column!r}], errors='coerce')")
+            lines.append(f"_filtrado = _filtrado[{' & '.join(conds)}]")
+        else:
+            conds = ["_f_fecha.notna()"]
+            if "from" in f:
+                conds.append(f"(_f_fecha >= pd.Timestamp({f['from']!r}))")
+            if "to" in f:
+                conds.append(f"(_f_fecha.dt.normalize() <= pd.Timestamp({f['to']!r}))")
+            lines += [
+                f"_f_fecha = _a_fecha(_filtrado[{column!r}])",
+                f"_sin_fecha = int((_f_fecha.isna() & _filtrado[{column!r}].notna()).sum())",
+                f"_filtrado = _filtrado[{' & '.join(conds)}]",
+                "if _sin_fecha:",
+                f"    print(str(_sin_fecha) + ' filas con fecha no reconocible en ' + {column!r} + ' quedaron fuera del filtro.')",
+            ]
     return lines, "_filtrado"
+
+
+def build_filtered_count_code(variable, filters):
+    """How many rows survive the filters, out of how many: prints
+    "FILAS=<filtradas>/<total>" (plus any date-filter notes)."""
+    filter_lines, source = _filter_lines(variable, filters or [])
+    return "\n".join(filter_lines + [f"print('FILAS=' + str(len({source})) + '/' + str(len({variable})))"])
+
+
+def build_column_range_code(variable, column, kind):
+    """Min/max of a numeric (`kind='numero'`) or date (`kind='fecha'`)
+    column, for the range filter's hints. Prints
+    "RANGO=<min>|<max>|<invalidas>" (empty min/max when there is no valid
+    value; `invalidas` = non-empty cells that aren't a number/date)."""
+    if kind == "fecha":
+        lines = _DATE_PARSER_LINES + [
+            f"_serie = _a_fecha({variable}[{column!r}])",
+            "_validas = _serie.dropna()",
+            "_mn = _validas.min().strftime('%Y-%m-%d') if len(_validas) else ''",
+            "_mx = _validas.max().strftime('%Y-%m-%d') if len(_validas) else ''",
+        ]
+    else:
+        lines = [
+            f"_serie = pd.to_numeric({variable}[{column!r}], errors='coerce')",
+            # +/-inf would produce invalid JSON downstream.
+            "_validas = _serie[np.isfinite(_serie)]",
+            "_mn = repr(float(_validas.min())) if len(_validas) else ''",
+            "_mx = repr(float(_validas.max())) if len(_validas) else ''",
+        ]
+    lines += [
+        f"_invalidas = int((_serie.isna() & {variable}[{column!r}].notna()).sum())",
+        "print('RANGO=' + _mn + '|' + _mx + '|' + str(_invalidas))",
+    ]
+    return "\n".join(lines)
 
 
 def _money_format_expr(series_expr):
@@ -110,11 +315,34 @@ def _money_format_expr(series_expr):
     every numeric computation that needs the real float (sum, %, sort order)
     has already happened - a formatted string can't be summed or divided.
     pd.notna() guard: a missing value must stay missing, not become the
-    literal string "$ nan"."""
+    literal string "$ nan". A text cell in a numeric column is shown as-is
+    instead of raising."""
     return (
         f"{series_expr}.apply(lambda v: '$ ' + f'{{v:,.0f}}'.replace(',', '.') "
-        "if pd.notna(v) else v)"
+        "if isinstance(v, (int, float, np.number)) and not isinstance(v, bool) and pd.notna(v) else v)"
     )
+
+
+def _other_money_columns(exclude):
+    """Explicit money columns of this request (current_money_columns()),
+    minus `exclude` - formatted in the row-level views alongside the value
+    column. Without an explicit list only the value column is formatted (the
+    historic behavior)."""
+    explicit = current_money_columns()
+    if not explicit:
+        return []
+    return sorted(c for c in explicit if c not in exclude)
+
+
+def _format_money_columns_lines(frame, columns):
+    """Display formatting (in place) of every listed column present in `frame`."""
+    if not columns:
+        return []
+    return [
+        f"for _c in {columns!r}:",
+        f"    if _c in {frame}.columns:",
+        f"        {frame}[_c] = {_money_format_expr(f'{frame}[_c]')}",
+    ]
 
 
 def build_sort_code(variable, value_column, ascending, filters=None):
@@ -181,6 +409,14 @@ def build_sort_code(variable, value_column, ascending, filters=None):
         assign_kwargs = "'% del total': _pct, '% acumulado': _acum, '80/20': _marca"
     if value_expr:
         assign_kwargs = f"{value_column!r}: {value_expr}, {assign_kwargs}"
+    # Every other column marked as money (explicit "Es dinero" list) is shown
+    # in pesos too, not only the one the table is ordered by.
+    others = _other_money_columns({value_column})
+    if others:
+        lines.append(f"_vista = _ordenado.assign(**{{{assign_kwargs}}})")
+        lines += _format_money_columns_lines("_vista", others)
+        lines.append("_vista")
+        return "\n".join(lines)
     # Bare expression, not assigned to a variable - execution.py only
     # captures the LAST expression statement of a cell as the result.
     lines.append(f"_ordenado.assign(**{{{assign_kwargs}}})")
@@ -507,6 +743,9 @@ def build_summary_detail_code(
         "_final = _final.sort_values(['__orden__', '__es_total__'], ascending=[True, False])"
         ".drop(columns=['__orden__', '__es_total__'])",
     ]
+    # The individual rows keep every original column: other explicit money
+    # columns are shown in pesos too.
+    lines += _format_money_columns_lines("_final", _other_money_columns({value_column}))
     # Bare expression, not assigned to a variable - execution.py only
     # captures the LAST expression statement of a cell as the result.
     if _looks_like_money(value_column) and agg != "count":

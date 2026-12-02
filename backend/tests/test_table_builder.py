@@ -1015,3 +1015,161 @@ def test_summary_cumulative_share_never_drifts_past_100():
     assert result["error"] is None
     assert result["result_records"][-1]["% acumulado"] == 100.0
     assert all(r["% acumulado"] <= 100.0 for r in result["result_records"])
+
+
+# --- Análisis a mano (2026-12): filtros de rango/fecha/excluir y dinero ----
+
+import pandas as _pd  # noqa: E402
+import pytest  # noqa: E402
+
+from app.notebook.chart_builder import _looks_like_money, money_columns  # noqa: E402
+from app.notebook.table_builder import (  # noqa: E402
+    MAX_FILTER_VALUES,
+    _filter_lines,
+    build_column_range_code,
+    build_filtered_count_code,
+    describe_filter,
+    normalize_filters,
+)
+
+
+def _run_cell(code, df):
+    from app.notebook.execution import build_namespace, execute_code
+
+    namespace = build_namespace()
+    namespace["df"] = df
+    result = execute_code(code, namespace)
+    assert result["error"] is None, result["error"]
+    return result, namespace
+
+
+def _ventas():
+    return _pd.DataFrame(
+        {
+            "Cliente": ["A", "B", "C", "D", None],
+            "Total": [100.0, 250.0, None, -40.0, 10.0],
+            "Kilos": [1, 2, 3, 4, 5],
+            "Fecha": [20260105, 20260210, 20260315, 20260420, "basura"],
+        }
+    )
+
+
+def _filtered(filters):
+    lines, source = _filter_lines("df", filters)
+    _result, ns = _run_cell("\n".join(lines + [f"_out = {source}"]), _ventas())
+    return ns["_out"]
+
+
+def test_category_filter_include_and_exclude():
+    assert list(_filtered([{"column": "Cliente", "values": ["A", "B"]}])["Cliente"]) == ["A", "B"]
+    excluded = _filtered([{"column": "Cliente", "values": ["A", "B"], "exclude": True}])
+    assert list(excluded["Cliente"].fillna("(vacío)")) == ["C", "D", "(vacío)"]
+
+
+def test_range_filter_one_bound_swaps_and_drops_nulls():
+    assert list(_filtered([{"column": "Total", "min": 0}])["Total"]) == [100.0, 250.0, 10.0]
+    assert list(_filtered([{"column": "Total", "max": 50}])["Total"]) == [-40.0, 10.0]
+    # min > max is swapped
+    assert list(_filtered([{"column": "Total", "min": 200, "max": 50}])["Total"]) == [100.0]
+
+
+def test_date_filter_handles_yyyymmdd_and_reports_unparseable():
+    lines, source = _filter_lines("df", [{"column": "Fecha", "from": "2026-02-01", "to": "2026-03-15"}])
+    result, ns = _run_cell("\n".join(lines + [f"_out = {source}"]), _ventas())
+    assert list(ns["_out"]["Cliente"]) == ["B", "C"]
+    assert "1 filas con fecha no reconocible" in result["stdout"]
+
+
+def test_date_filter_on_real_and_text_dates():
+    df = _pd.DataFrame({"F": ["05/01/2026", "20/02/2026", "xx"], "v": [1, 2, 3]})
+    lines, source = _filter_lines("df", [{"column": "F", "from": "2026-02-01"}])
+    _result, ns = _run_cell("\n".join(lines + [f"_out = {source}"]), df)
+    assert list(ns["_out"]["v"]) == [2]
+
+
+def test_normalize_filters_rejects_bad_shapes():
+    for bad in (
+        [{"column": "x"}],
+        [{"column": "x", "min": "1"}],
+        [{"column": "x", "min": True}],
+        [{"column": "x", "from": "no-fecha"}],
+        [{"column": "x", "values": ["a"], "exclude": "si"}],
+        [{"column": "", "values": []}],
+        "x",
+    ):
+        with pytest.raises(ValueError):
+            normalize_filters(bad)
+    assert normalize_filters([{"column": "x", "from": "2026-03-01", "to": "2026-01-01"}]) == [
+        {"column": "x", "from": "2026-01-01", "to": "2026-03-01"}
+    ]
+
+
+def test_describe_filter_lines():
+    assert describe_filter({"column": "Ciudad", "values": ["Cali"]}) == "Ciudad = Cali"
+    assert describe_filter({"column": "Ciudad", "values": ["Cali"], "exclude": True}) == "Ciudad excepto Cali"
+    assert describe_filter({"column": "Total", "min": 1000.0}) == "Total desde 1.000"
+    assert describe_filter({"column": "F", "from": "2026-01-01", "to": "2026-02-01"}) == "F entre 2026-01-01 y 2026-02-01"
+
+
+def test_filtered_count_and_column_range_codes():
+    result, _ = _run_cell(build_filtered_count_code("df", [{"column": "Total", "min": 0}]), _ventas())
+    assert "FILAS=3/5" in result["stdout"]
+    result, _ = _run_cell(build_column_range_code("df", "Total", "numero"), _ventas())
+    assert "RANGO=-40.0|250.0|0" in result["stdout"]
+    result, _ = _run_cell(build_column_range_code("df", "Fecha", "fecha"), _ventas())
+    assert "RANGO=2026-01-05|2026-04-20|1" in result["stdout"]
+
+
+def test_column_values_search_and_total():
+    df = _pd.DataFrame({"c": [f"LATIN {i}" for i in range(MAX_FILTER_VALUES + 20)] + ["OTRO"]})
+    result, _ = _run_cell(build_column_values_code("df", "c"), df)
+    assert f"TOTAL_VALORES={MAX_FILTER_VALUES + 21}" in result["stdout"]
+    assert len(result["result_records"]) <= MAX_FILTER_VALUES
+    result, _ = _run_cell(build_column_values_code("df", "c", search="otro"), df)
+    assert result["result_records"] == [{"c": "OTRO"}]
+
+
+def test_money_context_overrides_the_name_heuristic():
+    assert _looks_like_money("Total") is True  # new keyword
+    assert _looks_like_money("% del total") is False
+    assert _looks_like_money("Kilos") is False
+    with money_columns(["Kilos"]):
+        assert _looks_like_money("Kilos") is True
+        assert _looks_like_money("Total") is False
+    assert _looks_like_money("Kilos") is False
+
+
+def test_sort_formats_every_explicit_money_column_and_keeps_nulls():
+    with money_columns(["Kilos", "Total"]):
+        code = build_sort_code("df", "Kilos", False)
+    result, _ = _run_cell(code, _ventas())
+    html = result["result_html"]
+    assert "$ 5" in html and "$ 250" in html  # Kilos (order column) and Total (other)
+    assert "$ nan" not in html
+    assert "$ -40" in html
+
+
+def test_sort_without_money_list_keeps_historic_single_column_format():
+    code = build_sort_code("df", "Kilos", False)
+    assert "_vista" not in code
+
+
+def test_date_filter_on_tz_aware_dates():
+    df = _pd.DataFrame(
+        {"F": _pd.to_datetime(["2026-01-05", "2026-02-10"]).tz_localize("America/Bogota"), "v": [1, 2]}
+    )
+    lines, source = _filter_lines("df", [{"column": "F", "from": "2026-02-01"}])
+    _result, ns = _run_cell("\n".join(lines + [f"_out = {source}"]), df)
+    assert list(ns["_out"]["v"]) == [2]
+
+
+def test_column_range_ignores_infinite_values():
+    df = _pd.DataFrame({"x": [1.0, float("inf"), -float("inf"), 5.0]})
+    result, _ = _run_cell(build_column_range_code("df", "x", "numero"), df)
+    assert "RANGO=1.0|5.0|0" in result["stdout"]
+
+
+def test_units_are_never_money():
+    for name in ("Total kilos", "Total unidades", "Horas", "Total cajas", "Días", "Margen %", "Porcentaje"):
+        assert _looks_like_money(name) is False, name
+    assert _looks_like_money("Total") is True

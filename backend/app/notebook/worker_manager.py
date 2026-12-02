@@ -132,6 +132,9 @@ class WorkerManager:
         # it (e.g. drop a sheet whose columns don't match) until another
         # upload, a restart or the TTL.
         self._pending_workbooks = {}
+        # session_id -> (variable, style dict, last_used): format captured
+        # from the uploaded file, for the Excel export.
+        self._session_styles = {}
         self._lock = threading.Lock()
         self.exec_timeout = exec_timeout
         self.mem_bytes = mem_bytes
@@ -165,6 +168,7 @@ class WorkerManager:
         self._pop_stale(self._assistant_usage, now, last_active_at=lambda entry: entry[1])
         self._pop_stale(self._session_profiles, now, last_active_at=lambda entry: entry[3])
         self._pop_stale(self._pending_workbooks, now, last_active_at=lambda entry: entry[2])
+        self._pop_stale(self._session_styles, now, last_active_at=lambda entry: entry[2])
 
     def _pop_stale(self, mapping, now, last_active_at):
         """Drop entries from `mapping` whose `last_active_at(entry)` predates
@@ -312,6 +316,68 @@ class WorkerManager:
         with worker.lock:
             return worker.send({"type": "bind", "name": name, "value": value}, self.exec_timeout)
 
+    def run_and_collect(self, session_id, code, names):
+        """Runs `code` and then reads (and deletes) the objects `names` from
+        the session's namespace, both under ONE worker lock - so two
+        concurrent requests (e.g. two Excel exports) can never read each
+        other's objects, and nothing is left behind.
+
+        Returns (exec_result, values) where values = {name: value} holds
+        only the names that existed. The run itself behaves like execute()
+        (a timeout restarts the worker and comes back as an error result).
+        Reading the values gets a longer timeout (big DataFrames are
+        pickled across processes); a TimeoutError there is raised without
+        restarting the session."""
+        worker = self._get_or_create(session_id)
+        with worker.lock:
+            try:
+                result = worker.send({"type": "exec", "code": code}, self.exec_timeout)
+            except TimeoutError as exc:
+                self.restart(session_id)
+                return (
+                    {
+                        "stdout": "",
+                        "result_html": None,
+                        "result_text": None,
+                        "chart_svg": None,
+                        "error": {"type": "TimeoutError", "message": str(exc), "traceback": ""},
+                        "session_restarted": True,
+                    },
+                    {},
+                )
+            reply = worker.send(
+                {"type": "get", "names": list(names), "delete": True},
+                max(self.exec_timeout * 4, 60),
+            )
+        values = reply.get("values") if isinstance(reply, dict) else None
+        if not isinstance(values, dict):
+            raise RuntimeError("Respuesta inesperada del proceso de la sesión.")
+        return result, values
+
+    def remember_style(self, session_id, variable, style):
+        """The visual format captured from the uploaded file (see
+        app.data_access.excel_style) for the DataFrame bound as `variable` -
+        used by the Excel export. None clears it."""
+        with self._lock:
+            self._reap_idle()
+            if style:
+                self._session_styles[session_id] = (variable, style, time.time())
+            else:
+                self._session_styles.pop(session_id, None)
+
+    def get_style(self, session_id, variable=None):
+        """The remembered style dict, or None (also None when it belongs to
+        another variable)."""
+        with self._lock:
+            entry = self._session_styles.get(session_id)
+            if entry is None:
+                return None
+            stored_variable, style, _ = entry
+            self._session_styles[session_id] = (stored_variable, style, time.time())
+        if variable is not None and variable != stored_variable:
+            return None
+        return style
+
     def remember_profile(self, session_id, variable, columns, rows=None):
         """Record the excel_profiler column profile (name/type) of the
         DataFrame just bound as `variable` in this session, so the guided
@@ -396,6 +462,7 @@ class WorkerManager:
             # guided module keep generating example code against columns
             # that no longer exist in the fresh namespace.
             self._session_profiles.pop(session_id, None)
+            self._session_styles.pop(session_id, None)
         if worker is not None:
             worker.terminate()
         return True

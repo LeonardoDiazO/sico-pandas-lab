@@ -49,6 +49,9 @@ export interface ExcelProfileColumn {
   sampleValues?: string[];
   uniqueRatio?: number;
   nullRatio?: number;
+  // "Es dinero" suggested at upload (name or a "$" cell format in the file);
+  // the user can correct it in step 2. Only meaningful for 'numerica'.
+  money?: boolean;
 }
 
 // Capa semántica: what role a column plays, suggested by the assistant (or
@@ -245,6 +248,57 @@ export interface TableResult extends CellResult {
 export interface ColumnFilter {
   column: string;
   values: string[];
+  // Drop the listed values instead of keeping them (used when the listing
+  // was truncated, so values never listed are not lost).
+  exclude?: boolean;
+}
+
+// "Análisis a mano" filters: category (ColumnFilter), numeric range, date
+// range. One limit is enough; the backend swaps min > max.
+export interface RangeFilter {
+  column: string;
+  min?: number | null;
+  max?: number | null;
+}
+
+export interface DateRangeFilter {
+  column: string;
+  from?: string | null; // YYYY-MM-DD
+  to?: string | null;
+}
+
+export type ManualFilter = ColumnFilter | RangeFilter | DateRangeFilter;
+
+export interface ColumnValuesResult extends TableResult {
+  totalValues?: number;
+  truncated?: boolean;
+  maxValues?: number;
+}
+
+export interface FilteredCount {
+  rows: number | null;
+  total: number | null;
+  // e.g. "3 filas con fecha no reconocible en Fecha quedaron fuera del filtro."
+  notes: string[];
+  error: CellError | null;
+}
+
+export interface ColumnRange {
+  min: number | string | null;
+  max: number | string | null;
+  invalid: number;
+  error: CellError | null;
+}
+
+// What "Descargar Excel" exports besides the filtered rows.
+export interface ExcelExportRequest {
+  variable: string;
+  filters: ManualFilter[];
+  groupColumns?: string[];
+  valueColumn?: string | null;
+  agg?: Aggregation;
+  sortColumn?: string | null;
+  ascending?: boolean;
 }
 
 // User feedback (replaces the removed deterministic/hardcoded comparison

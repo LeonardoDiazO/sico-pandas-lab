@@ -20,6 +20,8 @@ from free-form user text.
 
 import re
 import unicodedata
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 CHART_TYPES = {
     "torta", "barras", "linea", "histograma",
@@ -80,7 +82,35 @@ _MONEY_KEYWORDS = (
     "valor", "venta", "costo", "neto", "precio", "monto", "pago",
     "saldo", "ingreso", "egreso", "factura", "flete", "descuento",
     "iva", "bruto", "importe", "subtotal",
+    # Spec "Análisis a mano" (2026-12): common Colombian money headers that
+    # were showing as plain numbers ("Total", "Vr. Unitario", "Comisión").
+    "total", "vr", "vlr", "comision", "abono", "cartera", "cobro", "deuda",
+    "cuota", "recaudo", "gasto", "utilidad", "honorario", "salario", "sueldo",
+    "impuesto", "retencion",
 )
+
+# Explicit "Es dinero" marks for the current request (the user confirmed or
+# corrected them in step 2 of Sin código). None = no explicit list, use the
+# name heuristic. Set per request by routes.py through money_columns() so the
+# list does not have to be threaded through every builder.
+_MONEY_COLUMNS = ContextVar("money_columns", default=None)
+
+
+@contextmanager
+def money_columns(names):
+    """Within this block, _looks_like_money() answers from `names` (an
+    iterable of column names) instead of the heuristic. `names=None` keeps
+    the heuristic - so callers that don't send a list behave as before."""
+    token = _MONEY_COLUMNS.set(None if names is None else frozenset(str(n) for n in names))
+    try:
+        yield
+    finally:
+        _MONEY_COLUMNS.reset(token)
+
+
+def current_money_columns():
+    """The explicit money list of this request, or None."""
+    return _MONEY_COLUMNS.get()
 
 
 _CAMEL_BOUNDARY = re.compile(r"(?<=[a-záéíóúñ])(?=[A-ZÁÉÍÓÚÑ])")
@@ -88,7 +118,13 @@ _CAMEL_BOUNDARY = re.compile(r"(?<=[a-záéíóúñ])(?=[A-ZÁÉÍÓÚÑ])")
 _TOKEN_SEPARATORS = re.compile(r"[^0-9A-Za-zÀ-ÿ]+")
 # Letters glued to digits are separate words too ("Venta2026").
 _DIGIT_BOUNDARY = re.compile(r"(?<=[A-Za-zÀ-ÿ])(?=\d)|(?<=\d)(?=[A-Za-zÀ-ÿ])")
-_NEGATIVE_MONEY_TOKENS = {"cantidad", "cantidades"}
+_NEGATIVE_MONEY_TOKENS = {
+    "cantidad", "cantidades",
+    # Units: "Total kilos", "Total unidades", "Horas" are not pesos.
+    "unidad", "unidades", "kilo", "kilos", "kg", "gramo", "gramos", "litro", "litros",
+    "hora", "horas", "caja", "cajas", "pieza", "piezas", "registro", "registros",
+    "item", "items", "dia", "dias", "porcentaje", "%",
+}
 
 
 def _strip_accents(text):
@@ -135,6 +171,20 @@ def _looks_like_money(column_name):
     Duplicated in frontend/src/app/shared/money-format.ts - keep both in sync.
     """
     if not column_name or not isinstance(column_name, str):
+        return False
+    explicit = _MONEY_COLUMNS.get()
+    if explicit is not None:
+        return column_name in explicit
+    return looks_like_money_by_name(column_name)
+
+
+def looks_like_money_by_name(column_name):
+    """The name heuristic alone, ignoring any explicit list (used to SUGGEST
+    the "Es dinero" mark at upload time)."""
+    if not column_name or not isinstance(column_name, str):
+        return False
+    # Percentage columns ("% del total", "Margen %") are never pesos.
+    if "%" in column_name:
         return False
     tokens = _name_tokens(column_name)
     if any(t in _NEGATIVE_MONEY_TOKENS for t in tokens):

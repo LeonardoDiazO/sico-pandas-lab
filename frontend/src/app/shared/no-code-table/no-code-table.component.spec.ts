@@ -1,5 +1,6 @@
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { SimpleChange } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 
 import { NotebookService } from '../../notebook/services/notebook.service';
@@ -56,5 +57,91 @@ describe('NoCodeTableComponent narrative consent', () => {
     expect(req.request.body.groupRecords).toEqual(stats.groupRecords);
     req.flush({ success: true, status: 200, message: 'ok', data: { narrative: 'texto' } });
     expect(component.narrativeText).toBe('texto');
+  });
+});
+
+describe('NoCodeTableComponent with the shared filters', () => {
+  let http: HttpTestingController;
+  let component: NoCodeTableComponent;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    http = TestBed.inject(HttpTestingController);
+    component = new NoCodeTableComponent(TestBed.inject(NotebookService));
+    component.profile = {
+      variable: 'df',
+      columns: [
+        { name: 'Cliente', type: 'categorica' },
+        { name: 'Total', type: 'numerica' },
+      ],
+    };
+    component.ngOnChanges({ profile: new SimpleChange(null, component.profile, true) });
+  });
+
+  afterEach(() => http.verify());
+
+  const ok = { success: true, status: 200, message: 'ok', data: { stdout: '', result_html: '<table></table>', result_text: null, chart_svg: null, error: null, explanation: null } };
+
+  it('sends the filters and the chosen form of summarizing', () => {
+    component.filters = [{ column: 'Total', min: 10 }];
+    component.selectedGroupColumns = ['Cliente'];
+    component.agg = 'mean';
+    component.summarizeTable();
+    const req = http.expectOne((r) => r.url.endsWith('/summary-table'));
+    expect(req.request.body.filters).toEqual([{ column: 'Total', min: 10 }]);
+    expect(req.request.body.agg).toBe('mean');
+    req.flush(ok);
+  });
+
+  it('recalculates what was generated when the filters change', () => {
+    component.sortTable();
+    http.expectOne((r) => r.url.endsWith('/sort-table')).flush(ok);
+    component.filters = [{ column: 'Cliente', values: ['A'] }];
+    component.ngOnChanges({ filters: new SimpleChange([], component.filters, false) });
+    const again = http.expectOne((r) => r.url.endsWith('/sort-table'));
+    expect(again.request.body.filters).toEqual([{ column: 'Cliente', values: ['A'] }]);
+    again.flush(ok);
+    http.expectNone((r) => r.url.endsWith('/summary-table'));
+  });
+
+  it('with no rows left it does not call the backend', () => {
+    component.blockedReason = 'Los filtros no dejan ninguna fila';
+    component.sortTable();
+    http.expectNone((r) => r.url.endsWith('/sort-table'));
+    expect(component.canSort).toBeFalse();
+  });
+
+  it('exports the params the shown tables were generated with, not the current dropdowns', () => {
+    component.selectedGroupColumns = ['Cliente'];
+    component.agg = 'mean';
+    component.summarizeTable();
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok);
+    component.ascending = true;
+    component.sortTable();
+    http.expectOne((r) => r.url.endsWith('/sort-table')).flush(ok);
+    component.agg = 'count';
+    component.selectedGroupColumns = [];
+    component.ascending = false;
+    expect(component.exportSelection).toEqual({
+      groupColumns: ['Cliente'],
+      valueColumn: 'Total',
+      agg: 'mean',
+      sortColumn: 'Total',
+      ascending: true,
+    });
+  });
+
+  it('recalculates after the "no rows" block ends', () => {
+    component.sortTable();
+    http.expectOne((r) => r.url.endsWith('/sort-table')).flush(ok);
+    component.blockedReason = 'sin filas';
+    component.ngOnChanges({
+      filters: new SimpleChange([], [{ column: 'Total', min: 999 }], false),
+      blockedReason: new SimpleChange(null, 'sin filas', false),
+    });
+    http.expectNone((r) => r.url.endsWith('/sort-table'));
+    component.blockedReason = null;
+    component.ngOnChanges({ blockedReason: new SimpleChange('sin filas', null, false) });
+    http.expectOne((r) => r.url.endsWith('/sort-table')).flush(ok);
   });
 });

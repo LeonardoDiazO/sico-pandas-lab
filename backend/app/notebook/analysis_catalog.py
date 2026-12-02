@@ -36,6 +36,8 @@ from app.notebook.table_builder import (
     _money_format_expr,
     agg_title,
     build_summary_code,
+    describe_filter,
+    normalize_filters,
 )
 from app.notebook.table_explanation import build_summary_explanation
 
@@ -89,7 +91,7 @@ def _flatten(text):
 def _with_header(title, code, filters):
     header = [f"# Análisis automático: {_flatten(title)}"]
     if filters:
-        detail = "; ".join(f"{_flatten(f['column'])} = {', '.join(_flatten(v) for v in f['values'])}" for f in filters)
+        detail = "; ".join(_flatten(describe_filter(f)) for f in normalize_filters(filters))
         header.append(f"# Filtrado por: {detail}")
     header.append("# Generado por el tablero sin código. Ejecútalo para ver la misma tabla.")
     return "\n".join(header) + "\n" + code

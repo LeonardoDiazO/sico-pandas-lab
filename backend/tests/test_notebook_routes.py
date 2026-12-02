@@ -1011,3 +1011,306 @@ def test_confirm_excel_cleanup_drops_excluded_columns_from_quality(client):
     quality = confirmed["profile"]["quality"]
     assert quality is not None
     assert "cantidad" not in {c["name"] for c in quality["columns"]}
+
+
+# --- Análisis a mano (2026-12): filtros, dinero y Excel --------------------
+
+
+def _styled_sales_xlsx(sheets=("Ventas",)):
+    """Header with a green fill + white bold font, a "$" number format on
+    Total and a wide Cliente column - the "archivo con formato" case."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+
+    wb = Workbook()
+    for index, name in enumerate(sheets):
+        ws = wb.active if index == 0 else wb.create_sheet()
+        ws.title = name
+        ws.append(["Cliente", "Total", "Kilos", "Fecha"])
+        for cell in ws[1]:
+            cell.fill = PatternFill("solid", fgColor="1F7A3A" if index == 0 else "AA0000")
+            cell.font = Font(bold=True, color="FFFFFF")
+        for i in range(12):
+            ws.append([f"C{i % 4}", 1000.0 * (i + 1) + 0.5, i + 1, f"2026-0{1 + i % 3}-15"])
+        for row in range(2, 14):
+            ws.cell(row=row, column=2).number_format = '"$"#,##0'
+        ws.column_dimensions["A"].width = 40
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return buf
+
+
+def _upload_styled(client):
+    body = client.post(
+        "/api/notebook/upload-excel",
+        data={"file": (_styled_sales_xlsx(), "ventas.xlsx")},
+        content_type="multipart/form-data",
+    ).get_json()
+    assert body["data"]["bound"] is True
+    return body
+
+
+def test_upload_suggests_money_from_name_and_cell_format(client):
+    body = _upload_styled(client)
+    money = {c["name"]: c["money"] for c in body["data"]["profile"]["columns"]}
+    assert money["Total"] is True  # name ("total") and "$" cell format
+    assert money["Kilos"] is False
+    assert money["Cliente"] is False
+    # the captured style is internal - never serialized
+    assert "style" not in body["data"]["profile"]
+
+
+def test_filtered_count_counts_rows_and_rejects_bad_filters(client):
+    _upload_styled(client)
+    body = client.post(
+        "/api/notebook/filtered-count",
+        json={"variable": "df", "filters": [{"column": "Kilos", "min": 5, "max": 2}]},
+    ).get_json()
+    assert body["data"]["rows"] == 4 and body["data"]["total"] == 12  # min>max swapped: 2..5
+    bad = client.post("/api/notebook/filtered-count", json={"variable": "df", "filters": [{"column": "Kilos"}]})
+    assert bad.status_code == 400
+
+
+def test_filtered_count_date_filter(client):
+    _upload_styled(client)
+    body = client.post(
+        "/api/notebook/filtered-count",
+        json={"variable": "df", "filters": [{"column": "Fecha", "from": "2026-02-01", "to": "2026-02-28"}]},
+    ).get_json()
+    assert body["data"]["rows"] == 4
+
+
+def test_column_range_numeric_and_date(client):
+    _upload_styled(client)
+    numeric = client.post("/api/notebook/column-range", json={"variable": "df", "column": "Kilos"}).get_json()
+    assert numeric["data"]["min"] == 1 and numeric["data"]["max"] == 12
+    dates = client.post(
+        "/api/notebook/column-range", json={"variable": "df", "column": "Fecha", "kind": "fecha"}
+    ).get_json()
+    assert dates["data"]["min"] == "2026-01-15" and dates["data"]["max"] == "2026-03-15"
+
+
+def test_column_values_reports_total_and_searches(client):
+    _upload_styled(client)
+    body = client.post("/api/notebook/column-values", json={"variable": "df", "column": "Cliente"}).get_json()
+    assert body["data"]["totalValues"] == 4 and body["data"]["truncated"] is False
+    found = client.post(
+        "/api/notebook/column-values", json={"variable": "df", "column": "Cliente", "search": "c3"}
+    ).get_json()
+    assert found["data"]["result_records"] == [{"Cliente": "C3"}]
+
+
+def test_generate_chart_respects_filters(client):
+    _upload_styled(client)
+    body = client.post(
+        "/api/notebook/generate-chart",
+        json={
+            "variable": "df",
+            "columns": ["Cliente"],
+            "valueColumn": "Kilos",
+            "chartType": "barras",
+            "filters": [{"column": "Cliente", "values": ["C0"]}],
+            "moneyColumns": ["Kilos"],
+        },
+    ).get_json()
+    svg = body["data"]["chart_svg"]
+    assert svg is not None
+    assert "C1" not in svg  # only the filtered client is drawn
+    assert "%24" in svg or "$" in svg  # Kilos marked as money -> pesos in tooltips/axis
+
+
+def test_money_columns_must_be_a_list_of_strings(client):
+    _upload_styled(client)
+    response = client.post(
+        "/api/notebook/sort-table", json={"variable": "df", "valueColumn": "Kilos", "moneyColumns": "Kilos"}
+    )
+    assert response.status_code == 400
+
+
+def test_sort_table_formats_marked_money_column(client):
+    _upload_styled(client)
+    data = client.post(
+        "/api/notebook/sort-table",
+        json={"variable": "df", "valueColumn": "Kilos", "moneyColumns": ["Kilos", "Total"]},
+    ).get_json()["data"]
+    assert ">$ 12<" in data["result_html"]
+    assert ">$ 12.000<" in data["result_html"] or ">$ 12.001<" in data["result_html"]
+
+
+def test_export_excel_copies_file_format_and_lists_filters(client):
+    from openpyxl import load_workbook
+
+    _upload_styled(client)
+    response = client.post(
+        "/api/notebook/export-excel",
+        json={
+            "variable": "df",
+            "filters": [{"column": "Cliente", "values": ["C3"], "exclude": True}],
+            "moneyColumns": ["Total"],
+            "groupColumns": ["Cliente"],
+            "valueColumn": "Total",
+            "agg": "sum",
+            "sortColumn": "Total",
+        },
+    )
+    assert response.status_code == 200
+    assert response.mimetype.endswith("spreadsheetml.sheet")
+    wb = load_workbook(io.BytesIO(response.data))
+    assert wb.sheetnames == ["Resumen", "Detalle", "Datos", "Gráfica", "Filtros"]
+    datos = wb["Datos"]
+    assert datos["A1"].fill.fgColor.rgb.endswith("1F7A3A")
+    assert datos.column_dimensions["A"].width == 40
+    assert datos.max_row == 10  # 9 rows without C3 + header
+    assert isinstance(datos["B2"].value, float)
+    assert datos["B2"].number_format == '"$ "#,##0'
+    resumen = wb["Resumen"]
+    assert [resumen.cell(row=r, column=1).value for r in range(2, 5)] == ["C2", "C1", "C0"]
+    assert resumen["C2"].number_format == "0.0%"
+    assert resumen.cell(row=5, column=1).value == "Total"
+    assert len(wb["Gráfica"]._charts) == 1
+    assert "Cliente excepto C3" in [row[0].value for row in wb["Filtros"].iter_rows()]
+
+
+def test_export_excel_without_rows_is_rejected(client):
+    _upload_styled(client)
+    response = client.post(
+        "/api/notebook/export-excel",
+        json={"variable": "df", "filters": [{"column": "Kilos", "min": 1000}]},
+    )
+    assert response.status_code == 400
+
+
+def test_export_excel_plain_file_uses_fallback_style(client):
+    from openpyxl import load_workbook
+
+    from app.notebook.excel_export import _FALLBACK_HEADER_FILL
+
+    client.post(
+        "/api/notebook/upload-excel",
+        data={"file": (_clean_xlsx_bytes(), "datos.xlsx")},
+        content_type="multipart/form-data",
+    )
+    response = client.post("/api/notebook/export-excel", json={"variable": "df"})
+    assert response.status_code == 200
+    wb = load_workbook(io.BytesIO(response.data))
+    assert wb.sheetnames == ["Datos", "Filtros"]
+    assert wb["Datos"]["A1"].fill.fgColor.rgb.endswith(_FALLBACK_HEADER_FILL)
+    # no moneyColumns sent: name heuristic ("neto")
+    assert wb["Datos"]["B2"].number_format == '"$ "#,##0'
+
+
+def test_export_excel_stacked_sheets_use_first_sheet_style(client):
+    from openpyxl import load_workbook
+
+    client.post(
+        "/api/notebook/upload-excel",
+        data={"file": (_styled_sales_xlsx(("Ene", "Feb")), "libro.xlsx")},
+        content_type="multipart/form-data",
+    )
+    chosen = client.post("/api/notebook/select-sheets", json={"sheets": ["Ene", "Feb"]}).get_json()
+    assert chosen["data"]["bound"] is True
+    response = client.post("/api/notebook/export-excel", json={"variable": "df"})
+    wb = load_workbook(io.BytesIO(response.data))
+    datos = wb["Datos"]
+    assert datos["A1"].value == "Hoja"
+    assert datos["A1"].fill.fgColor.rgb.endswith("1F7A3A")
+
+
+
+def test_export_excel_after_confirming_cleanup_keeps_the_file_header_style(client):
+    from openpyxl import Workbook, load_workbook
+    from openpyxl.styles import Font, PatternFill
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["Reporte de ventas 2026"])
+    ws.append([])
+    ws.append(["Cliente", "Neto"])
+    for cell in ws[3]:
+        cell.fill = PatternFill("solid", fgColor="7030A0")
+        cell.font = Font(bold=True)
+    for i in range(10):
+        ws.append([f"C{i % 3}", 100.0 + i])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    upload = client.post(
+        "/api/notebook/upload-excel", data={"file": (buf, "sucio.xlsx")}, content_type="multipart/form-data"
+    ).get_json()
+    assert upload["data"]["bound"] is False
+    assert client.post("/api/notebook/confirm-excel-cleanup", json={}).get_json()["data"]["bound"] is True
+
+    response = client.post("/api/notebook/export-excel", json={"variable": "df"})
+    assert response.status_code == 200
+    header = load_workbook(io.BytesIO(response.data))["Datos"]["A1"]
+    assert "Cliente" in header.value
+    assert header.fill.fgColor.rgb.endswith("7030A0")
+
+
+def _ranking_xlsx():
+    rows = [
+        {"Cliente": "A", "Neto": 100.0},
+        {"Cliente": "A", "Neto": 50.0},
+        {"Cliente": "B", "Neto": 30.0},
+        {"Cliente": "C", "Neto": -80.0},
+        {"Cliente": None, "Neto": 20.0},
+        {"Cliente": "D", "Neto": None},
+    ]
+    buf = io.BytesIO()
+    pd.DataFrame(rows).to_excel(buf, index=False)
+    buf.seek(0)
+    return buf
+
+
+def test_export_summary_ranks_like_the_screen_and_lists_the_rest(client):
+    from openpyxl import load_workbook
+
+    client.post(
+        "/api/notebook/upload-excel", data={"file": (_ranking_xlsx(), "r.xlsx")}, content_type="multipart/form-data"
+    )
+    response = client.post(
+        "/api/notebook/export-excel",
+        json={"variable": "df", "groupColumns": ["Cliente"], "valueColumn": "Neto", "agg": "sum"},
+    )
+    resumen = load_workbook(io.BytesIO(response.data))["Resumen"]
+    rows = [[c.value for c in row] for row in resumen.iter_rows()]
+    labels = [r[0] for r in rows]
+    # ranked like the screen: A, B (D's net is 0 -> out); total = 150 + 30
+    assert labels[1:3] == ["A", "B"]
+    total_row = rows[labels.index("Total")]
+    assert total_row[1] == 180
+    fuera = labels.index("Fuera del ranking")
+    out = {r[0]: r[2] for r in rows[fuera + 1:]}
+    assert out["C"] == "neto ≤ 0" and out["(vacío)"] == "sin valor en la columna"
+
+
+def test_export_count_totals_match_the_group_counts(client):
+    from openpyxl import load_workbook
+
+    client.post(
+        "/api/notebook/upload-excel", data={"file": (_ranking_xlsx(), "r.xlsx")}, content_type="multipart/form-data"
+    )
+    response = client.post(
+        "/api/notebook/export-excel",
+        json={"variable": "df", "groupColumns": ["Cliente"], "valueColumn": "Neto", "agg": "count"},
+    )
+    rows = [[c.value for c in row] for row in load_workbook(io.BytesIO(response.data))["Resumen"].iter_rows()]
+    labels = [r[0] for r in rows]
+    ranked = rows[1:labels.index("Total")]
+    assert rows[labels.index("Total")][1] == sum(r[1] for r in ranked)
+
+
+def test_export_detail_sorts_numerically_with_text_cells_and_cleans_namespace(client):
+    from openpyxl import load_workbook
+
+    buf = io.BytesIO()
+    pd.DataFrame({"Cliente": ["A", "B", "C", "D"], "Neto": [5, "N/A", 30, 10]}).to_excel(buf, index=False)
+    buf.seek(0)
+    client.post("/api/notebook/upload-excel", data={"file": (buf, "t.xlsx")}, content_type="multipart/form-data")
+    response = client.post("/api/notebook/export-excel", json={"variable": "df", "sortColumn": "Neto"})
+    assert response.status_code == 200
+    detalle = load_workbook(io.BytesIO(response.data))["Detalle"]
+    assert [detalle.cell(row=r, column=1).value for r in range(2, 6)] == ["C", "D", "A", "B"]
+    leftover = client.post("/api/notebook/execute", json={"code": "'_xl_datos' in globals() or '_xl_datos' in dir()"})
+    assert leftover.get_json()["data"]["result_text"] == "False"

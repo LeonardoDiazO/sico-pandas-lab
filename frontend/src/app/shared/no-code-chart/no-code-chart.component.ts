@@ -1,13 +1,16 @@
 import { HttpErrorResponse } from '@angular/common/http';
-import { Component, Input, OnChanges, SimpleChanges } from '@angular/core';
+import { Component, Input, OnChanges, OnDestroy, SimpleChanges } from '@angular/core';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
+import { Subscription } from 'rxjs';
 
-import { CardinalityWarning, ChartResult, ExcelProfileColumn } from '../../models/api.models';
+import { CardinalityWarning, ChartResult, ExcelProfileColumn, ManualFilter } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
+import { moneyColumnsChanged } from '../money-format';
 
 export interface ExcelProfileState {
   variable: string;
   columns: ExcelProfileColumn[];
+  rows?: number;
 }
 
 const GROUPABLE_TYPES: ExcelProfileColumn['type'][] = ['categorica', 'fecha'];
@@ -71,8 +74,22 @@ const CHART_TYPE_HINTS: Record<ChartKind, string> = {
   templateUrl: './no-code-chart.component.html',
   styleUrl: './no-code-chart.component.scss',
 })
-export class NoCodeChartComponent implements OnChanges {
+export class NoCodeChartComponent implements OnChanges, OnDestroy {
   @Input() profile: ExcelProfileState | null = null;
+  // Filters of the shared "Análisis a mano" panel: the chart is drawn over
+  // the filtered rows only, and an already generated chart is redrawn when
+  // they change.
+  @Input() filters: ManualFilter[] = [];
+  // Set when the filters leave no rows (button disabled, nothing is sent).
+  @Input() blockedReason: string | null = null;
+  // Whether the chart on screen was generated past the cardinality warning,
+  // so a redraw for new filters doesn't ask again.
+  private lastForce = false;
+  // A redraw that arrived while the filters left no rows: it runs as soon
+  // as they leave rows again.
+  private pendingRedraw = false;
+  private chartSub?: Subscription;
+  private moneySub: Subscription;
 
   // Story 7.2: multiple columns can be marked at once (checkboxes) to group
   // by their combination - see chartTypeOptions for the compatibility rule.
@@ -92,7 +109,32 @@ export class NoCodeChartComponent implements OnChanges {
   constructor(
     private notebook: NotebookService,
     private sanitizer: DomSanitizer,
-  ) {}
+  ) {
+    // "Es dinero" changed in step 2: redraw the chart on screen with it.
+    this.moneySub = moneyColumnsChanged.subscribe(() => this.redraw());
+  }
+
+  ngOnDestroy(): void {
+    this.chartSub?.unsubscribe();
+    this.moneySub.unsubscribe();
+  }
+
+  // Whether a chart is on screen (or on its way) - what a redraw redoes.
+  private get hasChart(): boolean {
+    return this.generating || (!!this.chartResult && !this.chartResult.error);
+  }
+
+  private redraw(): void {
+    if (!this.hasChart && !this.pendingRedraw) {
+      return;
+    }
+    if (this.blockedReason) {
+      this.pendingRedraw = true;
+      return;
+    }
+    this.pendingRedraw = false;
+    this.generateChart(this.lastForce);
+  }
 
   // Inline SVG (not an <img src="data:image/png;base64,...">) - user
   // feedback: "sería bueno tener un tooltip..." - native <title> hover
@@ -145,6 +187,18 @@ export class NoCodeChartComponent implements OnChanges {
   }
 
   ngOnChanges(changes: SimpleChanges): void {
+    const filtersChanged = !!changes['filters'] && !changes['filters'].firstChange;
+    if ((filtersChanged || changes['blockedReason']) && !changes['profile']) {
+      if (this.cardinalityWarning && filtersChanged) {
+        this.cardinalityWarning = null;
+      }
+      // New filters redraw; so does the end of a "no rows" block if a redraw
+      // was waiting for it. Nothing is requested while blocked.
+      if (filtersChanged || (this.pendingRedraw && !this.blockedReason)) {
+        this.redraw();
+      }
+      return;
+    }
     if (changes['profile']) {
       const groupable = new Set(this.groupableColumns.map((c) => c.name));
       this.selectedColumns = this.selectedColumns.filter((name) => groupable.has(name));
@@ -176,8 +230,8 @@ export class NoCodeChartComponent implements OnChanges {
       if (!this.numericColumns.some((c) => c.name === this.selectedScatterY)) {
         this.selectedScatterY = null;
       }
+      this.revalidateChartType();
     }
-    this.revalidateChartType();
   }
 
   toggleColumn(name: string): void {
@@ -199,7 +253,12 @@ export class NoCodeChartComponent implements OnChanges {
   }
 
   get canGenerate(): boolean {
-    if (!this.profile || !this.selectedChartType || this.generating) {
+    return !this.generating && this.inputsReady;
+  }
+
+  // The choices are complete (whether or not a request is in flight).
+  private get inputsReady(): boolean {
+    if (!this.profile || !this.selectedChartType || this.blockedReason) {
       return false;
     }
     if (this.selectedChartType === 'histograma') {
@@ -214,16 +273,20 @@ export class NoCodeChartComponent implements OnChanges {
   }
 
   generateChart(force = false): void {
-    if (!this.profile || !this.selectedChartType || (!force && !this.canGenerate)) {
+    if (!this.profile || !this.selectedChartType || (!force && !this.inputsReady) || this.blockedReason) {
       return;
     }
-    this.generating = true;
+    this.lastForce = force;
+    // Only the latest request may show its chart (filters can change while
+    // one is in flight).
+    this.chartSub?.unsubscribe();
     this.clearResult();
+    this.generating = true;
     const isScatter = this.selectedChartType === 'dispersion';
     const columns = isScatter ? [this.selectedScatterX!, this.selectedScatterY!] : this.selectedColumns;
     const valueColumn = isScatter ? null : this.selectedValueColumn;
-    this.notebook
-      .generateChart(this.profile.variable, columns, valueColumn, this.selectedChartType, force)
+    this.chartSub = this.notebook
+      .generateChart(this.profile.variable, columns, valueColumn, this.selectedChartType, force, this.filters ?? [])
       .subscribe({
         next: (res) => {
           this.generating = false;
@@ -270,6 +333,10 @@ export class NoCodeChartComponent implements OnChanges {
   }
 
   private clearResult(): void {
+    // A request still in flight belongs to the old choices: drop it.
+    this.chartSub?.unsubscribe();
+    this.generating = false;
+    this.pendingRedraw = false;
     this.chartResult = null;
     this.cardinalityWarning = null;
   }

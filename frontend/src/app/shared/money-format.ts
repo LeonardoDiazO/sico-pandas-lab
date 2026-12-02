@@ -1,3 +1,5 @@
+import { Subject } from 'rxjs';
+
 // User feedback (real file: "detallado comfenalco"): a money column (neto,
 // valor total, costo...) needs a "$" sign and Colombian-style "." thousands
 // separator to actually read as currency - a plain quantity column (Cant,
@@ -27,9 +29,86 @@ const MONEY_KEYWORDS = [
   'bruto',
   'importe',
   'subtotal',
+  // Spec "Análisis a mano" (2026-12) - same words added in chart_builder.py.
+  'total',
+  'vr',
+  'vlr',
+  'comision',
+  'abono',
+  'cartera',
+  'cobro',
+  'deuda',
+  'cuota',
+  'recaudo',
+  'gasto',
+  'utilidad',
+  'honorario',
+  'salario',
+  'sueldo',
+  'impuesto',
+  'retencion',
 ];
 
-const NEGATIVE_MONEY_TOKENS = new Set(['cantidad', 'cantidades']);
+// Explicit "Es dinero" marks confirmed/corrected by the user in step 2 of Sin
+// código. null = no explicit list yet, use the name heuristic. Every money
+// decision in the front (tables, cards, charts, dashboard) goes through
+// looksLikeMoney(), so setting this changes them all; the same list travels
+// to the backend as `moneyColumns` (NotebookService).
+let moneyColumnsRegistry: ReadonlySet<string> | null = null;
+
+// Fires when the list actually changes, so what is already on screen (step
+// 4 chart and tables) can be recalculated with the new marks.
+export const moneyColumnsChanged = new Subject<void>();
+
+function sameList(a: ReadonlySet<string> | null, b: ReadonlySet<string> | null): boolean {
+  if (a === null || b === null) {
+    return a === b;
+  }
+  return a.size === b.size && [...a].every((c) => b.has(c));
+}
+
+export function setMoneyColumns(columns: readonly string[] | null): void {
+  const next = columns ? new Set(columns) : null;
+  if (sameList(moneyColumnsRegistry, next)) {
+    return;
+  }
+  moneyColumnsRegistry = next;
+  moneyColumnsChanged.next();
+}
+
+export function getMoneyColumns(): string[] | null {
+  return moneyColumnsRegistry ? [...moneyColumnsRegistry] : null;
+}
+
+// Units: "Total kilos", "Total unidades", "Horas" are not pesos. Same set as
+// chart_builder.py's _NEGATIVE_MONEY_TOKENS - keep both in sync.
+const NEGATIVE_MONEY_TOKENS = new Set([
+  'cantidad',
+  'cantidades',
+  'unidad',
+  'unidades',
+  'kilo',
+  'kilos',
+  'kg',
+  'gramo',
+  'gramos',
+  'litro',
+  'litros',
+  'hora',
+  'horas',
+  'caja',
+  'cajas',
+  'pieza',
+  'piezas',
+  'registro',
+  'registros',
+  'item',
+  'items',
+  'dia',
+  'dias',
+  'porcentaje',
+  '%',
+]);
 
 function stripAccents(text: string): string {
   return text.normalize('NFD').replace(/[̀-ͯ]/g, '');
@@ -74,6 +153,21 @@ export function looksLikeMoney(columnName: string | null | undefined): boolean {
   // backend/app/notebook/chart_builder.py's _looks_like_money() - keep both
   // in sync.
   if (!columnName) {
+    return false;
+  }
+  if (moneyColumnsRegistry) {
+    return moneyColumnsRegistry.has(columnName);
+  }
+  return looksLikeMoneyByName(columnName);
+}
+
+// The name heuristic alone, ignoring the registry (used to suggest the mark).
+export function looksLikeMoneyByName(columnName: string | null | undefined): boolean {
+  if (!columnName) {
+    return false;
+  }
+  // Percentage columns ("% del total", "Margen %") are never pesos.
+  if (columnName.includes('%')) {
     return false;
   }
   const tokens = nameTokens(columnName);

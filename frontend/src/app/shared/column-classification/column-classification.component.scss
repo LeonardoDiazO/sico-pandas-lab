@@ -239,6 +239,21 @@ select {
   }
 }
 
+.money-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-shrink: 0;
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  cursor: pointer;
+
+  input {
+    accent-color: var(--ok);
+  }
+}
+
 .agg-select {
   max-width: 30%;
   border-color: var(--ok-border) !important;
