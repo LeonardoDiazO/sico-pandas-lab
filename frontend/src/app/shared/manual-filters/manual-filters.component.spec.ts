@@ -1,3 +1,4 @@
+import { HttpErrorResponse } from '@angular/common/http';
 import { fakeAsync, TestBed, tick } from '@angular/core/testing';
 import { FormsModule } from '@angular/forms';
 import { of, throwError } from 'rxjs';
@@ -217,10 +218,12 @@ describe('ManualFiltersComponent restoring saved filters', () => {
     ],
   };
 
-  function make(saved: unknown) {
+  function make(saved: unknown, valuesFail = false) {
     const notebook = {
       columnValues: () =>
-        of({
+        valuesFail
+          ? throwError(() => new HttpErrorResponse({ status: 500, error: { message: 'La ejecución superó el límite de tiempo permitido.' } }))
+          : of({
           success: true,
           status: 200,
           message: '',
@@ -251,6 +254,13 @@ describe('ManualFiltersComponent restoring saved filters', () => {
     expect(emitted).toEqual([[{ column: 'Zona', values: ['COSTA NORTE'] }, { column: 'Total', min: 2 }]]);
     expect(rows).toEqual([{ rows: 386, total: 519 }]);
     expect(notebook.filteredCount).toHaveBeenCalledTimes(1);
+  });
+
+  it('a saved filter keeps filtering when its list of values cannot be loaded (slow server)', () => {
+    const { c, emitted } = make([{ column: 'Zona', values: ['COSTA NORTE'] }], true);
+    expect(emitted).toEqual([[{ column: 'Zona', values: ['COSTA NORTE'] }]]);
+    expect(c.chips.map((x) => x.text)).toEqual(['Zona: COSTA NORTE']);
+    expect(c.filters[0].error).toBeNull();
   });
 
   it('a damaged or foreign saved list gives no filters', () => {

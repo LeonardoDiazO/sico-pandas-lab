@@ -330,6 +330,8 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.effectiveProfile = profileWithRoles(this.excelProfile, savedRoles(this.excelProfile));
     this.fileLabel = `${saved.profile.rows.toLocaleString('es-CO')} filas · ${saved.profile.columns.length} columnas`;
     this.filtersToRestore = savedFilters(this.excelProfile);
+    // The board's first pass already uses them (not all rows, then again).
+    this.manualFilters = [...this.filtersToRestore];
     setMoneyColumns(saved.money);
     this.boardStore.resume(saved);
     this.activeStep = 4;
@@ -348,7 +350,10 @@ export class NoCodeHomeComponent implements OnDestroy {
   }
 
   onManualFilters(filters: ManualFilter[]): void {
-    this.manualFilters = filters;
+    // The same filters announced again (a restore) don't recalculate the board.
+    if (JSON.stringify(filters) !== JSON.stringify(this.manualFilters)) {
+      this.manualFilters = filters;
+    }
     this.filterChips = this.filtersPanel?.chips.map((c) => c.text) ?? [];
     if (this.excelProfile) {
       saveFilters(this.excelProfile, filters);
@@ -415,6 +420,25 @@ export class NoCodeHomeComponent implements OnDestroy {
       return 'La sesión se reinició: vuelve a subir el archivo.';
     }
     return this.manualBlockedReason;
+  }
+
+  /** PDF / image are a picture of the screen: never with pieces half-made. */
+  get boardCaptureBlockedReason(): string | null {
+    const blocked = this.boardExportBlockedReason;
+    if (blocked || !this.board) {
+      return blocked;
+    }
+    const pending = this.board.pendingCount;
+    if (pending) {
+      return pending === 1 ? 'Espera: 1 pieza se está calculando.' : `Espera: ${pending} piezas se están calculando.`;
+    }
+    const failed = this.board.failedCount;
+    if (failed) {
+      return failed === 1
+        ? '1 pieza no se pudo calcular: pulsa «Reintentar» en ella antes de descargar.'
+        : `${failed} piezas no se pudieron calcular: pulsa «Reintentar» en ellas antes de descargar.`;
+    }
+    return null;
   }
 
   async present(): Promise<void> {
@@ -493,7 +517,7 @@ export class NoCodeHomeComponent implements OnDestroy {
 
   /** PDF or PNG of the board as it is on screen, made in the browser. */
   async downloadBoardFile(kind: 'pdf' | 'imagen'): Promise<void> {
-    if (!this.board || this.boardExporting || this.boardExportBlockedReason) {
+    if (!this.board || this.boardExporting || this.boardCaptureBlockedReason) {
       return;
     }
     this.boardExporting = kind;

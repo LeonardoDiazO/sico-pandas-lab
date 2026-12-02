@@ -15,7 +15,7 @@ import {
   ViewChildren,
 } from '@angular/core';
 import { GridItemHTMLElement, GridStack, GridStackNode } from 'gridstack';
-import { Observable, Subscription } from 'rxjs';
+import { Observable, Subscription, finalize } from 'rxjs';
 
 import { ApiResponse, ChartResult, ManualFilter, TableResult } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
@@ -63,6 +63,8 @@ const NARROW_QUERY = '(max-width: 767.98px)';
 const KPI_TOP = 20;
 // Titles and notes are saved this long after the last keystroke.
 const EDIT_DEBOUNCE_MS = 300;
+// Pieces calculated at the same time (the rest wait their turn).
+export const MAX_IN_FLIGHT = 2;
 
 /**
  * The PDF/image libraries, loaded only when used (and replaceable in tests).
@@ -165,6 +167,8 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
   private gridHost: HTMLElement | null = null;
   private subs = new Map<string, Subscription>();
   private svgSubs = new Map<string, Subscription>();
+  private queue: BoardPiece[] = [];
+  private inFlight = new Set<string>();
   private storeSub: Subscription;
   private moneySub: Subscription;
   private itemsSub?: Subscription;
@@ -330,21 +334,56 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
       fresh.empty = true;
       return;
     }
-    const selection = piece.selection;
     fresh.loading = true;
-    this.subs.set(
-      piece.id,
-      this.request(piece.kind, selection).subscribe({
-        next: (res) => this.onResult(piece, res),
-        error: (err: HttpErrorResponse) => {
-          const st = this.state(piece.id);
-          st.loading = false;
-          st.error = pieceErrorMessage({
-            message: typeof err.error?.message === 'string' ? err.error.message : 'No se pudo calcular esta pieza. Revisa tu conexión.',
-          });
-        },
-      }),
-    );
+    // Queued: the server runs one notebook worker, so a board that asked for
+    // every piece at once made them all wait in line until they timed out.
+    this.queue.push(piece);
+    this.pump();
+  }
+
+  // Starts queued pieces while fewer than MAX_IN_FLIGHT are running.
+  private pump(): void {
+    while (this.inFlight.size < MAX_IN_FLIGHT && this.queue.length) {
+      const piece = this.queue.shift()!;
+      const st = this.states.get(piece.id);
+      if (!st?.loading || this.subs.has(piece.id) || !piece.selection) {
+        continue;
+      }
+      this.inFlight.add(piece.id);
+      const done = () => {
+        if (this.inFlight.delete(piece.id) && !this.destroyed) {
+          this.pump();
+        }
+      };
+      this.subs.set(
+        piece.id,
+        this.request(piece.kind, piece.selection)
+          .pipe(finalize(done))
+          .subscribe({
+            next: (res) => this.onResult(piece, res),
+            error: (err: HttpErrorResponse) => {
+              const s = this.state(piece.id);
+              s.loading = false;
+              s.error = pieceErrorMessage({
+                message:
+                  typeof err.error?.message === 'string' ? err.error.message : 'No se pudo calcular esta pieza. Revisa tu conexión.',
+              });
+            },
+          }),
+      );
+    }
+  }
+
+  /** Pieces still calculating (queued or running), and pieces that failed. */
+  get pendingCount(): number {
+    return this.pieces.filter((p) => {
+      const s = this.states.get(p.id);
+      return !!s && (s.loading || s.svgLoading);
+    }).length;
+  }
+
+  get failedCount(): number {
+    return this.pieces.filter((p) => !!this.states.get(p.id)?.error).length;
   }
 
   private request(kind: string, s: PieceSelection): Observable<ApiResponse<TableResult>> {
@@ -433,8 +472,10 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
   }
 
   private cancel(id: string): void {
-    this.subs.get(id)?.unsubscribe();
+    this.queue = this.queue.filter((p) => p.id !== id);
+    const sub = this.subs.get(id);
     this.subs.delete(id);
+    sub?.unsubscribe(); // its finalize frees the slot and starts the next one
     this.svgSubs.get(id)?.unsubscribe();
     this.svgSubs.delete(id);
   }

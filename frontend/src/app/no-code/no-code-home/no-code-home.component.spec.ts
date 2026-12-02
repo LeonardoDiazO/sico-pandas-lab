@@ -399,6 +399,22 @@ describe('NoCodeHomeComponent "Mi tablero"', () => {
     expect(c.step4Tab).toBe('build'); // nothing else changed
   });
 
+  it('PDF / imagen wait while pieces are calculating or failed (Excel does not)', async () => {
+    const { c, dataset } = make();
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    c.onPin({ kind: 'table', title: 'T', selection: SELECTION });
+    const snapshot = jasmine.createSpy('snapshot');
+    const board = { snapshot, pendingCount: 3, failedCount: 0 };
+    (c as unknown as { board: unknown }).board = board;
+    expect(c.boardCaptureBlockedReason).toBe('Espera: 3 piezas se están calculando.');
+    expect(c.boardExportBlockedReason).toBeNull();
+    await c.downloadBoardFile('pdf');
+    expect(snapshot).not.toHaveBeenCalled();
+    board.pendingCount = 0;
+    board.failedCount = 1;
+    expect(c.boardCaptureBlockedReason).toContain('1 pieza no se pudo calcular');
+  });
+
   it('PDF / imagen: an error while drawing says so', async () => {
     const { c, dataset } = make();
     dataset.registerLoad(EXCEL, 'sin-codigo');

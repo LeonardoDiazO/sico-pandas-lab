@@ -1,0 +1,177 @@
+# Guía de uso: «Sin código» en sico-pandas-lab
+
+Guía para quien quiere analizar un Excel **sin escribir código**. El ejemplo es un
+informe de cartera por edades (`cxc_rptvzd_ADMON.xls`: 519 filas, una por documento,
+con zona, cliente, vendedor, días y saldos por rango de vencimiento). Con cualquier
+otro Excel los pasos son los mismos.
+
+Dirección: <https://sico-pandas-lab-frontend.onrender.com> → pestaña **Sin código**.
+
+> La primera vez del día el servidor puede tardar hasta un minuto en despertar.
+> Si al subir el archivo no pasa nada, espera y vuelve a intentarlo.
+
+---
+
+## Los 4 pasos de un vistazo
+
+| Paso | Qué haces | Qué obtienes |
+|---|---|---|
+| 1. Sube tu archivo | Arrastras el Excel | Las columnas encontradas y un informe de calidad |
+| 2. Confirma las columnas | Revisas qué es cada columna | Las reglas con las que se resume cada una |
+| 3. Explora el tablero | Miras | Análisis automáticos con sus hallazgos |
+| 4. Análisis a mano | Filtras y armas tus tablas | Tu propio tablero, en pantalla, Excel, PDF o imagen |
+
+---
+
+## Paso 1 — Sube tu archivo
+
+1. Arrastra el Excel (`.xlsx` o `.xls`) al recuadro, o haz clic para elegirlo.
+2. Si el archivo trae títulos o filas de adorno arriba, la app encuentra sola dónde
+   empieza la tabla («Encabezado detectado en la fila 5») y te muestra las columnas.
+   Desmarca las que no necesites y pulsa **Confirmar y continuar**.
+3. Lee el recuadro **Calidad de tus datos**. Ahí verás, por ejemplo:
+   - columnas con celdas vacías (en cartera: *Representante legal*);
+   - valores negativos en *Saldo* o *Más de 90*. Suelen ser notas crédito o
+     devoluciones, y el tablero trabaja con el neto de cada grupo.
+
+Pulsa **Siguiente: confirma las columnas**.
+
+## Paso 2 — Confirma qué es cada columna
+
+Cada columna muestra su tipo (texto, número, fecha), **hasta 3 valores de ejemplo**
+(«ej.: COSTA NORTE · ZONA PACIFICA · ZONA ANDINA») y un rol sugerido:
+
+| Rol | Para qué | Ejemplo en cartera |
+|---|---|---|
+| Dimensión | Agrupar por esto | Zona, Nombre vendedor, Razon Social |
+| Métrica | Sumar o promediar | Saldo, Corriente, 1 - 30, Más de 90, Dias |
+| Fecha | Ver por mes | Fecha, F.Vencto |
+| Identificador | No agrupar (casi un valor por fila) | Documento, Detalle, Direccion |
+| Descartar | Ignorar | — |
+
+La sugerencia ya resuelve los casos más comunes:
+
+- **Días, edad y plazo se promedian**, no se suman: sumar los días de mora de 519
+  documentos no dice nada; el promedio sí.
+- **Los rangos de cartera** (*Corriente*, *1 - 30*, *31 - 60*, *61 - 90*, *Más de 90*)
+  se marcan **Es dinero** cuando el archivo ya tiene otra columna de dinero (como
+  *Saldo*). Así salen en pesos en tablas, gráficas y Excel.
+- **Dirección, detalle, descripción u observación** quedan como *Identificador*:
+  casi cada fila dice algo distinto, así que agrupar por ahí no sirve.
+
+Revisa y corrige lo que haga falta. Cuando todo esté bien, pulsa **Generar tablero**.
+
+## Paso 3 — Explora el tablero
+
+Arriba verás los indicadores (filas analizadas y el total neto de cada métrica que
+se suma). Abajo, los análisis por métrica (pestañas Saldo, Valor…), primero los de las columnas con pocos valores
+(de 2 a 30), que se leen mejor.
+
+Las notas en lenguaje llano explican lo que el tablero dejó fuera:
+
+- **«Zn repite Zona»**: dos columnas que dicen lo mismo (un código y su nombre)
+  se analizan una sola vez, con el nombre. En cartera pasa con Zn/Zona,
+  Subz/Subzona, Vd/Nombre vendedor y Codigo/Representante legal con Razon Social.
+- **«Detalle es texto libre»**: no se analiza como categoría.
+- **Fuera del ranking**: en cada tarjeta, los grupos con saldo neto cero o negativo
+  (notas crédito) y las filas sin valor salen del ranking del 80/20 para no
+  inflar los porcentajes, pero no se esconden. La tarjeta dice cuántas filas y
+  cuánto: «10 (neto ≤ 0, 8 filas): $ -13.877.499 fuera del ranking».
+
+Cada tarjeta trae su gráfica, el hallazgo y la
+tabla («3 de 9 categorías concentran el 80% del total»). Los porcentajes usan coma decimal; uno mayor que cero pero muy pequeño se
+muestra «<0,1 %».
+
+## Paso 4 — Análisis a mano
+
+### Filtrar
+
+1. Pulsa **Editar filtros** → **+ Filtrar por columna…** → elige la columna →
+   **Agregar filtro**.
+2. Marca o desmarca valores (o pon un rango para números y fechas).
+3. Arriba se actualiza el conteo: **«386 de 519 filas»** y el filtro activo
+   («Zona: COSTA NORTE»). Pulsa **Cerrar**.
+
+Los filtros se aplican a todo lo de este paso: tablas, tablero, presentación, PDF,
+imagen y Excel.
+
+**Si recargas la página (F5)**, los filtros y el tablero vuelven solos para el
+mismo archivo. Si subes otro archivo, se borran.
+
+### Armar una tabla
+
+| Campo | Qué poner |
+|---|---|
+| Filas por | La columna que va en las filas (ej.: Nombre vendedor) |
+| Columnas por (opcional) | Una segunda columna para cruzar (ej.: Subzona) |
+| Valor | La métrica (ej.: Saldo); «Ninguno» cuenta filas |
+| Cómo | Sumar, Promediar o Contar filas |
+| Mostrar | % del total y % acumulado; cuántas filas antes de agrupar en «Otros» |
+
+Pulsa **Armar análisis**.
+
+En una **tabla cruzada** (con «Columnas por»), los porcentajes se calculan solo
+sobre las filas con total mayor que cero. Las filas con neto cero o negativo y las
+filas sin valor van al final, sin porcentaje, con un aviso: «1 valor de Nombre
+vendedor con Saldo neto ≤ 0 (notas crédito, devoluciones): no entra en los %». Así,
+el % acumulado termina en 100,0 %.
+
+### Varios valores: edades de cartera
+
+Para ver la cartera por edades de cada vendedor:
+
+1. **Filas por**: Nombre vendedor. **Columnas por**: Sin columnas.
+2. **Valor**: Corriente.
+3. Pulsa **+ Agregar valor** y elige *1 - 30*. Repite con *31 - 60*, *61 - 90* y
+   *Más de 90* (máximo 6 valores).
+4. **Armar análisis**.
+
+Resultado: una columna en pesos por rango y una columna **Total general** por fila
+(solo aparece si todos los valores son dinero), con barras agrupadas. No lleva
+porcentajes: los rangos no son partes de un mismo total que tenga sentido repartir.
+
+Varios valores no se combinan con «Columnas por»: si eliges uno, el otro se
+deshabilita y la pantalla dice por qué. Si repites una columna, la app te pide
+elegir otra.
+
+### Mi tablero
+
+Debajo del resultado, **Fijar al tablero: Gráfica / Tabla** (y **Cifra total**
+cuando hay un solo valor). En la pestaña **Mi tablero**:
+
+- arrastra cada pieza por su barra de título y cámbiale el tamaño desde la esquina;
+- **Agregar nota** para escribir un comentario;
+- **Presentar** muestra el tablero a pantalla completa (Esc para salir);
+- **Descargar Excel**: hoja *Tablero* con cada pieza (mismos números, en pesos,
+  con su gráfica), hoja *Datos* con las filas filtradas y hoja *Filtros*;
+- **Descargar PDF** e **Imagen**: el tablero tal como se ve, con el encabezado
+  «386 de 519 filas · 25 columnas» y los filtros. Las tablas se ajustan al ancho
+  de su pieza; si no caben todas las filas, se mantiene la fila *Total general* y
+  se avisa «+ N filas más (ver Excel)». Mientras alguna pieza se está calculando
+  (o falló), PDF e Imagen esperan y la pantalla dice cuántas faltan.
+
+El tablero queda guardado en tu navegador (no en el servidor). En otro navegador o
+equipo empezarás de cero.
+
+---
+
+## Preguntas frecuentes
+
+**«La sesión se reinició: vuelve a subir el archivo».** El servidor se reinició
+(pasa tras un rato sin uso). Sube el mismo archivo: el tablero y los filtros vuelven.
+
+**El total de una tarjeta no coincide con el total de arriba.** Es lo esperado: el
+de arriba es el neto de todas las filas filtradas; el de la tarjeta deja fuera lo
+que está «fuera del ranking», y la tarjeta dice cuánto es.
+
+**Una columna que quería analizar no aparece en el paso 3.** Puede estar marcada
+como repetida, texto libre o con un solo valor (la nota lo dice), o se llegó al
+límite de 8 análisis. Márcala como dimensión en el paso 2 y desmarca otras, o
+analízala en el paso 4.
+
+**Un número salió sin $ (o con $ y no es dinero).** En el paso 2, marca o desmarca
+**Es dinero** en esa columna.
+
+**Una pieza dice «La ejecución superó el límite de tiempo permitido».** El servidor
+estaba despertando. Pulsa **Reintentar** en esa pieza. Las piezas se calculan de dos
+en dos para no saturarlo; con un tablero grande, la primera carga del día tarda más.

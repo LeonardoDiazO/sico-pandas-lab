@@ -223,6 +223,28 @@ describe('DashboardBoardComponent', () => {
     expect(st.money).toBeTrue();
   });
 
+  it('asks the server for at most two pieces at a time; the rest wait their turn (and count as pending)', () => {
+    for (const t of ['A', 'B', 'C', 'D']) {
+      store.add({ kind: 'chart', title: t, selection: SUMMARY });
+    }
+    const [a, b] = http.match(() => true);
+    expect(http.match(() => true).length).toBe(0);
+    expect(b).toBeDefined();
+    expect(c.pendingCount).toBe(4);
+    a.flush(ok({ valueColumn: 'Saldo', result_records: SUMMARY_RECORDS }));
+    const third = http.match(() => true);
+    expect(third.length).toBe(1); // the third one started in the freed slot
+    third[0].flush(
+      { success: false, status: 500, message: 'La ejecución superó el límite de tiempo permitido.' },
+      { status: 500, statusText: 'x' },
+    );
+    const fourth = http.match(() => true);
+    expect(fourth.length).toBe(1);
+    [b, fourth[0]].forEach((r) => r.flush(ok({ valueColumn: 'Saldo', result_records: SUMMARY_RECORDS })));
+    expect(c.pendingCount).toBe(0);
+    expect(c.failedCount).toBe(1);
+  });
+
   it('changing a filter recalculates every piece, cancelling the old requests; an error stays in its piece', () => {
     store.add({ kind: 'chart', title: 'Uno', selection: SUMMARY });
     store.add({ kind: 'table', title: 'Dos', selection: { ...SUMMARY, columnsBy: 'Zona', chart: 'agrupadas' } });

@@ -243,7 +243,7 @@
               type="button"
               class="btn-secondary"
               (click)="downloadBoardFile('pdf')"
-              [disabled]="!!boardExporting || !!boardExportBlockedReason"
+              [disabled]="!!boardExporting || !!boardCaptureBlockedReason"
             >
               {{ boardExporting === 'pdf' ? 'Preparando…' : 'Descargar PDF' }}
             </button>
@@ -251,12 +251,12 @@
               type="button"
               class="btn-secondary"
               (click)="downloadBoardFile('imagen')"
-              [disabled]="!!boardExporting || !!boardExportBlockedReason"
+              [disabled]="!!boardExporting || !!boardCaptureBlockedReason"
             >
               {{ boardExporting === 'imagen' ? 'Preparando…' : 'Imagen' }}
             </button>
-            @if (boardExportBlockedReason && boardStore.count > 0) {
-              <span class="export-reason" role="status">{{ boardExportBlockedReason }}</span>
+            @if (boardCaptureBlockedReason && boardStore.count > 0) {
+              <span class="export-reason" role="status">{{ boardCaptureBlockedReason }}</span>
             } @else if (boardExportError && !boardExporting) {
               <span class="export-reason" role="alert">{{ boardExportError }}</span>
             }

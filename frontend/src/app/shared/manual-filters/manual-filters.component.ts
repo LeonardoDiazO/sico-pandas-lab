@@ -444,11 +444,15 @@ export class ManualFiltersComponent implements OnChanges, OnDestroy {
         },
         error: (err: HttpErrorResponse) => {
           filter.loading = false;
-          filter.error = this.backendMessage(err) ?? `No se pudieron cargar los valores de «${filter.column}».`;
           if (filter.restore) {
-            filter.restore = undefined;
+            // The list didn't come (slow or sleeping server), but the saved
+            // choice is known: it keeps filtering, as a long list would.
+            filter.truncated = true;
+            this.applyRestore(filter);
             this.applyWhenLoaded();
+            return;
           }
+          filter.error = this.backendMessage(err) ?? `No se pudieron cargar los valores de «${filter.column}».`;
         },
       }),
     );
