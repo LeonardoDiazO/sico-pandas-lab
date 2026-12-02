@@ -563,6 +563,26 @@ describe('DashboardBoardComponent (rendered)', () => {
     fixture.destroy();
   });
 
+  it('the capture leaves room for the padding of the box around the table (last column whole)', () => {
+    const root = document.createElement('div');
+    root.innerHTML =
+      '<div class="piece-body" style="width:300px;height:400px;padding:0;overflow:hidden">' +
+      '<div class="piece-table"><div class="result-block" style="padding:0 15px">' +
+      '<table style="width:500px;border-collapse:collapse"><tbody><tr><td>Fila</td></tr></tbody></table>' +
+      '</div></div></div>';
+    document.body.appendChild(root);
+    try {
+      const table = root.querySelector<HTMLElement>('table')!;
+      const wrap = root.querySelector<HTMLElement>('.result-block')!;
+      const undo = fitTablesForCapture(root);
+      const innerRight = wrap.getBoundingClientRect().right - 15;
+      expect(table.getBoundingClientRect().right).toBeLessThanOrEqual(innerRight + 0.5);
+      undo();
+    } finally {
+      root.remove();
+    }
+  });
+
   it('the capture fits a wide table to its piece and says how many rows did not fit', () => {
     const root = document.createElement('div');
     root.innerHTML =

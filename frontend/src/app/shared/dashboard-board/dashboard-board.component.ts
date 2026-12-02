@@ -788,7 +788,14 @@ export function fitTablesForCapture(root: HTMLElement): () => void {
       return;
     }
     const style = getComputedStyle(body);
-    const room = body.clientWidth - parseFloat(style.paddingLeft || '0') - parseFloat(style.paddingRight || '0');
+    // The room is the inner width of the box right around the table: the
+    // table's wrapper has padding of its own (real capture: 13,6 px a side).
+    const innerWidth = (el: HTMLElement) => {
+      const s = getComputedStyle(el);
+      return el.clientWidth - parseFloat(s.paddingLeft || '0') - parseFloat(s.paddingRight || '0');
+    };
+    const parent = table.parentElement;
+    const room = Math.min(innerWidth(body), parent && parent !== body ? innerWidth(parent) : Infinity);
     const width = table.scrollWidth;
     const previousZoom = table.style.zoom;
     if (room > 0 && width > room) {
