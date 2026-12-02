@@ -447,3 +447,87 @@ describe('ManualBuilderComponent', () => {
     });
   });
 });
+
+describe('ManualBuilderComponent: "Ver las filas"', () => {
+  let http: HttpTestingController;
+  let c: ManualBuilderComponent;
+  let asked: unknown[];
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    http = TestBed.inject(HttpTestingController);
+    c = new ManualBuilderComponent(TestBed.inject(NotebookService));
+    c.profile = { variable: 'df', columns: COLUMNS };
+    c.ngOnChanges({ profile: new SimpleChange(null, c.profile, true) });
+    asked = [];
+    c.detailRequested.subscribe((r) => asked.push(r));
+  });
+
+  afterEach(() => {
+    http.verify();
+    c.ngOnDestroy();
+  });
+
+  it('a cell of the cross table asks for its row and column; the totals row and column add nothing', () => {
+    c.rowsBy = 'Vendedor';
+    c.columnsBy = 'Zona';
+    c.build();
+    http.expectOne((r) => r.url.endsWith('/pivot-table')).flush(
+      ok({
+        valueColumn: 'Saldo',
+        totalLabel: 'Total general',
+        result_records: [
+          { Vendedor: 'Ana', Norte: '$ 1', 'Otros (3)': '$ 2', 'Total general': '$ 3', '% del total': 60 },
+          { Vendedor: 'Total general', Norte: '$ 1', 'Otros (3)': '$ 4', 'Total general': '$ 5', '% del total': 100 },
+        ],
+      }),
+    );
+    c.onCellClick({ row: { Vendedor: 'Ana' }, column: 'Norte' });
+    c.onCellClick({ row: { Vendedor: 'Total general' }, column: 'Otros (3)' });
+    c.onCellClick({ row: { Vendedor: 'Ana' }, column: 'Total general' });
+    expect(asked).toEqual([
+      {
+        title: 'Vendedor = Ana · Zona = Norte',
+        groups: [
+          { column: 'Vendedor', group: 'Ana' },
+          { column: 'Zona', group: 'Norte' },
+        ],
+        valueColumn: 'Saldo',
+      },
+      {
+        title: 'Zona: Otros (3)',
+        groups: [{ column: 'Zona', group: 'Otros (3)', rest: ['Norte'] }],
+        valueColumn: 'Saldo',
+      },
+      { title: 'Vendedor = Ana', groups: [{ column: 'Vendedor', group: 'Ana' }], valueColumn: 'Saldo' },
+    ]);
+  });
+
+  it('a bar of the summary, its "Otros" (without the groups out of the ranking) and a figure card', () => {
+    c.rowsBy = 'Vendedor';
+    c.build();
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(
+      ok({
+        valueColumn: 'Saldo',
+        stdout: '1 de 2 categorías concentran el 80% del total.\nFuera del ranking: Pedro = $ -5 (neto ≤ 0; 1 fila)',
+        result_records: [
+          { Vendedor: 'Ana', Saldo: '$ 300', '% del total': 75, '% acumulado': 75, '80/20': '✓' },
+          { Vendedor: 'Otros (4)', Saldo: '$ 100', '% del total': 25, '% acumulado': 100, '80/20': '' },
+        ],
+      }),
+    );
+    c.onChartPick({ label: 'Ana', series: null });
+    c.onChartPick({ label: 'Otros (4)', series: null });
+    c.openCardRows('Ana');
+    expect((asked[0] as { groups: unknown }).groups).toEqual([{ column: 'Vendedor', group: 'Ana' }]);
+    expect((asked[1] as { groups: unknown }).groups).toEqual([
+      { column: 'Vendedor', group: 'Otros (4)', rest: ['Ana', 'Pedro'] },
+    ]);
+    expect(asked[2]).toEqual(asked[0]);
+  });
+
+  it('nothing is asked while there is no result', () => {
+    c.onChartPick({ label: 'Ana', series: null });
+    expect(asked).toEqual([]);
+  });
+});

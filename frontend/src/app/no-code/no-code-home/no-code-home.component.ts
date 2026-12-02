@@ -32,7 +32,10 @@ import {
   validSavedFilters,
 } from '../../shared/manual-filters/manual-filters.component';
 import { parseMoneyValue, setMoneyColumns } from '../../shared/money-format';
+import { localDate, readBlobMessage, saveBlob } from '../../shared/save-blob';
 import { ManualBuilderComponent } from '../../shared/manual-builder/manual-builder.component';
+import { DetailRowsDialogComponent } from '../../shared/detail-rows/detail-rows-dialog.component';
+import { DetailRequest } from '../../shared/detail-rows/group-filters';
 
 export type Step4Tab = 'build' | 'board';
 
@@ -241,6 +244,7 @@ export class NoCodeHomeComponent implements OnDestroy {
   @ViewChild(ManualFiltersComponent) private filtersPanel?: ManualFiltersComponent;
   @ViewChild(DashboardBoardComponent) private board?: DashboardBoardComponent;
   @ViewChild('boardStage') private boardStage?: ElementRef<HTMLElement>;
+  @ViewChild(DetailRowsDialogComponent) private detailDialog?: DetailRowsDialogComponent;
 
   // Step-by-step flow (user feedback: scrolling down a long page to reach the
   // next step was uncomfortable) - one step on screen at a time, moved with
@@ -470,15 +474,44 @@ export class NoCodeHomeComponent implements OnDestroy {
   onFullscreenChange(): void {
     // Esc in real full screen: the browser leaves it and the board comes back.
     if (!document.fullscreenElement && this.presenting && !this.expanded) {
+      if (this.detailDialog?.justUsed()) {
+        // That Esc was meant for the rows dialog: it closes and the
+        // presentation goes on, enlarged.
+        this.detailDialog.close();
+        this.expanded = true;
+        return;
+      }
       this.presenting = false;
     }
   }
 
   @HostListener('document:keydown.escape')
   onEscape(): void {
+    // An open rows dialog takes the Esc (it closes itself), not the presentation.
+    if (this.detailDialog?.justUsed()) {
+      return;
+    }
     if (this.expanded) {
       this.exitPresent();
     }
+  }
+
+  // --- "Ver las filas" --------------------------------------------------------
+
+  /**
+   * One dialog for every figure: step 3's cards add their groups to the
+   * dashboard's filters, step 4 (builder and board) to the panel's filters.
+   */
+  openDetail(source: 'step3' | 'step4', request: DetailRequest): void {
+    if (!this.excelProfile || !this.detailDialog) {
+      return;
+    }
+    const base: ManualFilter[] = source === 'step3' ? (this.resumen?.filtros ?? []) : this.manualFilters;
+    this.detailDialog.open({
+      title: request.title,
+      filters: [...base, ...request.groups],
+      valueColumn: request.valueColumn,
+    });
   }
 
   downloadBoardExcel(): void {
@@ -642,39 +675,17 @@ export class NoCodeHomeComponent implements OnDestroy {
       });
   }
 
-  // YYYY-MM-DD in the user's own time zone (toISOString is UTC: late in
-  // the evening in Colombia it already says tomorrow).
   private localDate(): string {
-    const d = new Date();
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    return localDate();
   }
 
+  // Shared helpers (save-blob.ts); kept as methods so a test can stub the download.
   private saveBlob(blob: Blob, fileName: string): void {
-    if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
-      return;
-    }
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = fileName;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    saveBlob(blob, fileName);
   }
 
-  // A failed blob request still carries the backend's JSON ApiResponse.
-  private async readBlobMessage(body: unknown): Promise<string | null> {
-    try {
-      if (body instanceof Blob) {
-        const parsed = JSON.parse(await body.text());
-        return typeof parsed?.message === 'string' ? parsed.message : null;
-      }
-    } catch {
-      return null;
-    }
-    return null;
+  private readBlobMessage(body: unknown): Promise<string | null> {
+    return readBlobMessage(body);
   }
 
   private onDatasetChange(state: DatasetState): void {

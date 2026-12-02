@@ -373,4 +373,48 @@ describe('ChartCanvasComponent', () => {
     const canvas = fixture.nativeElement.querySelector('canvas') as HTMLCanvasElement;
     expect(Chart.getChart(canvas)!.data.datasets[1].data).toEqual([75, 100]);
   });
+
+  it("a click picks its category; the donut's own 'Otros' carries the slices it leaves out", () => {
+    component.records = ['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((v, i) => ({ Vendedor: v, Neto: 100 - i }));
+    component.categoryKey = 'Vendedor';
+    component.valueKey = 'Neto';
+    component.view = 'dona';
+    fixture.detectChanges();
+    const picks: unknown[] = [];
+    component.barClick.subscribe((p) => picks.push(p));
+    const click = (index: number) =>
+      (component as unknown as { onChartClick: (e: unknown, els: unknown[]) => void }).onChartClick({}, [
+        { index, datasetIndex: 0 },
+      ]);
+    click(1);
+    click(5);
+    expect(picks).toEqual([
+      { label: 'B', series: null },
+      { label: 'Otros (2)', series: null, shownLabels: ['A', 'B', 'C', 'D', 'E'] },
+    ]);
+    // A click outside any bar picks nothing.
+    (component as unknown as { onChartClick: (e: unknown, els: unknown[]) => void }).onChartClick({}, []);
+    expect(picks.length).toBe(2);
+  });
+
+  it('grouped bars pick the bar under the pointer: its row and its series (column)', () => {
+    component.records = [
+      { Vendedor: 'Ana', Norte: 300, Sur: 100 },
+      { Vendedor: 'Luis', Norte: 50, Sur: 200 },
+    ];
+    component.categoryKey = 'Vendedor';
+    component.valueKey = 'Saldo';
+    component.seriesKeys = ['Norte', 'Sur'];
+    component.view = 'agrupadas';
+    fixture.detectChanges();
+    const chart = Chart.getChart(fixture.nativeElement.querySelector('canvas') as HTMLCanvasElement)!;
+    spyOn(chart, 'getElementsAtEventForMode').and.returnValue([{ index: 1, datasetIndex: 1 } as never]);
+    const picks: unknown[] = [];
+    component.barClick.subscribe((p) => picks.push(p));
+    (component as unknown as { onChartClick: (e: unknown, els: unknown[]) => void }).onChartClick(
+      { native: new MouseEvent('click') },
+      [{ index: 0, datasetIndex: 0 }],
+    );
+    expect(picks).toEqual([{ label: 'Luis', series: 'Sur' }]);
+  });
 });

@@ -2,6 +2,7 @@ import { Component, EventEmitter, Input, OnChanges, Output } from '@angular/core
 
 import { AnalysisBlock, AnalysisSummary, ColumnFilter } from '../../models/api.models';
 import { BLOCK_VIEWS, BlockView, FilterRequest } from '../analysis-block/analysis-block.component';
+import { DetailRequest } from '../detail-rows/group-filters';
 import { buildParetoRows, formatValue } from '../pareto-data';
 
 interface MetricGroup {
@@ -47,6 +48,8 @@ export class AnalysisDashboardComponent implements OnChanges {
   @Input() busy = false;
   // Cross-filter: the parent re-runs the whole catalog with these filters.
   @Output() filtersChange = new EventEmitter<ColumnFilter[]>();
+  // "Ver las filas" of a card's category (over this dashboard's filters).
+  @Output() detailRequested = new EventEmitter<DetailRequest>();
 
   readonly views = BLOCK_VIEWS;
   readonly ALL = ALL;

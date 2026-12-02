@@ -71,6 +71,18 @@ const ENTRY_ANIMATION_DURATION_MS = 700;
 const SLICE_COLORS = ['#2a78d6', '#eb6834', '#1baf7a', '#eda100', '#e87ba4'];
 const MAX_SLICES = 5;
 
+/**
+ * What a click on a bar / slice / point picked ("Ver las filas"): the
+ * category's label and, in grouped/stacked bars, the series (column) of the
+ * bar. The donut's synthetic "Otros (k)" slice carries `shownLabels`: the
+ * slices it does not include.
+ */
+export interface ChartPick {
+  label: string;
+  series: string | null;
+  shownLabels?: string[];
+}
+
 function prefersReducedMotion(): boolean {
   return typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
 }
@@ -128,6 +140,8 @@ export class ChartCanvasComponent implements AfterViewInit, OnChanges, OnDestroy
   // How many groups there are in all (the folded "Otros" hides some).
   @Input() groupCount: number | null = null;
   @Output() selectedIndexChange = new EventEmitter<number | null>();
+  // Every click that lands on a bar, slice or point (see ChartPick).
+  @Output() barClick = new EventEmitter<ChartPick>();
 
   @ViewChild('canvasEl') private canvasEl?: ElementRef<HTMLCanvasElement>;
 
@@ -248,15 +262,41 @@ export class ChartCanvasComponent implements AfterViewInit, OnChanges, OnDestroy
     });
   }
 
-  private onChartClick(_event: ChartEvent, elements: ActiveElement[]): void {
+  private onChartClick(event: ChartEvent, elements: ActiveElement[]): void {
     const hit = elements[0];
     let index: number | null = hit ? hit.index : null;
+    const pick = this.pickAt(event, hit);
     // The donut's last slice can be the synthetic "Otros" - not a real row.
     if (index !== null && this.view === 'dona' && index >= MAX_SLICES && this.rows.length > MAX_SLICES) {
       index = null;
     }
     const next = index === this.selectedIndex ? null : index;
-    this.ngZone.run(() => this.selectedIndexChange.emit(next));
+    this.ngZone.run(() => {
+      this.selectedIndexChange.emit(next);
+      if (pick) {
+        this.barClick.emit(pick);
+      }
+    });
+  }
+
+  private pickAt(event: ChartEvent, hit: ActiveElement | undefined): ChartPick | null {
+    if (this.isMultiSeries) {
+      // Grouped bars answer by index: the bar actually under the pointer.
+      const native = event.native;
+      const exact = native && this.chart ? this.chart.getElementsAtEventForMode(native, 'nearest', { intersect: true }, false)[0] : undefined;
+      const record = exact ? this.records[exact.index] : undefined;
+      const series = exact ? this.seriesKeys[exact.datasetIndex] : undefined;
+      return record && series !== undefined ? { label: String(record[this.categoryKey] ?? '(vacío)'), series } : null;
+    }
+    if (!hit) {
+      return null;
+    }
+    if (this.view === 'dona' && hit.index >= MAX_SLICES && this.rows.length > MAX_SLICES) {
+      const shown = this.rows.slice(0, MAX_SLICES).map((r) => r.label);
+      return { label: `Otros (${this.rows.length - MAX_SLICES})`, series: null, shownLabels: shown };
+    }
+    const row = this.rows[hit.index];
+    return row ? { label: row.label, series: null } : null;
   }
 
   // Fills the canvas with the surface color first so a downloaded PNG isn't

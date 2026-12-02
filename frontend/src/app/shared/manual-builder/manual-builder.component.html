@@ -188,6 +188,12 @@
                 <button
                   type="button"
                   class="btn-pin btn-pin-card"
+                  (click)="openCardRows(card.label)"
+                  [attr.aria-label]="'Ver las filas de ' + card.label"
+                >Ver filas</button>
+                <button
+                  type="button"
+                  class="btn-pin btn-pin-card"
                   (click)="pinFigure(card.label)"
                   [disabled]="!!pinBlockedReason"
                   [attr.aria-label]="'Fijar cifra de ' + card.label + ' al tablero'"
@@ -208,6 +214,7 @@
                 [view]="canvasView"
                 [seriesKeys]="seriesKeys"
                 [height]="320"
+                (barClick)="onChartPick($event)"
               ></app-chart-canvas>
             } @else if (svgLoading) {
               <p class="mb-loading" role="status"><span class="spinner" aria-hidden="true"></span> Dibujando la gráfica…</p>
@@ -217,7 +224,16 @@
           </div>
         }
 
-        <app-cell-result [result]="result" [hideChart]="true" [alignCells]="true"></app-cell-result>
+        @if (!result.error) {
+          <p class="mb-tip">Toca una barra o una cifra de la tabla para ver las filas del archivo que la forman.</p>
+        }
+        <app-cell-result
+          [result]="result"
+          [hideChart]="true"
+          [alignCells]="true"
+          [clickable]="!result.error"
+          (cellClick)="onCellClick($event)"
+        ></app-cell-result>
       }
     </div>
   }

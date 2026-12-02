@@ -12,6 +12,7 @@ import { CodeCellComponent } from './code-cell/code-cell.component';
 import { ColumnClassificationComponent } from './column-classification/column-classification.component';
 import { DashboardBoardComponent } from './dashboard-board/dashboard-board.component';
 import { DataSourcePanelComponent } from './data-source-panel/data-source-panel.component';
+import { DetailRowsDialogComponent } from './detail-rows/detail-rows-dialog.component';
 import { LoadedVariablesComponent } from './loaded-variables/loaded-variables.component';
 import { ManualBuilderComponent } from './manual-builder/manual-builder.component';
 import { ManualFiltersComponent } from './manual-filters/manual-filters.component';
@@ -36,6 +37,7 @@ import { SavedQueriesComponent } from './saved-queries/saved-queries.component';
     ManualFiltersComponent,
     ManualBuilderComponent,
     DashboardBoardComponent,
+    DetailRowsDialogComponent,
   ],
   imports: [CommonModule, FormsModule, MonacoEditorModule],
   exports: [
@@ -54,6 +56,7 @@ import { SavedQueriesComponent } from './saved-queries/saved-queries.component';
     ManualFiltersComponent,
     ManualBuilderComponent,
     DashboardBoardComponent,
+    DetailRowsDialogComponent,
     CommonModule,
     FormsModule,
   ],

@@ -5,6 +5,7 @@ import { NotebookDraftService } from '../../core/notebook-draft.service';
 
 import { AnalysisBlock, OutOfRanking } from '../../models/api.models';
 import { ChartCanvasComponent, ChartView } from '../chart-canvas/chart-canvas.component';
+import { blockRequest, DetailRequest } from '../detail-rows/group-filters';
 import { buildParetoRows, formatPct, formatValue, ParetoRow } from '../pareto-data';
 
 export type BlockView = ChartView | 'tabla';
@@ -52,6 +53,9 @@ export class AnalysisBlockComponent implements OnChanges {
   @Input() defaultView: BlockView = 'pareto';
   // "Filtrar todo el tablero por esta categoría" (cross-filter).
   @Output() filterRequested = new EventEmitter<FilterRequest>();
+  // "Ver las filas" of the selected category (never on a monthly trend: its
+  // months are read by another date parser).
+  @Output() detailRequested = new EventEmitter<DetailRequest>();
 
   @ViewChild('cardChart') private cardChart?: ChartCanvasComponent;
   @ViewChild('bigChart') private bigChart?: ChartCanvasComponent;
@@ -133,6 +137,28 @@ export class AnalysisBlockComponent implements OnChanges {
     if (this.canFilter(row)) {
       this.filterRequested.emit({ column: this.bloque.dimension, value: row.label });
     }
+  }
+
+  canOpenRows(row: ParetoRow | null): boolean {
+    return !!row && !this.isTrend;
+  }
+
+  /** The file's rows behind the category ("Otros (k)": every group it folded). */
+  openRows(row: ParetoRow): void {
+    if (!this.canOpenRows(row)) {
+      return;
+    }
+    // Only a sum has a total equal to the clicked figure (an average does not).
+    const valueColumn = (this.bloque.agg ?? 'sum') === 'sum' ? this.bloque.metrica : null;
+    this.detailRequested.emit(
+      blockRequest(
+        this.bloque.dimension,
+        row.label,
+        this.rows.map((r) => r.label),
+        this.fueraDelRanking.map((f) => f.grupo),
+        valueColumn,
+      ),
+    );
   }
 
   // "Ver el código": the exact pandas this card ran, opened in the Notebook.

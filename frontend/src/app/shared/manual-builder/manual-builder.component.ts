@@ -11,8 +11,17 @@ import {
   TableResult,
 } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
-import { ChartView } from '../chart-canvas/chart-canvas.component';
+import { TableCellClick } from '../cell-result/cell-result.component';
+import { ChartPick, ChartView } from '../chart-canvas/chart-canvas.component';
 import type { BoardPin, PieceSelection } from '../dashboard-board/board.models';
+import {
+  cellRequest,
+  chartRequest,
+  DetailContext,
+  DetailRequest,
+  kpiRequest,
+  outOfRankingLabels,
+} from '../detail-rows/group-filters';
 import { looksLikeMoney, moneyColumnsChanged } from '../money-format';
 import { ExcelProfileState } from '../no-code-chart/no-code-chart.component';
 import { AGG_OPTIONS } from '../no-code-table/no-code-table.component';
@@ -112,6 +121,8 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
   @Input() pinBlockedReason: string | null = null;
   // "Fijar al tablero": the selection on screen + what kind of piece.
   @Output() pin = new EventEmitter<BoardPin>();
+  // "Ver las filas": a bar, a table cell or a figure card was clicked.
+  @Output() detailRequested = new EventEmitter<DetailRequest>();
 
   rowsBy: string | null = null;
   columnsBy: string | null = null;
@@ -722,6 +733,53 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
         : `Suma de ${what}`;
     const by = p.columnsBy ? `${p.rows} y ${p.columnsBy}` : this.isDate(p.rows) ? `${p.rows} (por mes)` : p.rows;
     return `${how} por ${by}`;
+  }
+
+  // --- "Ver las filas" ------------------------------------------------------
+
+  /** What the table / chart on screen was armed with (null while arming). */
+  get detailContext(): DetailContext | null {
+    const p = this.shown;
+    const result = this.result;
+    if (!p || !result || result.error) {
+      return null;
+    }
+    const pivot = this.isPivot(p);
+    return {
+      rows: p.rows,
+      columnsBy: p.columnsBy,
+      valueColumn: p.valueColumn,
+      agg: p.agg,
+      values: p.values,
+      dateColumns: this.dateColumns,
+      pivot,
+      totalLabel: this.totalLabel,
+      rowLabels: this.bodyRecords.map((r) => String(r[p.rows] ?? '')),
+      columnLabels: p.columnsBy ? this.seriesKeys : [],
+      outOfRanking: pivot ? [] : outOfRankingLabels(result.stdout),
+    };
+  }
+
+  onChartPick(pick: ChartPick): void {
+    const ctx = this.detailContext;
+    if (ctx) {
+      this.detailRequested.emit(chartRequest(ctx, pick));
+    }
+  }
+
+  onCellClick(cell: TableCellClick): void {
+    const ctx = this.detailContext;
+    if (ctx) {
+      this.detailRequested.emit(cellRequest(ctx, String(cell.row[ctx.rows] ?? ''), cell.column));
+    }
+  }
+
+  /** A figure card: the rows of its group. */
+  openCardRows(label: string): void {
+    const ctx = this.detailContext;
+    if (ctx) {
+      this.detailRequested.emit(kpiRequest(ctx, label));
+    }
   }
 
   // --- "Fijar al tablero" -------------------------------------------------

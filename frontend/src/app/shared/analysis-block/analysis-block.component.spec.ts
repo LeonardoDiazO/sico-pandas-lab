@@ -96,4 +96,24 @@ describe('formatPct', () => {
     expect(formatPct(0.04)).toBe('<0,1 %');
     expect(formatPct(0)).toBe('0%');
   });
+
+  it('"Ver filas" opens a category; "Otros" opens every folded group but the ones out of the ranking', () => {
+    const c = make(foldedBlock({ fueraDelRanking: [{ grupo: '(vacío)', valor: '$ 5', motivo: 'sin valor en la columna' }] }));
+    const asked: unknown[] = [];
+    c.detailRequested.subscribe((r) => asked.push(r));
+    c.openRows(c.rows[0]);
+    c.openRows(c.rows[10]);
+    expect(asked[0]).toEqual({ title: 'Cliente = C0', groups: [{ column: 'Cliente', group: 'C0' }], valueColumn: 'Saldo' });
+    const rest = (asked[1] as { groups: { rest: string[] }[] }).groups[0].rest;
+    expect(rest.length).toBe(11);
+    expect(rest).toContain('(vacío)');
+    expect(rest).not.toContain('Otros (80)');
+    // Counting: no sum. A monthly trend never opens rows.
+    const count = make(foldedBlock({ agg: 'count' }));
+    count.detailRequested.subscribe((r) => asked.push(r));
+    count.openRows(count.rows[0]);
+    expect((asked[2] as { valueColumn: unknown }).valueColumn).toBeNull();
+    const trend = make(foldedBlock({ tipo: 'tendencia' }));
+    expect(trend.canOpenRows(trend.rows[0])).toBeFalse();
+  });
 });

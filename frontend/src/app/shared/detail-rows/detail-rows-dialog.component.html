@@ -1,0 +1,82 @@
+<dialog
+  #dialogEl
+  class="detail-dialog"
+  (close)="onClosed()"
+  (click)="onDialogClick($event)"
+  [attr.aria-labelledby]="uid + '-title'"
+  [attr.aria-describedby]="uid + '-summary'"
+>
+  @if (current) {
+    <div class="dlg">
+      <header class="dlg-head">
+        <div class="dlg-titles">
+          <p class="dlg-kicker">Filas detrás de la cifra</p>
+          <h2 [id]="uid + '-title'">{{ current.title }}</h2>
+          <p class="dlg-summary tabular-nums" [id]="uid + '-summary'" aria-live="polite">
+            @if (loading) {
+              <span class="spinner" aria-hidden="true"></span> Buscando las filas…
+            } @else if (result) {
+              <strong>{{ rowsText }}</strong>
+              @if (totalText) {
+                · <strong>{{ totalText }}</strong>
+              }
+            }
+          </p>
+        </div>
+        <button type="button" class="icon-btn" (click)="close()" title="Cerrar (Esc)" aria-label="Cerrar">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+        </button>
+      </header>
+
+      <div class="dlg-body">
+        @if (error) {
+          <div class="dlg-error" role="alert">
+            <p>{{ error }}</p>
+            <button type="button" class="btn-secondary" (click)="retry()">Reintentar</button>
+          </div>
+        } @else if (result && rowCount === 0) {
+          <p class="dlg-empty">Ninguna fila del archivo forma esta cifra con los filtros de ahora.</p>
+        } @else if (result) {
+          @if (cutNotice) {
+            <p class="dlg-cut">{{ cutNotice }}</p>
+          }
+          @for (note of result.notes ?? []; track $index) {
+            <p class="dlg-cut">{{ note }}</p>
+          }
+          <div class="table-scroll" tabindex="0" [attr.aria-label]="'Filas de ' + current.title">
+            <table class="rows-table">
+              <thead>
+                <tr>
+                  @for (col of columns; track col) {
+                    <th scope="col">{{ col }}</th>
+                  }
+                </tr>
+              </thead>
+              <tbody>
+                @for (row of records; track $index) {
+                  <tr>
+                    @for (col of columns; track col) {
+                      <td [class.num]="isNumber(row[col])">{{ formatCell(row[col], col) }}</td>
+                    }
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </div>
+
+      @if (result && rowCount > 0) {
+        <footer class="dlg-foot">
+          @if (exportError && !exporting) {
+            <span class="export-reason" role="alert">{{ exportError }}</span>
+          }
+          <button type="button" class="btn-export" (click)="downloadExcel()" [disabled]="exporting">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4-4m4 4 4-4M5 19h14" /></svg>
+            {{ exporting ? 'Preparando…' : exportError ? 'Reintentar descarga' : 'Descargar estas filas en Excel' }}
+          </button>
+        </footer>
+      }
+    </div>
+  }
+</dialog>

@@ -1921,3 +1921,90 @@ def test_auto_analysis_summary_when_the_filtered_count_fails(client, monkeypatch
     ).get_json()["data"]["resumen"]
     assert filtered["totales"] is None
     assert filtered["filas"] is None  # never the file's rows under "con los filtros"
+
+
+# --- Ver las filas detrás de una cifra (13.1) --------------------------------
+
+
+def test_detail_rows_returns_count_sum_and_rows_of_a_group(client):
+    _upload_styled(client)
+    pivot = client.post(
+        "/api/notebook/pivot-table",
+        json={"variable": "df", "rows": ["Cliente"], "valueColumn": "Total", "agg": "sum",
+              "filters": [{"column": "Kilos", "min": 2}], "moneyColumns": ["Total"]},
+    ).get_json()["data"]
+    assert pivot["error"] is None
+    body = client.post(
+        "/api/notebook/detail-rows",
+        json={"variable": "df", "valueColumn": "Total",
+              "filters": [{"column": "Kilos", "min": 2}, {"column": "Cliente", "group": "C0"}]},
+    ).get_json()
+    data = body["data"]
+    assert data["error"] is None
+    assert (data["rows"], data["total"]) == (2, 12)  # C0 rows with Kilos >= 2: Kilos 5 and 9
+    assert data["sum"] == 5000.5 + 9000.5
+    assert data["shown"] == 2 and {r["Cliente"] for r in data["records"]} == {"C0"}
+    assert data["maxRows"] == 100
+    assert "result_html" not in data
+
+
+def test_detail_rows_rest_and_month_groups(client):
+    _upload_styled(client)
+    rest = client.post(
+        "/api/notebook/detail-rows",
+        json={"variable": "df", "filters": [{"column": "Cliente", "group": "Otros (2)", "rest": ["C0", "C1"]}]},
+    ).get_json()["data"]
+    assert rest["rows"] == 6 and rest["sum"] is None  # no value column: no sum
+    month = client.post(
+        "/api/notebook/detail-rows",
+        json={"variable": "df", "valueColumn": "Kilos",
+              "filters": [{"column": "Fecha", "group": "2026-02", "month": True}]},
+    ).get_json()["data"]
+    assert month["rows"] == 4 and month["sum"] == 2 + 5 + 8 + 11
+
+
+def test_detail_rows_rejects_bad_filters_and_value_column(client):
+    _upload_styled(client)
+    bad = client.post(
+        "/api/notebook/detail-rows", json={"variable": "df", "filters": [{"column": "Cliente", "group": 1}]}
+    )
+    assert bad.status_code == 400
+    bad_value = client.post("/api/notebook/detail-rows", json={"variable": "df", "valueColumn": 3})
+    assert bad_value.status_code == 400
+    no_variable = client.post("/api/notebook/detail-rows", json={"filters": []})
+    assert no_variable.status_code == 400
+    # A column that is not in the file: 200 with the error inside, the dialog shows it.
+    missing = client.post(
+        "/api/notebook/detail-rows", json={"variable": "df", "filters": [{"column": "NoExiste", "group": "x"}]}
+    ).get_json()["data"]
+    assert missing["error"] is not None and missing["rows"] is None
+    # A value column that is not there: the rows, without a sum.
+    no_sum = client.post(
+        "/api/notebook/detail-rows",
+        json={"variable": "df", "valueColumn": "NoExiste", "filters": [{"column": "Cliente", "group": "C0"}]},
+    ).get_json()["data"]
+    assert no_sum["error"] is None and no_sum["rows"] > 0 and no_sum["sum"] is None
+
+
+def test_export_excel_with_group_filter_lists_the_group(client):
+    from openpyxl import load_workbook
+
+    _upload_styled(client)
+    response = client.post(
+        "/api/notebook/export-excel",
+        json={
+            "variable": "df",
+            "filters": [
+                {"column": "Kilos", "min": 2},
+                {"column": "Cliente", "group": "C0"},
+                {"column": "Fecha", "group": "2026-02", "month": True},
+            ],
+            "moneyColumns": ["Total"],
+        },
+    )
+    assert response.status_code == 200
+    wb = load_workbook(io.BytesIO(response.data))
+    assert wb.sheetnames == ["Datos", "Filtros"]
+    assert wb["Datos"].max_row == 1 + 1  # C0 in February with Kilos >= 2: one row (Kilos 5)
+    filtros = [row[0].value for row in wb["Filtros"].iter_rows()]
+    assert "Cliente = C0" in filtros and "Fecha: 2026-02" in filtros

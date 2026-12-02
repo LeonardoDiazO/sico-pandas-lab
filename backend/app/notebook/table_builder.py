@@ -134,7 +134,9 @@ _DATE_PARSER_LINES = [
 
 
 def filter_kind(f):
-    """'values' | 'range' | 'date' for a filter dict."""
+    """'group' | 'values' | 'range' | 'date' for a filter dict."""
+    if "group" in f:
+        return "group"
     if "values" in f:
         return "values"
     if "from" in f or "to" in f:
@@ -153,6 +155,13 @@ def normalize_filters(filters):
       one limit is enough, min > max is swapped. Nulls are left out.
     - {"column", "from"?: "YYYY-MM-DD", "to"?: "YYYY-MM-DD"} - date range,
       inclusive of the whole "to" day; unparseable dates are left out.
+    - {"column", "group": str, "month"?: bool, "rest"?: [str]} - the rows
+      behind one figure of a table or chart ("Ver las filas"): the row's
+      key is built like the cross table builds it (_clave(_norm(v)), or the
+      month "YYYY-MM" / "(sin fecha)" when `month`). Without `rest` the key
+      must be `group` (a blank group is "(vacío)"); with `rest` ("Otros
+      (12)", "Antes de ...") the key must NOT be any of `rest` - the keys
+      the table showed - and `group` is only the label it describes.
 
     Returns the canonical list, or raises ValueError. None -> [].
     """
@@ -169,7 +178,21 @@ def normalize_filters(filters):
         column = f.get("column")
         if not isinstance(column, str) or not column.strip():
             raise ValueError("filter column missing")
-        if "values" in f:
+        if "group" in f:
+            group = f.get("group")
+            if not isinstance(group, str):
+                raise ValueError("group must be a string")
+            month = f.get("month", False)
+            if not isinstance(month, bool):
+                raise ValueError("month must be a boolean")
+            canonical = {"column": column, "group": group, "month": month}
+            if f.get("rest") is not None:
+                rest = f.get("rest")
+                if not isinstance(rest, list) or not all(isinstance(v, str) for v in rest):
+                    raise ValueError("rest must be a list of strings")
+                canonical["rest"] = list(rest)
+            result.append(canonical)
+        elif "values" in f:
             values = f.get("values")
             if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
                 raise ValueError("values must be a list of strings")
@@ -216,6 +239,11 @@ def normalize_filters(filters):
 def describe_filter(f):
     """One plain-language line per filter (code header, Excel "Filtros" sheet)."""
     kind = filter_kind(f)
+    if kind == "group":
+        label = f["group"] if f["group"].strip() else (NO_DATE_LABEL if f.get("month") else EMPTY_GROUP_LABEL)
+        if "rest" in f or f.get("month"):
+            return f"{f['column']}: {label}"
+        return f"{f['column']} = {label}"
     if kind == "values":
         verb = "excepto" if f.get("exclude") else "="
         shown = ", ".join(str(v) for v in f["values"][:20])
@@ -238,6 +266,67 @@ def describe_filter(f):
     return f"{f['column']} hasta {fmt(hi)}"
 
 
+def _group_keys(label, month=False):
+    """The keys a (non-blank) table label stands for: the label itself, its
+    integral-float form ("3.0" -> "3", how the tables print numbers) and,
+    for a label the cross table renamed with DATA_SUFFIX ("Total general
+    (dato)"), the real value it renamed."""
+    keys = [label]
+    normalized = _normalize_filter_value(label)
+    if normalized != label:
+        keys.append(normalized)
+    if not month and label.endswith(DATA_SUFFIX) and len(label) > len(DATA_SUFFIX):
+        keys.append(label[: -len(DATA_SUFFIX)])
+    return keys
+
+
+def _group_condition(label, month):
+    """Boolean expression (over _g_clave / _g_blanco) for the rows of one
+    label. Keys are each cell's _norm text, so a summary (raw values) and a
+    cross table (_clave) both find their rows: a blank label is the cells
+    with only spaces (the summary's own group; "(sin fecha)" on a month
+    axis), and "(vacío)" is the nulls plus those blank cells (the cross
+    table folds them together)."""
+    if month:
+        keys = [NO_DATE_LABEL] if not label.strip() else _group_keys(label, True)
+        return f"_g_clave.isin({keys!r})"
+    if not label.strip():
+        return "_g_blanco"
+    cond = f"_g_clave.isin({_group_keys(label)!r})"
+    if label == EMPTY_GROUP_LABEL:
+        cond = f"({cond} | _g_blanco)"
+    return cond
+
+
+def _group_lines(groups):
+    """Code lines that keep, in `_filtrado`, the rows behind one figure
+    (group filters, see normalize_filters). Every key is computed over the
+    same rows (after the other filters, like the table itself): the date
+    parser reads a column as a whole, so a subset could read it otherwise."""
+    lines = ["_g_ok = pd.Series(True, index=_filtrado.index)"]
+    for f in groups:
+        column = f["column"]
+        month = bool(f.get("month"))
+        if month:
+            lines.append(
+                f"_g_clave = _a_fecha(_filtrado[{column!r}]).dt.strftime('%Y-%m').fillna({NO_DATE_LABEL!r})"
+            )
+        else:
+            lines += [
+                f"_g_clave = _filtrado[{column!r}].map(_norm)",
+                "_g_blanco = _g_clave.str.strip().eq('')",
+            ]
+        if "rest" in f:
+            labels = list(dict.fromkeys(f["rest"]))
+            if labels:
+                shown = " | ".join(_group_condition(label, month) for label in labels)
+                lines.append(f"_g_ok = _g_ok & ~({shown})")
+        else:
+            lines.append(f"_g_ok = _g_ok & {_group_condition(f['group'], month)}")
+    lines.append("_filtrado = _filtrado[_g_ok]")
+    return lines
+
+
 def _filter_lines(variable, filters):
     """Code lines that narrow `variable` down per filter (AND across
     filters, Excel-style), one step per filter so each is independently
@@ -257,13 +346,16 @@ def _filter_lines(variable, filters):
     if not filters:
         return [], variable
     filters = normalize_filters(filters)
+    groups = [f for f in filters if filter_kind(f) == "group"]
     lines = [_NORMALIZER_LINE]
-    if any(filter_kind(f) == "date" for f in filters):
+    if any(filter_kind(f) == "date" for f in filters) or any(f.get("month") for f in groups):
         lines += _DATE_PARSER_LINES
     lines.append(f"_filtrado = {variable}")
     for f in filters:
         column = f["column"]
         kind = filter_kind(f)
+        if kind == "group":
+            continue
         if kind == "values":
             values = [_normalize_filter_value(v) for v in f["values"]]
             negate = "~" if f.get("exclude") else ""
@@ -289,6 +381,9 @@ def _filter_lines(variable, filters):
                 "if _sin_fecha:",
                 f"    print(str(_sin_fecha) + ' filas con fecha no reconocible en ' + {column!r} + ' quedaron fuera del filtro.')",
             ]
+    # The figure's own groups go last, over the rows the table used.
+    if groups:
+        lines += _group_lines(groups)
     return lines, "_filtrado"
 
 
@@ -297,6 +392,35 @@ def build_filtered_count_code(variable, filters):
     "FILAS=<filtradas>/<total>" (plus any date-filter notes)."""
     filter_lines, source = _filter_lines(variable, filters or [])
     return "\n".join(filter_lines + [f"print('FILAS=' + str(len({source})) + '/' + str(len({variable})))"])
+
+
+# "Ver las filas": how many rows the dialog lists (the Excel brings them all).
+DETAIL_MAX_ROWS = 100
+
+
+def build_detail_rows_code(variable, filters, value_column=None):
+    """The rows behind one figure ("Ver las filas"): the filters (with the
+    figure's group filters) applied, then "FILAS=<rows>/<total>", the sum
+    of `value_column` as "SUMA=<float>" (only when that column holds
+    numbers - never for a text column), and the first DETAIL_MAX_ROWS rows
+    as the cell's value. Nothing is left in the session."""
+    filter_lines, source = _filter_lines(variable, filters or [])
+    lines = filter_lines + [
+        f"print('FILAS=' + str(len({source})) + '/' + str(len({variable})))",
+    ]
+    if value_column:
+        lines += [
+            f"if {value_column!r} in {source}.columns:",
+            f"    _det_num = {source}[{value_column!r}]",
+            "    if pd.api.types.is_numeric_dtype(_det_num) and not pd.api.types.is_bool_dtype(_det_num):",
+            "        print('SUMA=' + repr(float(_det_num.sum())))",
+        ]
+    lines += [
+        f"_detalle = {source}.head({DETAIL_MAX_ROWS}).reset_index(drop=True)",
+        scratch_cleanup_line(PIVOT_SCRATCH + ("_det_num",)),
+        "globals().pop('_detalle')",
+    ]
+    return "\n".join(lines)
 
 
 def build_column_range_code(variable, column, kind):
@@ -855,7 +979,7 @@ PIVOT_SCRATCH = (
     "_pv", "_pv_val", "_pv_f", "_pv_c", "_orden_f", "_orden_c", "_reales", "_sin", "_viejos",
     "_etq", "_otros", "_gran", "_cuerpo", "_vista", "_c", "_clave", "_norm", "_sin_tz",
     "_a_fecha", "_a_fecha_crudo", "_filtrado", "_f_num", "_f_fecha", "_sin_fecha",
-    "_tot_f", "_fuera_f", "_base", "_ok", "_neg",
+    "_tot_f", "_fuera_f", "_base", "_ok", "_neg", "_g_ok", "_g_clave", "_g_blanco",
 )
 # Blank keys become "(vacío)" (like the summary); a key equal to one of
 # `_res` gets DATA_SUFFIX so it never collides with the table's own labels.

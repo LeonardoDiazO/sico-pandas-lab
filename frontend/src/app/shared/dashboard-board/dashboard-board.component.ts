@@ -4,11 +4,13 @@ import {
   ChangeDetectorRef,
   Component,
   ElementRef,
+  EventEmitter,
   HostListener,
   Input,
   NgZone,
   OnChanges,
   OnDestroy,
+  Output,
   QueryList,
   SimpleChanges,
   ViewChild,
@@ -19,7 +21,16 @@ import { Observable, Subscription, finalize } from 'rxjs';
 
 import { ApiResponse, ChartResult, ManualFilter, TableResult } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
-import { ChartView } from '../chart-canvas/chart-canvas.component';
+import { TableCellClick } from '../cell-result/cell-result.component';
+import { ChartPick, ChartView } from '../chart-canvas/chart-canvas.component';
+import {
+  cellRequest,
+  chartRequest,
+  DetailContext,
+  DetailRequest,
+  kpiRequest,
+  outOfRankingLabels,
+} from '../detail-rows/group-filters';
 import { moneyColumnsChanged } from '../money-format';
 import { BoardStoreService } from './board-store.service';
 import {
@@ -146,6 +157,9 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
   @Input() presenting = false;
   @Input() fileLabel: string | null = null;
   @Input() filterChips: string[] = [];
+  // "Ver las filas": a bar, a table cell or a figure was clicked (never
+  // while the board is being captured to PDF / image).
+  @Output() detailRequested = new EventEmitter<DetailRequest>();
 
   @ViewChildren('gsItem') private gsItems?: QueryList<ElementRef<HTMLElement>>;
 
@@ -495,6 +509,53 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
       return 280;
     }
     return Math.max(120, p.h * this.cellHeight + (p.h - 1) * CELL_MARGIN - PIECE_CHROME);
+  }
+
+  // --- "Ver las filas" --------------------------------------------------------
+
+  /** What a piece's table / chart / figure was calculated with (null while it isn't ready). */
+  detailContext(piece: BoardPiece): DetailContext | null {
+    const s = piece.selection;
+    const result = this.states.get(piece.id)?.result ?? null;
+    if (!s || !result || result.error) {
+      return null;
+    }
+    const pivot = usesPivot(piece.kind, s);
+    return {
+      rows: s.rows,
+      columnsBy: piece.kind === 'kpi' ? null : s.columnsBy,
+      valueColumn: s.valueColumn,
+      agg: s.agg,
+      values: s.values ?? null,
+      dateColumns: s.dateColumns,
+      pivot,
+      totalLabel: result.totalLabel ?? 'Total general',
+      rowLabels: bodyRecords(piece.kind, s, result).map((r) => String(r[s.rows] ?? '')),
+      columnLabels: s.columnsBy ? seriesKeys(s, result) : [],
+      outOfRanking: pivot ? [] : outOfRankingLabels(result.stdout),
+    };
+  }
+
+  private emitDetail(piece: BoardPiece, build: (ctx: DetailContext) => DetailRequest): void {
+    if (this.capturing) {
+      return;
+    }
+    const ctx = this.detailContext(piece);
+    if (ctx) {
+      this.detailRequested.emit(build(ctx));
+    }
+  }
+
+  onChartPick(piece: BoardPiece, pick: ChartPick): void {
+    this.emitDetail(piece, (ctx) => chartRequest(ctx, pick));
+  }
+
+  onCellClick(piece: BoardPiece, cell: TableCellClick): void {
+    this.emitDetail(piece, (ctx) => cellRequest(ctx, String(cell.row[ctx.rows] ?? ''), cell.column));
+  }
+
+  onKpiClick(piece: BoardPiece): void {
+    this.emitDetail(piece, (ctx) => kpiRequest(ctx, piece.selection?.group ?? null));
   }
 
   // --- presenting ----------------------------------------------------------

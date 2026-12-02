@@ -140,7 +140,16 @@
         <p class="piece-status">Sin datos con estos filtros</p>
       } @else if (st.result) {
         @if (p.kind === 'kpi') {
-          <p class="kpi-value tabular-nums">
+          <p
+            class="kpi-value tabular-nums"
+            [class.is-clickable]="!capturing"
+            role="button"
+            [attr.tabindex]="capturing ? null : 0"
+            [attr.aria-label]="'Ver las filas de ' + p.title"
+            (click)="onKpiClick(p)"
+            (keydown.enter)="onKpiClick(p)"
+            (keydown.space)="onKpiClick(p); $event.preventDefault()"
+          >
             @if (st.money) {
               {{ st.kpi | currency: 'COP' : 'symbol-narrow' : '1.0-0' }}
             } @else {
@@ -156,6 +165,7 @@
               [view]="st.view"
               [seriesKeys]="st.series"
               [height]="chartHeight(p)"
+              (barClick)="onChartPick(p, $event)"
             ></app-chart-canvas>
           } @else if (st.svgLoading) {
             <p class="piece-status" role="status"><span class="spinner" aria-hidden="true"></span> Dibujando…</p>
@@ -164,7 +174,14 @@
           }
         } @else {
           <div class="piece-table">
-            <app-cell-result [result]="st.result" [hideChart]="true" [alignCells]="true" [fill]="true"></app-cell-result>
+            <app-cell-result
+              [result]="st.result"
+              [hideChart]="true"
+              [alignCells]="true"
+              [fill]="true"
+              [clickable]="!capturing"
+              (cellClick)="onCellClick(p, $event)"
+            ></app-cell-result>
           </div>
         }
       }

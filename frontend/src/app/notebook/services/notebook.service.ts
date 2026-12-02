@@ -15,6 +15,7 @@ import {
   ColumnFilter,
   ColumnRange,
   ColumnValuesResult,
+  DetailRowsResult,
   ExcelExportRequest,
   FilteredCount,
   HealthResult,
@@ -156,6 +157,20 @@ export class NotebookService {
     return this.http.post<ApiResponse<FilteredCount>>(`${this.base}/api/notebook/filtered-count`, {
       variable,
       filters,
+    });
+  }
+
+  // "Ver las filas" of a figure: the filters plus its group filters; the
+  // sum of `valueColumn` and the first 100 rows.
+  detailRows(
+    variable: string,
+    filters: ManualFilter[],
+    valueColumn: string | null,
+  ): Observable<ApiResponse<DetailRowsResult>> {
+    return this.http.post<ApiResponse<DetailRowsResult>>(`${this.base}/api/notebook/detail-rows`, {
+      variable,
+      filters,
+      ...(valueColumn ? { valueColumn } : {}),
     });
   }
 

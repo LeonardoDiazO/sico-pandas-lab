@@ -157,7 +157,7 @@
         }
         <div class="grid">
           @for (bloque of group.bloques; track bloque.titulo) {
-            <app-analysis-block [bloque]="bloque" [defaultView]="globalView" (filterRequested)="onFilterRequested($event)"></app-analysis-block>
+            <app-analysis-block [bloque]="bloque" [defaultView]="globalView" (filterRequested)="onFilterRequested($event)" (detailRequested)="detailRequested.emit($event)"></app-analysis-block>
           }
         </div>
       </section>

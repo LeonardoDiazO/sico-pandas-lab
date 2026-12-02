@@ -12,3 +12,19 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-endurecer-seguridad-analisis-y-aprendizaje.md`
   summary: backend/app/convatec/routes.py sigue leyendo X-Session-Id del cliente con fallback "anonymous"; migrarlo a app/utils/session.py si se reactiva Convatec.
   evidence: Revisión pasada 2 #32; el blueprint está desconectado en app/__init__.py y la spec prohíbe tocar Convatec.
+
+- source_spec: `epic-13-contadora/stories/13-1-ver-las-filas-detras-de-una-cifra.md`
+  summary: test_export_excel_plain_file_uses_fallback_style falla (el encabezado de «Datos» no lleva _FALLBACK_HEADER_FILL en un archivo sin estilo).
+  evidence: falla igual en 1b2a76d (anterior a 13-1), corrido solo y en worktree limpio; excel_export.py no cambió en 13-1.
+
+- source_spec: `epic-13-contadora/stories/13-1-ver-las-filas-detras-de-una-cifra.md`
+  summary: «Ver las filas» no se alcanza con teclado en celdas de tabla ni en barras (solo cifras fijadas y el botón del paso 3).
+  evidence: cell-result con Enter/Espacio sigue abriendo la tabla completa; el canvas no tiene ruta de teclado (medium, accesibilidad).
+
+- source_spec: `epic-13-contadora/stories/13-1-ver-las-filas-detras-de-una-cifra.md`
+  summary: En «Armar análisis», si se cambian los filtros sin volver a armar, «Ver filas» usaría los filtros nuevos y no los de la cifra en pantalla (sin verificar).
+  evidence: openDetail('step4') usa manualFilters del momento; falta comprobar si el constructor deja el resultado viejo visible tras cambiar filtros (medium si ocurre).
+
+- source_spec: `epic-13-contadora/stories/13-1-ver-las-filas-detras-de-una-cifra.md`
+  summary: test_chart_builder (heatmap) falla en local con «'DataFrame' object has no attribute 'map'».
+  evidence: chart_builder.py no cambió en 13-1; DataFrame.map existe desde pandas 2.1 y el Python local tiene una versión anterior (revisar requirements vs entorno local).

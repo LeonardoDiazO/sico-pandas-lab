@@ -153,6 +153,39 @@ cuando hay un solo valor). En la pestaña **Mi tablero**:
 El tablero queda guardado en tu navegador (no en el servidor). En otro navegador o
 equipo empezarás de cero.
 
+### Ver las filas de una cifra
+
+Para mostrar qué documentos forman un número («$ 152 M COSTA NORTE»):
+
+- **En «Armar análisis» y en Mi tablero**: toca una **barra** de la gráfica, una
+  **cifra** de la tabla o una **cifra fijada**. En el paso 3, selecciona una barra o
+  una fila de la tarjeta y pulsa **Ver filas**.
+- Se abre una ventana con las filas del archivo que forman esa cifra, **con los
+  filtros activos**: cuántas son y, si la cifra es una **suma**, su total al peso,
+  que es el mismo número que tocaste. Si la cifra es un promedio o un conteo,
+  la ventana muestra las filas sin total (sumarlas no daría ese número); si tocas un
+  %, el total es el de esa fila, en pesos. Si son más de 100, se muestran las primeras 100 y la ventana dice «Se
+  muestran 100 de 5.000; el Excel trae todas».
+- **Descargar estas filas en Excel**: hoja *Datos* con todas esas filas y hoja
+  *Filtros* con los filtros y el grupo («Zona = COSTA NORTE», «Vendedor: Otros (12)»,
+  «Fecha: 2026-03»).
+
+Qué filas trae cada cosa que tocas:
+
+| Tocas | Filas |
+|---|---|
+| Una categoría (COSTA NORTE) | Las de esa categoría |
+| **Otros (12)** o **Antes de …** | Todo lo que la tabla no muestra aparte |
+| **(vacío)** o **(sin fecha)** | Las que no tienen valor, o no tienen una fecha que se pueda leer |
+| Una celda de la tabla cruzada | Las de esa fila **y** esa columna |
+| La fila o la columna **Total general** | Sin esa condición (la columna Total general de un vendedor trae todas sus filas) |
+| Una cifra total fijada | Todas las filas filtradas |
+
+Al contar filas («Contar filas») la ventana muestra cuántas son, sin total. Las
+tarjetas de tendencia por mes del paso 3 y las notas no abren filas. Con
+**Presentar**, la ventana se abre encima y **Esc** la cierra sin salir de la
+presentación.
+
 ---
 
 ## Preguntas frecuentes

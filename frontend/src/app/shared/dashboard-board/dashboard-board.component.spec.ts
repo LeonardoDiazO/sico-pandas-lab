@@ -223,6 +223,29 @@ describe('DashboardBoardComponent', () => {
     expect(st.money).toBeTrue();
   });
 
+  it('"Ver las filas": a bar, a cell and a figure ask for their rows; never while capturing', () => {
+    const asked: unknown[] = [];
+    c.detailRequested.subscribe((r) => asked.push(r));
+    const chart = store.add({ kind: 'chart', title: 'Saldo', selection: SUMMARY })!;
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok({ valueColumn: 'Saldo', result_records: SUMMARY_RECORDS }));
+    const total = store.add({ kind: 'kpi', title: 'Total', selection: { ...SUMMARY, group: null } })!;
+    http.expectOne((r) => r.url.endsWith('/pivot-table')).flush(
+      ok({ valueColumn: 'Saldo', totalLabel: 'Total general', result_records: [{ Vendedor: 'Total general', 'Total general': 400 }] }),
+    );
+    c.onChartPick(chart, { label: 'Luis', series: null });
+    c.onCellClick(chart, { row: { Vendedor: 'Ana' }, column: '% del total' });
+    c.onKpiClick(total);
+    expect(asked).toEqual([
+      { title: 'Vendedor = Luis', groups: [{ column: 'Vendedor', group: 'Luis' }], valueColumn: 'Saldo' },
+      { title: 'Vendedor = Ana', groups: [{ column: 'Vendedor', group: 'Ana' }], valueColumn: 'Saldo' },
+      { title: 'Todas las filas filtradas', groups: [], valueColumn: 'Saldo' },
+    ]);
+    c.capturing = true;
+    c.onChartPick(chart, { label: 'Ana', series: null });
+    c.onKpiClick(total);
+    expect(asked.length).toBe(3);
+  });
+
   it('asks the server for at most two pieces at a time; the rest wait their turn (and count as pending)', () => {
     for (const t of ['A', 'B', 'C', 'D']) {
       store.add({ kind: 'chart', title: t, selection: SUMMARY });

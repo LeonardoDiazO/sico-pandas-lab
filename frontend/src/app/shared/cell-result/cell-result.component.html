@@ -20,10 +20,11 @@
     @if (safeHtml) {
       <div
         class="expandable table-wrap"
+        [class.is-clickable]="clickable"
         role="button"
         tabindex="0"
-        title="Ver tabla completa"
-        (click)="expand('table')"
+        [title]="clickable ? 'Toca una cifra para ver sus filas' : 'Ver tabla completa'"
+        (click)="onTableClick($event)"
         (keydown.enter)="expand('table')"
         (keydown.space)="expand('table'); $event.preventDefault()"
       >
@@ -57,7 +58,7 @@
       <div class="lightbox" [class.is-table]="expanded === 'table'" [class.is-aligned]="alignCells" (click)="$event.stopPropagation()">
         <button type="button" class="lightbox-close" (click)="close()" title="Cerrar (Esc)">✕</button>
         @if (expanded === 'table' && safeHtml) {
-          <div class="lightbox-table" [innerHTML]="safeHtml"></div>
+          <div class="lightbox-table" [class.is-clickable]="clickable" (click)="onLightboxTableClick($event)" [innerHTML]="safeHtml"></div>
         }
         @if (expanded === 'chart' && safeChartSvg) {
           <div class="lightbox-chart" [innerHTML]="safeChartSvg"></div>

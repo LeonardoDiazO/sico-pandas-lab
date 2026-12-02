@@ -503,6 +503,44 @@ describe('NoCodeHomeComponent "Mi tablero"', () => {
     expect(c.presenting).toBeFalse();
   });
 
+  it("\"Ver las filas\": one dialog; step 4 adds the groups to the panel's filters, step 3 to the dashboard's", () => {
+    const { c, dataset } = make();
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    const open = jasmine.createSpy('open');
+    (c as unknown as { detailDialog: unknown }).detailDialog = { open, isOpen: false, justUsed: () => false };
+    c.manualFilters = [{ column: 'a', values: ['x'] }];
+    c.resumen = { filtros: [{ column: 'a', values: ['y'] }] } as never;
+    const req = { title: 'a = z', groups: [{ column: 'a', group: 'z' }], valueColumn: 'Saldo' };
+    c.openDetail('step4', req);
+    c.openDetail('step3', req);
+    expect(open.calls.argsFor(0)[0]).toEqual({
+      title: 'a = z',
+      filters: [{ column: 'a', values: ['x'] }, { column: 'a', group: 'z' }],
+      valueColumn: 'Saldo',
+    });
+    expect(open.calls.argsFor(1)[0].filters).toEqual([{ column: 'a', values: ['y'] }, { column: 'a', group: 'z' }]);
+  });
+
+  it('presenting, the Esc that closes the rows dialog does not end the presentation', async () => {
+    const { c, dataset } = make();
+    dataset.registerLoad(EXCEL, 'sin-codigo');
+    c.onPin({ kind: 'table', title: 'T', selection: SELECTION });
+    const stage = document.createElement('div');
+    (stage as unknown as { requestFullscreen: unknown }).requestFullscreen = () => Promise.resolve();
+    (c as unknown as { boardStage: unknown }).boardStage = { nativeElement: stage };
+    const close = jasmine.createSpy('close');
+    (c as unknown as { detailDialog: unknown }).detailDialog = { isOpen: true, justUsed: () => true, close };
+    await c.present();
+    c.onEscape();
+    expect(c.presenting).toBeTrue();
+    // Real full screen: the browser leaves it on that Esc - the dialog closes
+    // and the presentation goes on, enlarged.
+    c.onFullscreenChange();
+    expect(close).toHaveBeenCalled();
+    expect(c.presenting).toBeTrue();
+    expect(c.expanded).toBeTrue();
+  });
+
   it('a new file cancels a board download in flight and its late error', () => {
     const { c, dataset } = make();
     dataset.registerLoad(EXCEL, 'sin-codigo');

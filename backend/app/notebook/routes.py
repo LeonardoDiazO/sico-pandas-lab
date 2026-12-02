@@ -6,6 +6,7 @@ WorkerManager stored on the Flask app.
 """
 import datetime
 import io
+import math
 
 from flask import Blueprint, current_app, request, send_file
 
@@ -39,6 +40,7 @@ from app.notebook.table_builder import (
     AGG_LABELS,
     AGGREGATIONS,
     COUNT_COLUMN,
+    DETAIL_MAX_ROWS,
     MARGIN_LABEL,
     MAX_FILTER_VALUES,
     NOTICE_PREFIX,
@@ -50,6 +52,7 @@ from app.notebook.table_builder import (
     _top_n_lines,
     build_column_range_code,
     build_column_values_code,
+    build_detail_rows_code,
     build_filtered_count_code,
     build_pivot_code,
     build_sort_code,
@@ -384,10 +387,12 @@ def _valid_columns_list(columns):
 
 
 def _valid_filters_list(filters):
-    """`filters` must be a list of filters in one of the three shapes
+    """`filters` must be a list of filters in one of the shapes
     table_builder.normalize_filters() accepts: {"column", "values",
     "exclude"?} (category, Story 8.4), {"column", "min"?, "max"?} (numeric
-    range) or {"column", "from"?, "to"?} (date range). An empty `values`
+    range), {"column", "from"?, "to"?} (date range) or {"column", "group",
+    "month"?, "rest"?} (the rows behind one figure, "Ver las filas" - sent
+    by /detail-rows and its Excel; harmless anywhere else). An empty `values`
     list is valid (means "nothing matches this filter", same as unchecking
     every box in Excel's own filter dropdown) - only the SHAPES are
     validated here, not that the column actually exists in the DataFrame
@@ -1032,6 +1037,58 @@ def filtered_count():
         return api_response(message="No se pudieron contar las filas.", success=False, status=502)
     return api_response(
         data={"rows": rows, "total": total, "notes": notes, "error": None}, message="Filas contadas."
+    )
+
+
+@notebook_bp.post("/detail-rows")
+def detail_rows():
+    """The "Ver las filas" dialog of a figure: the rows of the file behind one bar,
+    cell or category - the active filters plus the figure's group filters
+    ({"column", "group", "month"?, "rest"?}) - how many they are, the sum
+    of `valueColumn` to the peso (only when it holds numbers) and the first
+    DETAIL_MAX_ROWS rows. The Excel of the same filters brings them all."""
+    payload = request.get_json(silent=True) or {}
+    variable = payload.get("variable")
+    filters = payload.get("filters")
+    if filters is None:
+        filters = []
+    value_column = payload.get("valueColumn") or None
+    if not isinstance(variable, str) or not variable.strip():
+        return api_response(message="Falta la variable del DataFrame.", success=False, status=400)
+    if not _valid_filters_list(filters):
+        return api_response(message="Los filtros no son válidos.", success=False, status=400)
+    if value_column is not None and not isinstance(value_column, str):
+        return api_response(message="La columna de valor no es válida.", success=False, status=400)
+
+    result = _manager().execute(_session_id(), build_detail_rows_code(variable, filters, value_column))
+    if result.get("error"):
+        return api_response(
+            data={"rows": None, "total": None, "sum": None, "records": [], "notes": [], "error": result["error"]},
+            message="No se pudieron traer las filas.",
+        )
+    marker, _rest = _pop_marker(result, "FILAS=")
+    total_sum, notes = _pop_marker(result, "SUMA=")
+    try:
+        rows, total = (int(x) for x in (marker or "").split("/"))
+        value_sum = float(total_sum) if total_sum is not None else None
+    except ValueError:
+        return api_response(message="No se pudieron traer las filas.", success=False, status=502)
+    if value_sum is not None and not math.isfinite(value_sum):  # NaN/inf never reach JSON
+        value_sum = None
+    records = result.get("result_records") or []
+    return api_response(
+        data={
+            "rows": rows,
+            "total": total,
+            "sum": value_sum,
+            "valueColumn": value_column,
+            "records": records,
+            "shown": len(records),
+            "maxRows": DETAIL_MAX_ROWS,
+            "notes": notes,
+            "error": None,
+        },
+        message="Filas listas.",
     )
 
 

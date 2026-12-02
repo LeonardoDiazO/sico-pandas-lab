@@ -306,7 +306,34 @@ export interface DateRangeFilter {
   to?: string | null;
 }
 
-export type ManualFilter = ColumnFilter | RangeFilter | DateRangeFilter;
+// "Ver las filas" of a figure: the rows behind one bar, cell or category,
+// keyed exactly like the table keys them. Without `rest` the key must be
+// `group` ("" is the "(vacío)" bucket); with `rest` ("Otros (12)", "Antes
+// de ...") the key must NOT be any of `rest` (the keys the table showed) and
+// `group` is only the label. `month`: the key is the month "YYYY-MM" (or
+// "(sin fecha)"). Never saved with the panel's filters.
+export interface GroupFilter {
+  column: string;
+  group: string;
+  month?: boolean;
+  rest?: string[];
+}
+
+export type ManualFilter = ColumnFilter | RangeFilter | DateRangeFilter | GroupFilter;
+
+// POST /detail-rows: how many rows, their sum to the peso (null when there
+// is no value column or it holds no numbers) and the first `maxRows`.
+export interface DetailRowsResult {
+  rows: number | null;
+  total: number | null;
+  sum: number | null;
+  valueColumn?: string | null;
+  records: Record<string, unknown>[];
+  shown?: number;
+  maxRows?: number;
+  notes: string[];
+  error: CellError | null;
+}
 
 export interface ColumnValuesResult extends TableResult {
   totalValues?: number;

@@ -148,6 +148,7 @@
         [resumen]="resumen"
         [busy]="generatingAnalysis"
         (filtersChange)="onFiltersChange($event)"
+        (detailRequested)="openDetail('step3', $event)"
       ></app-analysis-dashboard>
     </section>
 
@@ -201,6 +202,7 @@
           [blockedReason]="manualBlockedReason"
           [pinBlockedReason]="pinBlockedReason"
           (pin)="onPin($event)"
+          (detailRequested)="openDetail('step4', $event)"
         ></app-manual-builder>
         <div class="export-bar">
           <div class="export-text">
@@ -273,12 +275,16 @@
               [presenting]="presenting"
               [fileLabel]="boardFileLabel"
               [filterChips]="filterChips"
+              (detailRequested)="openDetail('step4', $event)"
             ></app-dashboard-board>
           </div>
         </div>
       }
     </section>
   </div>
+
+  <!-- "Ver las filas" of any figure (steps 3 and 4): one dialog, on top of everything. -->
+  <app-detail-rows-dialog [variable]="excelProfile?.variable ?? null"></app-detail-rows-dialog>
 
   <!-- Always-visible navigation: no scrolling to find the next step. -->
   <footer class="wizard-nav">

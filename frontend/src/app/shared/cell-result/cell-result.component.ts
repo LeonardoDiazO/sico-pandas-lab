@@ -1,9 +1,15 @@
-import { Component, HostListener, Input } from '@angular/core';
+import { Component, EventEmitter, HostListener, Input, Output } from '@angular/core';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 
 import { CellResult } from '../../models/api.models';
 
 type ExpandedView = 'table' | 'chart' | null;
+
+/** A value cell of the table: its record (result_records) and its column header. */
+export interface TableCellClick {
+  row: Record<string, unknown>;
+  column: string;
+}
 
 // A cell that reads as a number ("$ 1.234.567", "-$ 1.234", "-12,5", "46,3 %")
 // or is empty/missing ("", "NaN", "NaT", "None").
@@ -40,6 +46,10 @@ export class CellResultComponent {
   // A board piece: the table takes the piece's height (no 420px cap and no
   // scroll of its own - the piece is the only scrolling box).
   @Input() fill = false;
+  // "Ver las filas": a click on a value cell emits `cellClick` (row labels
+  // and headers are ignored) instead of opening the full table.
+  @Input() clickable = false;
+  @Output() cellClick = new EventEmitter<TableCellClick>();
 
   expanded: ExpandedView = null;
 
@@ -83,6 +93,54 @@ export class CellResultComponent {
   // width/height constraints.
   expand(view: ExpandedView): void {
     this.expanded = view;
+  }
+
+  /**
+   * Click delegation over the table pandas rendered (innerHTML): the cell's
+   * row in <tbody> is its record, the header above it is its column. Only
+   * <td> cells count - the row label is a <th>, like every header.
+   */
+  onTableClick(event: MouseEvent): void {
+    const hit = this.clickable ? this.cellAt(event.target) : null;
+    if (hit) {
+      event.stopPropagation();
+      this.cellClick.emit(hit);
+      return;
+    }
+    // Anywhere else (a header, a row label): the full table, as always.
+    this.expand('table');
+  }
+
+  /** The full-size table: a value cell opens its rows too. */
+  onLightboxTableClick(event: MouseEvent): void {
+    const hit = this.clickable ? this.cellAt(event.target) : null;
+    if (hit) {
+      this.cellClick.emit(hit);
+    }
+  }
+
+  private cellAt(target: EventTarget | null): TableCellClick | null {
+    const cell = target instanceof Element ? target.closest('td') : null;
+    const row = cell?.parentElement;
+    const body = row?.parentElement;
+    const table = body?.closest('table');
+    if (!cell || !row || !body || body.tagName !== 'TBODY' || !table) {
+      return null;
+    }
+    const rowIndex = Array.from(body.children).indexOf(row);
+    const record = this.result?.result_records?.[rowIndex];
+    const headRows = table.tHead?.rows;
+    const header = headRows?.length ? headRows[headRows.length - 1].cells[(cell as HTMLTableCellElement).cellIndex] : null;
+    // The record's own key wins (exact text); the header only when the cells
+    // and the keys do not line up. A blank header (index-name row) never counts.
+    const keys = Object.keys(record ?? {});
+    const index = (cell as HTMLTableCellElement).cellIndex;
+    const headerText = header?.textContent?.trim() || null;
+    const column = (row as HTMLTableRowElement).cells.length === keys.length ? keys[index] : (headerText ?? keys[index]);
+    if (!record || !column) {
+      return null;
+    }
+    return { row: record, column };
   }
 
   close(): void {

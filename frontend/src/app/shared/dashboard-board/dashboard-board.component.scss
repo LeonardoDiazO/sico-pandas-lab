@@ -205,6 +205,22 @@
   font-size: 28px;
   font-weight: 700;
   color: var(--brand-ink);
+
+  // "Ver las filas" of the figure.
+  &.is-clickable {
+    cursor: pointer;
+    border-radius: var(--radius-sm);
+
+    &:hover {
+      text-decoration: underline;
+      text-underline-offset: 4px;
+    }
+
+    &:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+  }
 }
 
 .note-input {

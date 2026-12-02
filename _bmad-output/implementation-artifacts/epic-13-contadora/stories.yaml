@@ -1,0 +1,37 @@
+# Épica 13 — «Sin código» para la contadora (benchmark contra Excel, Power BI,
+# Looker Studio, Metabase, Tableau, Fathom; 2026-12-02). Usuario: contadora de
+# SICO que analiza cartera/ventas/gastos y presenta a colegas. Orden = prioridad.
+# Cada historia se implementa, revisa, prueba por archivo y sube a master antes
+# de la siguiente; prueba en Render con cxc_rptvzd_ADMON.xls; actualizar
+# GUIA_SIN_CODIGO.md.
+# REGLA DEL USUARIO (2026-12-02): todo debe servir para CUALQUIER Excel, de forma
+# dinámica (columnas, nombres y tipos que no conocemos de antemano). Nada se
+# programa para cxc_rptvzd_ADMON.xls: ese archivo es solo un caso de prueba. Cada
+# historia se prueba con al menos 2 archivos distintos (p. ej. cxc_rptvzd_ADMON.xls,
+# est_proveedorvdart_admon.xls, reporteExogena2025.xlsx) y con columnas sin
+# nombres «conocidos». Las plantillas (13-7) son atajos opcionales sobre un
+# motor genérico, nunca un requisito para analizar.
+- id: "13-1"
+  title: Ver las filas detrás de una cifra
+  description: Clic en una barra, celda o cifra (tablero automático, constructor y Mi tablero) abre las filas del archivo que forman ese número, con los filtros activos, su total al peso y botón para exportarlas a Excel. Como el doble clic de Excel en una tabla dinámica.
+- id: "13-2"
+  title: Cuadre visible al peso
+  description: En cada tarjeta, tabla y en el resumen, una línea que cuadra «Total del archivo = lo mostrado + fuera del ranking (neto ≤ 0) + otros + sin valor», con filas, al peso. Corregir el redondeo de 1 peso de la tarjeta de Subzona ($ 427.576.950 frente al neto $ 427.576.949).
+- id: "13-3"
+  title: Formato condicional en las tablas
+  description: Barras de datos, semáforo por umbral y escala de color en las tablas del constructor y del tablero, sin aplicarlo a filas/columnas de total; se conserva en el Excel exportado (formato condicional nativo) y en PDF/imagen.
+- id: "13-4"
+  title: Comparar dos cortes del mismo reporte
+  description: Subir un segundo archivo del mismo reporte (o elegir dos fechas de corte) y ver por dimensión el valor de cada corte, la diferencia, el % y una flecha de sube/baja, con filas que entran o salen.
+- id: "13-5"
+  title: Explicar este cambio
+  description: Sobre una diferencia entre cortes, ordenar qué dimensiones y valores la explican (contribución al cambio), calculado con reglas en pandas, sin IA, con advertencia de que describe y no da causas.
+- id: "13-6"
+  title: Columnas calculadas guiadas
+  description: Crear columnas nuevas con fórmulas guiadas (resta, suma, división, % de, días desde una fecha), con vista previa, rol sugerido y uso en filtros, constructor, tablero y Excel.
+- id: "13-7"
+  title: Plantillas por tipo de reporte
+  description: Detectar o elegir el tipo de reporte (cartera por edades, ventas, gastos) para asignar roles y armar un tablero listo, y un comentario guiado por variación (qué pasó / por qué / qué se hará) que sale en Presentar, PDF y Excel.
+- id: "13-8"
+  title: Compartir el tablero
+  description: Guardar el tablero (piezas, filtros, roles, comentarios) en un archivo reabrible y/o un enlace, para que un colega lo abra con el mismo archivo de datos y vea lo mismo.

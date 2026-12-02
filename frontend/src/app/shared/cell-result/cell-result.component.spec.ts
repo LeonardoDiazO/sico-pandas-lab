@@ -31,3 +31,67 @@ describe('CellResultComponent', () => {
     expect(c.safeHtml).not.toBe(first);
   });
 });
+
+describe('CellResultComponent: "Ver las filas" (clickable)', () => {
+  const HTML =
+    '<table class="dataframe"><thead><tr><th>Vendedor</th><th>N</th><th>Total general</th></tr></thead>' +
+    '<tbody><tr><th>Ana</th><td>$ 10</td><td>$ 30</td></tr><tr><th>Total general</th><td>$ 15</td><td>$ 45</td></tr></tbody></table>';
+  const RECORDS = [
+    { Vendedor: 'Ana', N: '$ 10', 'Total general': '$ 30' },
+    { Vendedor: 'Total general', N: '$ 15', 'Total general': '$ 45' },
+  ];
+
+  function render(clickable: boolean) {
+    TestBed.configureTestingModule({ declarations: [CellResultComponent] });
+    const fixture = TestBed.createComponent(CellResultComponent);
+    fixture.componentInstance.result = { result_html: HTML, result_records: RECORDS } as never;
+    fixture.componentInstance.clickable = clickable;
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  it('a value cell emits its record and column header; headers and row labels open the full table', () => {
+    const fixture = render(true);
+    const c = fixture.componentInstance;
+    const clicks: unknown[] = [];
+    c.cellClick.subscribe((v) => clicks.push(v));
+    const cells = fixture.nativeElement.querySelectorAll('tbody td') as NodeListOf<HTMLElement>;
+    cells[3].click(); // Total general row x Total general column
+    cells[0].click(); // Ana x N
+    expect(clicks).toEqual([
+      { row: RECORDS[1], column: 'Total general' },
+      { row: RECORDS[0], column: 'N' },
+    ]);
+    expect(c.expanded).toBeNull();
+    (fixture.nativeElement.querySelector('tbody th') as HTMLElement).click();
+    expect(clicks.length).toBe(2);
+    expect(c.expanded).toBe('table');
+  });
+
+  it('a two-row header (index name below) and padded names: the record key wins', () => {
+    TestBed.configureTestingModule({ declarations: [CellResultComponent] });
+    const fixture = TestBed.createComponent(CellResultComponent);
+    fixture.componentInstance.result = {
+      result_html:
+        '<table class="dataframe"><thead><tr><th></th><th> Norte </th></tr><tr><th>Vendedor</th><th></th></tr></thead>' +
+        '<tbody><tr><th>Ana</th><td>$ 10</td></tr></tbody></table>',
+      result_records: [{ Vendedor: 'Ana', 'Norte ': '$ 10' }],
+    } as never;
+    fixture.componentInstance.clickable = true;
+    fixture.detectChanges();
+    const clicks: unknown[] = [];
+    fixture.componentInstance.cellClick.subscribe((v) => clicks.push(v));
+    (fixture.nativeElement.querySelector('tbody td') as HTMLElement).click();
+    expect(clicks).toEqual([{ row: { Vendedor: 'Ana', 'Norte ': '$ 10' }, column: 'Norte ' }]);
+  });
+
+  it('without `clickable` a click opens the full table, as before', () => {
+    const fixture = render(false);
+    const c = fixture.componentInstance;
+    const clicks: unknown[] = [];
+    c.cellClick.subscribe((v) => clicks.push(v));
+    (fixture.nativeElement.querySelector('tbody td') as HTMLElement).click();
+    expect(clicks).toEqual([]);
+    expect(c.expanded).toBe('table');
+  });
+});

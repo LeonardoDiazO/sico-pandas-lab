@@ -121,6 +121,9 @@
           @if (canFilter(row)) {
             <button type="button" class="filter-btn" (click)="requestFilter(row)">Filtrar todo el tablero por esta categoría</button>
           }
+          @if (canOpenRows(row)) {
+            <button type="button" class="filter-btn rows-btn" (click)="openRows(row)">Ver filas</button>
+          }
           <button type="button" class="link-btn" (click)="select(null)">Quitar selección</button>
         </div>
       } @else if (isTrend) {

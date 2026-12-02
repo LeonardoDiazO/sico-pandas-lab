@@ -1493,3 +1493,155 @@ def test_pivot_date_rows_leave_blank_dates_and_negative_months_out_of_the_percen
     assert "% acumulado" not in pv.columns
     assert NOTICE_PREFIX + "1 valor de Fecha con Saldo neto ≤ 0" in result["stdout"]
     assert NOTICE_PREFIX + "Las filas sin Fecha (sin fecha) no entran en los %." in result["stdout"]
+
+
+# --- Ver las filas detrás de una cifra (13.1): filtro «grupo» ---------------
+
+from app.notebook.table_builder import DETAIL_MAX_ROWS, build_detail_rows_code  # noqa: E402
+
+
+def _detail(df, filters, value=None):
+    """(rows, total, sum or None, records) of build_detail_rows_code."""
+    code = build_detail_rows_code("df", filters, value)
+    _assert_valid_python(code)
+    result, ns = _run_cell(code, df)
+    assert not [n for n in PIVOT_SCRATCH + ("_det_num", "_detalle") if n in ns], "helpers left in the session"
+    lines = result["stdout"].splitlines()
+    rows, total = (int(x) for x in next(l for l in lines if l.startswith("FILAS="))[6:].split("/"))
+    suma = next((float(l[5:]) for l in lines if l.startswith("SUMA=")), None)
+    return rows, total, suma, result["result_records"]
+
+
+def _zonas():
+    return _pd.DataFrame(
+        {
+            "Vendedor": ["A", "A", "B", "B", "C", None, "  ", "D", "E", "A"],
+            "Subzona": ["N", "S", "N", "S", "N", "N", "S", None, "N", "N"],
+            "Zona": ["COSTA NORTE"] * 5 + ["CENTRO"] * 5,
+            "Saldo": [10.5, 20.0, 30.25, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0],
+            "Fecha": ["2026-03-01", "2026-03-20", "2026-04-02", "basura", None,
+                      "2026-01-10", "2026-02-11", "2026-03-05", "2026-04-30", "2026-04-01"],
+        }
+    )
+
+
+def test_group_filter_is_validated_and_described():
+    canonical = normalize_filters([
+        {"column": "Zona", "group": "COSTA NORTE"},
+        {"column": "Vendedor", "group": "Otros (12)", "rest": ["A", "B"]},
+        {"column": "Fecha", "group": "2026-03", "month": True},
+    ])
+    assert canonical[0] == {"column": "Zona", "group": "COSTA NORTE", "month": False}
+    assert canonical[1]["rest"] == ["A", "B"]
+    assert [describe_filter(f) for f in canonical] == [
+        "Zona = COSTA NORTE", "Vendedor: Otros (12)", "Fecha: 2026-03",
+    ]
+    assert describe_filter({"column": "Zona", "group": "", "month": False}) == "Zona = (vacío)"
+    for bad in (
+        {"column": "Zona", "group": 3},
+        {"column": "Zona", "group": "A", "month": "sí"},
+        {"column": "Zona", "group": "A", "rest": "A"},
+        {"column": "Zona", "group": "A", "rest": [1]},
+    ):
+        with pytest.raises(ValueError):
+            normalize_filters([bad])
+
+
+def test_group_filter_rows_and_sum_match_the_pivot_cell_with_other_filters():
+    df = _zonas()
+    filters = [{"column": "Zona", "values": ["COSTA NORTE"]}]
+    _result, ns = _pivot(df, ["Vendedor"], "Subzona", "Saldo", "sum", filters=filters)
+    pv = ns["_pv"]
+    rows, total, suma, records = _detail(df, filters + [{"column": "Vendedor", "group": "B"}], "Saldo")
+    assert (rows, total) == (2, 10)
+    assert suma == pv.loc["B", MARGIN_LABEL] == 70.25
+    assert {r["Vendedor"] for r in records} == {"B"}
+    # Cross cell: Vendedor A x Subzona N (only A rows of COSTA NORTE in N)
+    rows, _t, suma, _r = _detail(
+        df, filters + [{"column": "Vendedor", "group": "A"}, {"column": "Subzona", "group": "N"}], "Saldo"
+    )
+    assert rows == 1 and suma == pv.loc["A", "N"] == 10.5
+    # "Total general" column of A: no Subzona condition -> every A row
+    rows, _t, suma, _r = _detail(df, filters + [{"column": "Vendedor", "group": "A"}], "Saldo")
+    assert suma == pv.loc["A", MARGIN_LABEL] == 30.5
+
+
+def test_group_filter_rest_opens_everything_not_shown():
+    df = _cartera(60)
+    _result, ns = _pivot(df, ["Vendedor"], None, "Saldo", "sum")
+    pv = ns["_pv"]
+    shown = [k for k in pv.index if k not in (MARGIN_LABEL,) and not k.startswith("Otros (")]
+    otros = next(k for k in pv.index if k.startswith("Otros ("))
+    rows, _t, suma, _r = _detail(df, [{"column": "Vendedor", "group": otros, "rest": shown}], "Saldo")
+    assert suma == pytest.approx(pv.loc[otros, MARGIN_LABEL])
+    assert rows == int((~df["Vendedor"].isin(shown)).sum())
+
+
+def test_group_filter_blank_and_month_keys():
+    df = _zonas()
+    # None and "  " are both the "(vacío)" bucket, like the cross table.
+    _result, ns = _pivot(df, ["Vendedor"], None, "Saldo", "sum")
+    rows, _t, suma, _r = _detail(df, [{"column": "Vendedor", "group": "(vacío)"}], "Saldo")
+    assert rows == 2 and suma == ns["_pv"].loc["(vacío)", MARGIN_LABEL] == 130.0
+    # A blank label is only the cells with spaces (the summary's own group).
+    rows_blank, _t, suma_blank, _r = _detail(df, [{"column": "Vendedor", "group": "  "}], "Saldo")
+    assert (rows_blank, suma_blank) == (1, 70.0)
+    # Month keys: same parser and same rows as the table's month axis.
+    _result, ns = _pivot(df, ["Fecha"], None, "Saldo", "sum", date_columns=["Fecha"])
+    pv = ns["_pv"]
+    for key in ("2026-03", "2026-04", "(sin fecha)"):
+        _rows, _t, suma, _r = _detail(df, [{"column": "Fecha", "group": key, "month": True}], "Saldo")
+        assert suma == pytest.approx(pv.loc[key, MARGIN_LABEL]), key
+
+
+def test_group_filter_month_rest_is_antes_de():
+    df = _cartera(200)
+    _result, ns = _pivot(df, ["Fecha"], None, "Saldo", "sum", date_columns=["Fecha"])
+    pv = ns["_pv"]
+    antes = pv.index[0]
+    shown = [k for k in pv.index[1:] if k != MARGIN_LABEL]
+    _rows, _t, suma, _r = _detail(
+        df, [{"column": "Fecha", "group": antes, "month": True, "rest": shown}], "Saldo"
+    )
+    assert suma == pytest.approx(pv.loc[antes, MARGIN_LABEL])
+
+
+def test_group_filter_matches_every_row_of_a_summary_table():
+    # Summary tables (builder without "Columnas por", step 3 cards) group the
+    # raw values: a "  " group of its own, nulls out of the ranking.
+    df = _zonas()
+    result, _ns = _run_cell(build_summary_code("df", ["Vendedor"], "Saldo"), df)
+    shown = {str(r["Vendedor"]): r["Saldo"] for r in result["result_records"] if r["Vendedor"] != "Total"}
+    assert "  " in shown
+    for label, value in shown.items():
+        if isinstance(value, (int, float)):
+            _rows, _t, suma, _r = _detail(df, [{"column": "Vendedor", "group": label}], "Saldo")
+            assert suma == pytest.approx(value), label
+
+
+def test_detail_rows_sum_only_for_numeric_columns():
+    df = _pd.DataFrame({"Z": ["a", "a"], "Codigo": ["12", "x"], "Flag": [True, False], "V": [1.0, float("inf")]})
+    for column in ("Codigo", "Flag"):
+        assert _detail(df, [{"column": "Z", "group": "a"}], column)[2] is None
+
+
+def test_group_filter_renamed_label_and_numbers_as_text():
+    df = _pd.DataFrame({"Zona": ["Total general", "B", 3.0], "Saldo": [5.0, 7.0, 1.0]})
+    rows, _t, suma, _r = _detail(df, [{"column": "Zona", "group": "Total general (dato)"}], "Saldo")
+    assert rows == 1 and suma == 5.0
+    rows, _t, suma, _r = _detail(df, [{"column": "Zona", "group": "3.0"}], "Saldo")
+    assert rows == 1 and suma == 1.0
+    # A text cell "3.0" is still found by its own label.
+    df = _pd.DataFrame({"Zona": ["3.0", "B"], "Saldo": [2.0, 7.0]})
+    assert _detail(df, [{"column": "Zona", "group": "3.0"}], "Saldo")[:1] == (1,)
+
+
+def test_detail_rows_quoted_columns_text_value_and_cap():
+    name = "Cliente's \"ñ\""
+    df = _pd.DataFrame({name: ["x'y"] * 150 + ["z"] * 5, "Texto": ["a"] * 155, "Valor": [1.0] * 155})
+    rows, total, suma, records = _detail(df, [{"column": name, "group": "x'y"}], "Valor")
+    assert (rows, total, suma) == (150, 155, 150.0)
+    assert len(records) == DETAIL_MAX_ROWS == 100
+    # A text column has no sum; no value column either.
+    assert _detail(df, [{"column": name, "group": "z"}], "Texto")[2] is None
+    assert _detail(df, [], None)[:3] == (155, 155, None)
