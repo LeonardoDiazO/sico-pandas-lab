@@ -1286,7 +1286,7 @@ describe('NoCodeHomeComponent guardar y abrir el tablero (13-8)', () => {
 
   it('«Guardar tablero» needs a piece and says why; then downloads tablero-AAAA-MM-DD.json without rows', async () => {
     const { c } = make();
-    expect(c.saveBoardBlockedReason).toBe('Fija alguna pieza para poder guardar el tablero.');
+    expect(c.saveBoardBlockedReason).toBe('Agrega alguna pieza para poder guardar el tablero.');
     const text = await colleagueFile();
     const file = JSON.parse(text);
     expect(file.formato).toBe('sico-pandas-lab-tablero');

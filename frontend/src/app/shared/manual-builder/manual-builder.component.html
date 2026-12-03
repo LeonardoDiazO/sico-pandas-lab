@@ -112,6 +112,8 @@
         </select>
       </fieldset>
 
+      <details class="mb-chart" [open]="chart !== 'auto'">
+        <summary>Gráfica: @for (opt of chartOptions; track opt.value) { @if (opt.value === chart) { {{ opt.label }} } } <span class="mb-chart-optional">· cambiar (opcional)</span></summary>
       <label class="field">
         <span class="field-label">Gráfica</span>
         <select name="chart" [(ngModel)]="chart" (ngModelChange)="onChartChange()">
@@ -137,6 +139,7 @@
           </select>
         </label>
       }
+      </details>
 
       <div class="mb-actions">
         <button type="submit" class="btn-build" [disabled]="loading || !!buildBlockedReason">
@@ -157,15 +160,17 @@
         <p class="mb-error" role="alert">{{ requestError }}</p>
       } @else if (result && shown) {
         <h5 class="mb-result-title">{{ resultTitle }}</h5>
-        <div class="mb-pin" role="group" aria-label="Fijar al tablero">
-          <span class="mb-pin-label">Fijar al tablero:</span>
-          <button type="button" class="btn-pin" (click)="pinAs('chart')" [disabled]="!!pinBlockedReason">Gráfica</button>
-          <button type="button" class="btn-pin" (click)="pinAs('table')" [disabled]="!!pinBlockedReason">Tabla</button>
+        <div class="mb-pin" role="group" aria-label="Agregar a Mi tablero">
+          <span class="mb-pin-label">Agregar a Mi tablero:</span>
+          <button type="button" class="btn-pin" (click)="pinAs('chart')" [disabled]="!!pinBlockedReason"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>la gráfica</button>
+          <button type="button" class="btn-pin" (click)="pinAs('table')" [disabled]="!!pinBlockedReason"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>la tabla</button>
           @if (!shown.values) {
-            <button type="button" class="btn-pin" (click)="pinFigure(null)" [disabled]="!!pinBlockedReason">Cifra total</button>
+            <button type="button" class="btn-pin" (click)="pinFigure(null)" [disabled]="!!pinBlockedReason"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>la cifra total</button>
           }
           @if (pinBlockedReason) {
             <span class="mb-reason" role="status">{{ pinBlockedReason }}</span>
+          } @else {
+            <span class="mb-pin-hint">Junta varias en la pestaña «Mi tablero» para presentarlas o bajarlas en PDF.</span>
           }
         </div>
         @for (notice of notices; track notice) {
@@ -187,7 +192,7 @@
                 <div class="card-pct tabular-nums">{{ formatPct(card.pct) }} del total</div>
                 <button
                   type="button"
-                  class="btn-pin btn-pin-card"
+                  class="btn-pin btn-pin-card btn-rows"
                   (click)="openCardRows(card.label)"
                   [attr.aria-label]="'Ver las filas de ' + card.label"
                 >Ver filas</button>
@@ -196,9 +201,9 @@
                   class="btn-pin btn-pin-card"
                   (click)="pinFigure(card.label)"
                   [disabled]="!!pinBlockedReason"
-                  [attr.aria-label]="'Fijar cifra de ' + card.label + ' al tablero'"
+                  [attr.aria-label]="'Agregar la cifra de ' + card.label + ' a Mi tablero'"
                   [attr.title]="pinBlockedReason"
-                >Fijar cifra</button>
+                ><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>Mi tablero</button>
               </div>
             }
           </div>

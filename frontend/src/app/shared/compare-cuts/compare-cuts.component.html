@@ -203,7 +203,7 @@
             {{ exporting ? 'Preparando…' : exportError ? 'Reintentar Excel' : 'Descargar Excel' }}
           </button>
           <button type="button" class="btn-secondary" (click)="pinToBoard()" [disabled]="!!pinBlockedReason">
-            Fijar al tablero
+            Agregar a Mi tablero
           </button>
           @if (pinBlockedReason) {
             <span class="cc-reason" role="status">{{ pinBlockedReason }}</span>
