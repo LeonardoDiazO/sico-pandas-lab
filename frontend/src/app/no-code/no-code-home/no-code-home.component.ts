@@ -37,7 +37,7 @@ import { ManualBuilderComponent } from '../../shared/manual-builder/manual-build
 import { DetailRowsDialogComponent } from '../../shared/detail-rows/detail-rows-dialog.component';
 import { DetailRequest } from '../../shared/detail-rows/group-filters';
 
-export type Step4Tab = 'build' | 'board';
+export type Step4Tab = 'build' | 'board' | 'compare';
 
 type ScreenProfile = { variable: string; columns: ExcelProfileColumn[]; rows: number; uploadId?: string };
 
@@ -309,7 +309,9 @@ export class NoCodeHomeComponent implements OnDestroy {
   private boardExportSub?: Subscription;
   // Only the latest board download may show its error.
   private boardExportAttempt = 0;
-  readonly step4Tabs: Step4Tab[] = ['build', 'board'];
+  readonly step4Tabs: Step4Tab[] = ['build', 'board', 'compare'];
+  // «Comparar cortes»: the main file's name without extension (corte 1's default name).
+  mainFileLabel: string | null = null;
 
   constructor(
     private notebook: NotebookService,
@@ -383,7 +385,7 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.step4Tab = tab;
   }
 
-  /** ARIA tabs: arrows / Home / End move between the two tabs. */
+  /** ARIA tabs: arrows / Home / End move between the tabs. */
   onStep4TabKey(event: KeyboardEvent): void {
     const tabs = this.step4Tabs;
     const i = tabs.indexOf(this.step4Tab);
@@ -752,6 +754,7 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.lastClassifications = null;
     this.excelProfile = null;
     this.effectiveProfile = null;
+    this.mainFileLabel = null;
     forgetRoles();
     forgetFilters();
     this.filtersToRestore = [];
@@ -875,6 +878,8 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.quality = excel.quality;
     this.sheetsUsed = excel.sheetsUsed;
     this.excelProfile = { variable: excel.variable, columns: excel.columns, rows: excel.rows, uploadId: excel.uploadId };
+    // Another main file: «Comparar cortes» forgets its second file (new profile).
+    this.mainFileLabel = excel.fileName ? excel.fileName.replace(/\.[^.]+$/, '').slice(0, 40) : null;
     // The same file opened again (board kept) keeps its confirmed roles and
     // its filters; another file forgets the previous one's filters.
     this.effectiveProfile = profileWithRoles(this.excelProfile, first ? savedRoles(this.excelProfile) : null);

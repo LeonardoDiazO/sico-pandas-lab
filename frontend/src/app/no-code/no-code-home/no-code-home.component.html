@@ -193,6 +193,19 @@
           >
             Mi tablero ({{ boardStore.count }})
           </button>
+          <button
+            type="button"
+            role="tab"
+            id="tab-compare"
+            class="step4-tab"
+            [class.on]="step4Tab === 'compare'"
+            [attr.aria-selected]="step4Tab === 'compare'"
+            [attr.tabindex]="step4Tab === 'compare' ? 0 : -1"
+            aria-controls="tabpanel-compare"
+            (click)="setStep4Tab('compare')"
+          >
+            Comparar cortes
+          </button>
         </div>
 
         <div id="tabpanel-build" role="tabpanel" aria-labelledby="tab-build" [hidden]="step4Tab !== 'build'">
@@ -226,6 +239,17 @@
             </button>
           </div>
         </div>
+        </div>
+
+        <div id="tabpanel-compare" role="tabpanel" aria-labelledby="tab-compare" [hidden]="step4Tab !== 'compare'">
+          <app-compare-cuts
+            [profile]="effectiveProfile"
+            [filters]="manualFilters"
+            [blockedReason]="manualBlockedReason"
+            [pinBlockedReason]="pinBlockedReason"
+            [mainLabel]="mainFileLabel"
+            (pin)="onPin($event)"
+          ></app-compare-cuts>
         </div>
 
         <div id="tabpanel-board" role="tabpanel" aria-labelledby="tab-board" [hidden]="step4Tab !== 'board'">

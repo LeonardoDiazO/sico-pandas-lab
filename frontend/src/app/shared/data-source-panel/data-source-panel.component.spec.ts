@@ -106,4 +106,19 @@ describe('DataSourcePanelComponent sheet selection', () => {
     expect(loaded.length).toBe(0);
     expect(component.pendingCleanup).not.toBeNull();
   });
+
+  it('a bound upload keeps the file name in the shared state (corte 1 of «Comparar cortes»)', () => {
+    (component as unknown as { uploadFile(f: File): void }).uploadFile(new File(['x'], 'cartera octubre.xlsx'));
+    http.expectOne((r) => r.url.endsWith('/upload-excel')).flush(
+      ok({
+        variable: 'df',
+        rows: 3,
+        columns: ['Zona'],
+        bound: true,
+        profile: { verdict: 'usable', headerRowIndex: 0, columns: [{ name: 'Zona', type: 'categorica' }], detail: '' },
+      }),
+    );
+    expect(loaded.length).toBe(1);
+    expect(TestBed.inject(DatasetService).state.excel?.fileName).toBe('cartera octubre.xlsx');
+  });
 });

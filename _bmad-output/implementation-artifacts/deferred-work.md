@@ -48,3 +48,19 @@
 - source_spec: `epic-13-contadora/stories/13-3-formato-condicional-en-las-tablas.md`
   summary: Abrir en Excel de escritorio un .xlsx con barras, escala y semáforo y confirmar las reglas en «Administrar reglas» (solo comprobado con openpyxl); las barras de Excel salen con degradado y en pantalla son sólidas.
   evidence: Revisión 13-3, hallazgo 11; el relleno sólido necesita la extensión 2010 de dataBar, que openpyxl no escribe.
+
+- source_spec: `epic-13-contadora/stories/13-4-comparar-dos-cortes-del-mismo-reporte.md`
+  summary: La pieza «Comparar cortes» del tablero muestra solo la tabla: sin la línea de resumen, sin avisos (celdas que no son número, filas sin fecha) y recortada a 199 grupos en pantalla sin decirlo (el Excel del tablero trae todos).
+  evidence: Revisión 13-4, hallazgo 7; las demás piezas del tablero tampoco muestran avisos. La guía ya dice que en el tablero va solo la tabla.
+
+- source_spec: `epic-13-contadora/stories/13-4-comparar-dos-cortes-del-mismo-reporte.md`
+  summary: Avisar cuando casi ninguna clave de un corte aparece en el otro (p. ej. «001» como texto en un archivo y 1 como número en el otro) o cuando un filtro de valores deja el corte 2 vacío: hoy todo sale como «Nuevo»/«Ya no está» sin aviso.
+  evidence: Revisión 13-4, hallazgos 18 y 19 (edge); necesita una heurística de aviso (proporción de claves sin pareja) que el spec no fija.
+
+- source_spec: `epic-13-contadora/stories/13-4-comparar-dos-cortes-del-mismo-reporte.md`
+  summary: Pruebas de «Comparar cortes» con los .xls reales (`test_real_reports_against_a_derived_second_cut`) se saltan sin `SICO_TEST_FILES`; corrieron en la revisión (19 pasan) pero no en una corrida normal.
+  evidence: Revisión 13-4, hallazgo 15; mismo caso que 13-2 V2: los archivos son datos del cliente y no van al repo.
+
+- source_spec: `epic-13-contadora/stories/13-4-comparar-dos-cortes-del-mismo-reporte.md`
+  summary: Una prueba que fije el par de constantes de pantalla y servidor de «Comparar cortes» (`MAX_CUT_LABEL`/`MAX_LABEL`, `SECOND_FILE_LOST`, `periodLabel`/`period_label`).
+  evidence: Revisión 13-4, hallazgo 13; el backend ya importa sus constantes de `compare_builder`, el frontend no puede leer el módulo Python.

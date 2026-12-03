@@ -1,0 +1,215 @@
+<section class="compare" [attr.aria-labelledby]="uid + '-title'">
+  <div class="cc-head">
+    <h4 [id]="uid + '-title'">Comparar cortes</h4>
+    <p class="cc-note">
+      Pon lado a lado el mismo reporte en dos momentos: qué subió, qué bajó, qué apareció y qué ya no está. Los filtros
+      de arriba se aplican a los dos.
+    </p>
+  </div>
+
+  @if (!profile) {
+    <p class="cc-note">Sube un archivo para comparar.</p>
+  } @else {
+    <fieldset class="cc-mode">
+      <legend class="field-label">¿Con qué comparas?</legend>
+      <label class="check">
+        <input type="radio" [name]="uid + '-mode'" [checked]="mode === 'file'" (change)="setMode('file')" />
+        Con otro archivo del mismo reporte (por ejemplo, el del mes pasado)
+      </label>
+      <label class="check" [class.is-disabled]="!!datesUnavailableReason">
+        <input
+          type="radio"
+          [name]="uid + '-mode'"
+          [checked]="mode === 'dates'"
+          [disabled]="!!datesUnavailableReason"
+          (change)="setMode('dates')"
+        />
+        Dos periodos de una columna de fecha de este archivo
+      </label>
+      @if (datesUnavailableReason) {
+        <span class="field-hint">{{ datesUnavailableReason }}</span>
+      }
+    </fieldset>
+
+    @if (mode === 'file') {
+      <div class="cc-upload">
+        <label class="btn-upload" [class.is-busy]="uploading">
+          <input type="file" accept=".xlsx,.xls" (change)="onFile($event)" [disabled]="uploading" />
+          {{ uploading ? 'Leyendo el archivo…' : second ? 'Cambiar el segundo archivo' : 'Subir el segundo archivo' }}
+        </label>
+        <span class="field-hint">Tu archivo principal no cambia: el segundo solo se usa aquí.</span>
+        @if (uploadError) {
+          <p class="cc-error" role="alert">{{ uploadError }}</p>
+        }
+        @if (second) {
+          <div class="cc-second" role="status">
+            <p>
+              <strong>{{ second.label }}</strong> · {{ second.rows.toLocaleString('es-CO') }} filas
+              @if (second.sheet) {
+                · hoja «{{ second.sheet }}»
+              }
+            </p>
+            @if (second.warning) {
+              <p class="cc-notice">{{ second.warning }}</p>
+            }
+            <details class="cc-columns">
+              <summary>Columnas: {{ columnsSummary }}</summary>
+              @if (renamedPairs.length) {
+                <p class="field-hint">Emparejadas aunque se escriben distinto:</p>
+                <ul>
+                  @for (p of renamedPairs; track p.primero) {
+                    <li>{{ p.primero }} ↔ {{ p.segundo }}</li>
+                  }
+                </ul>
+              }
+              @if (second.solo1.length) {
+                <p class="field-hint">Solo en el primer archivo:</p>
+                <ul>
+                  @for (c of second.solo1; track c) {
+                    <li>{{ c }}</li>
+                  }
+                </ul>
+              }
+              @if (second.solo2.length) {
+                <p class="field-hint">Solo en el segundo archivo:</p>
+                <ul>
+                  @for (c of second.solo2; track c) {
+                    <li>{{ c }}</li>
+                  }
+                </ul>
+              }
+            </details>
+          </div>
+        }
+      </div>
+    } @else {
+      <div class="cc-periods">
+        <label class="field">
+          <span class="field-label">Columna de fecha</span>
+          <select [name]="uid + '-date'" [(ngModel)]="dateColumn" (ngModelChange)="onDateColumnChange()">
+            @for (c of dateColumns; track c) {
+              <option [ngValue]="c">{{ c }}</option>
+            }
+          </select>
+        </label>
+        @for (i of [0, 1]; track i) {
+          <fieldset class="field cc-period">
+            <legend class="field-label">Periodo del corte {{ i + 1 }}</legend>
+            <span class="cc-range">
+              <input
+                type="date"
+                [value]="periods[i].from"
+                (change)="setPeriod($any(i), 'from', $any($event.target).value)"
+                [attr.aria-label]="'Desde (corte ' + (i + 1) + ')'"
+              />
+              <span aria-hidden="true">a</span>
+              <input
+                type="date"
+                [value]="periods[i].to"
+                (change)="setPeriod($any(i), 'to', $any($event.target).value)"
+                [attr.aria-label]="'Hasta (corte ' + (i + 1) + ')'"
+              />
+            </span>
+          </fieldset>
+        }
+      </div>
+    }
+
+    <form class="cc-form" (ngSubmit)="compare()">
+      <label class="field">
+        <span class="field-label">Comparar por</span>
+        <select name="ccDimension" [(ngModel)]="dimension">
+          <option [ngValue]="null">Elige una columna…</option>
+          @for (col of groupableColumns; track col.name) {
+            <option [ngValue]="col.name" [disabled]="missingInSecond(col.name)">
+              {{ col.name }}{{ col.type === 'fecha' ? ' (por mes)' : '' }}{{ missingInSecond(col.name) ? ' (no está en el segundo archivo)' : '' }}
+            </option>
+          }
+        </select>
+      </label>
+
+      <label class="field">
+        <span class="field-label">Valor</span>
+        <select name="ccValue" [(ngModel)]="valueColumn">
+          <option [ngValue]="null">Contar filas</option>
+          @for (col of numericColumns; track col.name) {
+            <option [ngValue]="col.name" [disabled]="missingInSecond(col.name)">
+              Suma de {{ col.name }}{{ missingInSecond(col.name) ? ' (no está en el segundo archivo)' : '' }}
+            </option>
+          }
+        </select>
+      </label>
+
+      <label class="field">
+        <span class="field-label">Nombre del corte 1</span>
+        <input
+          type="text"
+          name="ccLabel1"
+          [maxlength]="maxLabel"
+          [ngModel]="label1"
+          (ngModelChange)="onLabel(0, $event)"
+        />
+      </label>
+
+      <label class="field">
+        <span class="field-label">Nombre del corte 2</span>
+        <input
+          type="text"
+          name="ccLabel2"
+          [maxlength]="maxLabel"
+          [ngModel]="label2"
+          (ngModelChange)="onLabel(1, $event)"
+        />
+      </label>
+
+      <div class="cc-actions">
+        <button type="button" class="btn-secondary" (click)="swapCuts()">Intercambiar</button>
+        <button type="submit" class="btn-build" [disabled]="loading || !!compareBlockedReason">
+          {{ loading ? 'Comparando…' : 'Comparar' }}
+        </button>
+        @if (compareBlockedReason) {
+          <span class="cc-reason" role="status">{{ compareBlockedReason }}</span>
+        }
+      </div>
+    </form>
+
+    <div class="cc-result" aria-live="polite">
+      @if (loading) {
+        <p class="cc-loading" role="status"><span class="spinner" aria-hidden="true"></span> Comparando…</p>
+      } @else if (error) {
+        <div class="cc-error" role="alert">
+          <p>{{ error }}</p>
+          @if (!compareBlockedReason) {
+            <button type="button" class="btn-secondary" (click)="retry()">Reintentar</button>
+          }
+        </div>
+      } @else if (result) {
+        <h5 class="cc-title">{{ resultTitle }}</h5>
+        @if (summaryText) {
+          <p class="cc-summary tabular-nums">{{ summaryText }}</p>
+        }
+        @for (n of result.notices ?? []; track $index) {
+          <p class="cc-notice">{{ n }}</p>
+        }
+        <app-cell-result [result]="result" [hideChart]="true" [alignCells]="true"></app-cell-result>
+        @if (result.explanation) {
+          <p class="field-hint">{{ result.explanation }}</p>
+        }
+        <div class="cc-actions">
+          <button type="button" class="btn-secondary" (click)="downloadExcel()" [disabled]="exporting">
+            {{ exporting ? 'Preparando…' : exportError ? 'Reintentar Excel' : 'Descargar Excel' }}
+          </button>
+          <button type="button" class="btn-secondary" (click)="pinToBoard()" [disabled]="!!pinBlockedReason">
+            Fijar al tablero
+          </button>
+          @if (pinBlockedReason) {
+            <span class="cc-reason" role="status">{{ pinBlockedReason }}</span>
+          }
+          @if (exportError && !exporting) {
+            <span class="cc-reason" role="alert">{{ exportError }}</span>
+          }
+        </div>
+      }
+    </div>
+  }
+</section>

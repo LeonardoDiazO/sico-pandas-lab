@@ -21,6 +21,8 @@ export interface ExcelDataset {
   origin: DatasetOrigin;
   // Identity of this load: a later upload of a look-alike file is another file.
   uploadId?: string;
+  // Name of the uploaded file («Comparar cortes» names corte 1 after it).
+  fileName?: string | null;
 }
 
 export interface SessionVariable {
@@ -59,7 +61,7 @@ export class DatasetService {
   }
 
   /** Called by every data-source panel when something gets bound. */
-  registerLoad(result: LoadResult, origin: DatasetOrigin): void {
+  registerLoad(result: LoadResult, origin: DatasetOrigin, fileName: string | null = null): void {
     const current = this.state;
     const variables = current.variables.filter((v) => v.name !== result.variable);
     variables.push({ name: result.variable, columns: result.columns ?? [] });
@@ -73,6 +75,7 @@ export class DatasetService {
           sheetsUsed: result.sheetsUsed ?? [],
           origin,
           uploadId: `${Date.now().toString(36)}-${current.version + 1}`,
+          fileName,
         }
       : // A sico table load binds its own df_<tabla>; it never replaces the
         // Excel, unless it was loaded under the same variable name.

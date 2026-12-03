@@ -1,9 +1,9 @@
-import { Aggregation, BoardExportPiece, ExcelProfileColumn } from '../../models/api.models';
+import { Aggregation, BoardExportPiece, CompareSelection, ExcelProfileColumn } from '../../models/api.models';
 import type { BuilderChart } from '../manual-builder/manual-builder.component';
 import { normalizeTableFormat, TableFormat } from '../table-format/table-format';
 
 /** "Mi tablero" (Sin código, paso 4): a free canvas of pinned pieces. */
-export type PieceKind = 'chart' | 'table' | 'kpi' | 'note';
+export type PieceKind = 'chart' | 'table' | 'kpi' | 'note' | 'compare';
 export type PieceChart = Exclude<BuilderChart, 'auto'>;
 
 export const MAX_BOARD_PIECES = 12;
@@ -31,6 +31,8 @@ export interface PieceSelection {
   values?: string[] | null;
   // Pieza tabla: «Resaltar» (13-3). Absent or null = sin resaltar.
   format?: TableFormat | null;
+  // Pieza «Comparar cortes» (13-4): the comparison (rows = its dimension).
+  compare?: CompareSelection | null;
 }
 
 export interface BoardPiece {
@@ -68,6 +70,7 @@ export const DEFAULT_SIZES: Record<PieceKind, { w: number; h: number }> = {
   table: { w: 6, h: 5 },
   kpi: { w: 3, h: 2 },
   note: { w: 4, h: 2 },
+  compare: { w: 8, h: 6 },
 };
 
 export const MIN_SIZES: Record<PieceKind, { w: number; h: number }> = {
@@ -75,6 +78,7 @@ export const MIN_SIZES: Record<PieceKind, { w: number; h: number }> = {
   table: { w: 3, h: 3 },
   kpi: { w: 2, h: 2 },
   note: { w: 2, h: 1 },
+  compare: { w: 4, h: 3 },
 };
 
 function overlaps(a: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }): boolean {
@@ -110,6 +114,9 @@ export function exportPiece(piece: BoardPiece): BoardExportPiece {
     return { kind: 'note', title: piece.title, text: piece.text ?? '' };
   }
   const s = piece.selection;
+  if (piece.kind === 'compare') {
+    return { kind: 'compare', title: piece.title, compare: s.compare ?? undefined, dateColumns: s.dateColumns };
+  }
   return {
     kind: piece.kind,
     title: piece.title,
@@ -129,13 +136,33 @@ export function exportPiece(piece: BoardPiece): BoardExportPiece {
   };
 }
 
-const KINDS: PieceKind[] = ['chart', 'table', 'kpi', 'note'];
+const KINDS: PieceKind[] = ['chart', 'table', 'kpi', 'note', 'compare'];
 const AGGS = ['sum', 'mean', 'count'];
 const CHARTS = ['pareto', 'ranking', 'dona', 'tendencia', 'agrupadas', 'apiladas', 'histograma', 'heatmap', 'dispersion'];
 
 const isStr = (v: unknown): v is string => typeof v === 'string';
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isStrOrNull = (v: unknown) => v === null || v === undefined || isStr(v);
+
+/** A «Comparar cortes» selection read back from storage. */
+export function isCompareSelection(v: unknown): v is CompareSelection {
+  const c = v as CompareSelection;
+  const periodsOk =
+    c?.periods === null ||
+    (Array.isArray(c?.periods) && c.periods.length === 2 && c.periods.every((p) => !!p && isStr(p.from) && isStr(p.to)));
+  return (
+    !!c &&
+    (c.mode === 'file' || c.mode === 'dates') &&
+    isStr(c.dimension) &&
+    isStrOrNull(c.valueColumn) &&
+    (c.agg === 'sum' || c.agg === 'count') &&
+    Array.isArray(c.labels) &&
+    c.labels.every(isStr) &&
+    typeof c.swap === 'boolean' &&
+    isStrOrNull(c.dateColumn) &&
+    periodsOk
+  );
+}
 
 /** A profile read back from storage has the shape the screen needs. */
 export function isBoardProfile(v: unknown): v is BoardProfile {
@@ -175,6 +202,7 @@ export function isBoardPiece(v: unknown): v is BoardPiece {
     CHARTS.includes(s.chart) &&
     isStrOrNull(s.scatterX) &&
     isStrOrNull(s.group) &&
-    (s.values === undefined || s.values === null || (Array.isArray(s.values) && s.values.every(isStr)))
+    (s.values === undefined || s.values === null || (Array.isArray(s.values) && s.values.every(isStr))) &&
+    (p.kind !== 'compare' || isCompareSelection(s.compare))
   );
 }

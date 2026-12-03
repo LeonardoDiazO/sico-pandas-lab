@@ -403,6 +403,10 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
 
   private request(kind: string, s: PieceSelection): Observable<ApiResponse<TableResult>> {
     const variable = this.profile!.variable;
+    if (kind === 'compare' && s.compare) {
+      // «Comparar cortes»: both cuts with the board's filters.
+      return this.notebook.compareCuts({ variable, filters: this.filters ?? [], compare: s.compare, dateColumns: s.dateColumns });
+    }
     if (usesPivot(kind, s)) {
       const total = kind === 'kpi';
       return this.notebook.pivotTable({
@@ -440,6 +444,11 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
     if (piece.kind === 'kpi') {
       st.kpi = kpiValue(s, data);
       st.empty = Number.isNaN(st.kpi);
+      return;
+    }
+    if (piece.kind === 'compare') {
+      // Only the "Total general" row: neither cut has rows with these filters.
+      st.empty = (data.result_records ?? []).length <= 1;
       return;
     }
     if (bodyRecords(piece.kind, s, data).length === 0) {
@@ -518,7 +527,8 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
   detailContext(piece: BoardPiece): DetailContext | null {
     const s = piece.selection;
     const result = this.states.get(piece.id)?.result ?? null;
-    if (!s || !result || result.error) {
+    // A comparison mixes two files: its cells never open rows.
+    if (!s || !result || result.error || piece.kind === 'compare') {
       return null;
     }
     const pivot = usesPivot(piece.kind, s);

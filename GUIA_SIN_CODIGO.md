@@ -245,6 +245,73 @@ aunque solo se abra o se reenvíe esa hoja; en la descarga de «Armar análisis�
 también queda en la hoja *Filtros*. Las
 hojas *Datos* y *Detalle*, las gráficas, las cifras y las notas no se resaltan.
 
+### Comparar dos cortes
+
+La pestaña **Comparar cortes** pone lado a lado el mismo reporte en dos momentos
+(por ejemplo, la cartera de octubre y la de noviembre): qué subió, qué bajó, qué
+apareció y qué ya no está.
+
+**¿Con qué comparas?**
+
+- **Con otro archivo del mismo reporte**: sube el segundo archivo con **Subir el
+  segundo archivo** (un Excel .xlsx o .xls). Tu archivo principal no cambia: el
+  segundo solo se usa aquí. Si el segundo archivo trae filas de título o de totales,
+  se limpia solo, igual que el principal pero sin preguntarte. Si el libro tiene
+  varias hojas, se usa la que más columnas comparte con el primero, y se dice cuál
+  (no se puede elegir otra: si no es la que querías, deja solo esa hoja en el
+  archivo y súbelo otra vez). Si subes otro archivo principal o se reinicia el
+  servidor, el segundo archivo se olvida y hay que subirlo de nuevo.
+- **Dos periodos de una columna de fecha** de tu archivo. Por defecto propone el
+  último mes con datos y el mes anterior. Los dos periodos no pueden compartir días.
+  Si tu archivo no tiene una columna de fecha, esta opción aparece apagada y dice
+  por qué.
+
+**Cómo se emparejan las columnas.** Una columna del segundo archivo se empareja con
+la del primero que tenga el mismo nombre. Si no hay una igual, vale el nombre sin
+importar mayúsculas, tildes ni espacios de sobra («Razón social» y «RAZON  SOCIAL»
+se emparejan). Debajo del archivo se ve el resumen: cuántas se emparejaron, cuáles
+están solo en el primero y cuáles solo en el segundo. Si se emparejan menos de la
+mitad de las columnas del primer archivo, avisa «Parece otro reporte». Una columna
+que no está en el segundo archivo aparece apagada en las listas. Si un filtro usa
+una columna que no está en el segundo archivo, la pantalla lo dice por su nombre y
+no compara hasta que quites ese filtro; nunca lo ignora sin avisar.
+
+**Qué eliges.** **Comparar por** (una columna de texto o de fecha; una fecha se
+agrupa por mes), **Valor** (**Suma de** una columna numérica, o **Contar filas**) y
+el nombre de cada corte (hasta 40 letras). Los nombres que propone son el nombre
+del archivo, o el periodo («2026-10», o «01/10/2026 a 15/10/2026» cuando no es un
+mes completo). Un nombre que escribas no se cambia solo. **Intercambiar** pone el
+corte 1 como corte 2, con su nombre. Los filtros de arriba se aplican a los dos
+cortes.
+
+**Qué significa cada columna del resultado:**
+
+- una columna por corte, con su nombre: la suma (o la cantidad de filas) de cada uno;
+- **Diferencia**: corte 2 menos corte 1;
+- **% variación**: esa diferencia sobre el corte 1. Aparece «—» cuando el corte 1 es
+  cero o no tiene ese valor, porque no hay sobre qué calcular;
+- **Cambio**: «▲ Sube», «▼ Baja» o «= Igual»;
+- **Estado**: «Nuevo» (solo está en el corte 2), «Ya no está» (solo está en el
+  corte 1) o «En ambos».
+
+Las filas van de la mayor diferencia a la menor, y al final va **Total general**.
+Arriba de la tabla, una línea resume lo importante («3 nuevos · 2 ya no están ·
+total ▲ $ 1.234.000 (4,5 %)»). Debajo van los avisos: valores que no son número
+(cuentan como vacíos) y filas sin fecha que quedaron fuera de los periodos. La
+pantalla muestra hasta 199 grupos, más el total; el Excel los trae todos.
+
+**Descargar Excel** trae tres hojas: *Comparación* (la tabla, en pesos cuando la
+columna es dinero, con el % como porcentaje y el total en negrita), *Columnas*
+(cómo se emparejó cada columna, el nombre del segundo archivo, la hoja usada y el
+aviso «Parece otro reporte» si salió) y *Filtros* (los filtros, que se aplicaron a
+los dos cortes).
+
+**Fijar al tablero** agrega la comparación a **Mi tablero** como una tabla que se
+recalcula con los filtros. En el tablero va solo la tabla (sin la línea de resumen
+ni los avisos); para verlos, abre la pestaña Comparar cortes. Si el segundo archivo ya no está (por ejemplo, después
+de reiniciar el servidor), la pieza dice «Vuelve a subir el segundo archivo en
+Comparar cortes.», y el resto del tablero se sigue descargando.
+
 ### El cuadre al peso
 
 Debajo de cada tarjeta del paso 3, de cada tabla o gráfica que armes y de cada

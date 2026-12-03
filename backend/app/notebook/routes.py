@@ -32,7 +32,14 @@ from app.notebook.chart_builder import (
     money_columns,
     needs_cardinality_check,
 )
-from app.notebook.excel_export import MAX_DATA_ROWS, build_board_workbook, build_export_workbook, traffic_legend
+from app.notebook import compare_builder
+from app.notebook.excel_export import (
+    MAX_DATA_ROWS,
+    build_board_workbook,
+    build_compare_workbook,
+    build_export_workbook,
+    traffic_legend,
+)
 from app.notebook.chart_explanation import build_chart_explanation
 from app.notebook.nl_chart_interpreter import InterpreterUnavailableError, interpret_chart_request
 from app.notebook.semantic_classifier import ROLES as CLASSIFICATION_ROLES, classify_columns
@@ -211,6 +218,7 @@ def upload_excel():
     # bound later by a delayed/duplicate confirm-excel-cleanup call.
     _manager().discard_pending_upload(_session_id())
     _manager().discard_pending_workbook(_session_id())
+    _forget_second_file()
 
     usable = [(name, profile) for name, profile in sheets if profile["verdict"] != VERDICT_NO_USABLE]
     if len(usable) >= 2:
@@ -1632,7 +1640,7 @@ def _summary_export_lines(source, group_columns, value_column, agg, top_n, count
 # --- Mi tablero (paso 4): the pinned pieces in one "Tablero" sheet --------
 
 MAX_BOARD_PIECES = 12
-BOARD_PIECE_KINDS = ("chart", "table", "kpi", "note")
+BOARD_PIECE_KINDS = ("chart", "table", "kpi", "note", "compare")
 _MAX_PIECE_TITLE = 200
 _MAX_NOTE_TEXT = 4000
 # Charts a piece may carry (the builder's list). The last three are drawn by
@@ -1680,6 +1688,19 @@ def _valid_board_pieces(pieces, variable):
             if text is not None and not isinstance(text, str):
                 return None, f"La nota {number} del tablero no es válida."
             clean.append({"kind": "note", "title": title, "text": (text or "")[:_MAX_NOTE_TEXT]})
+            continue
+        if piece["kind"] == "compare":
+            # «Comparar cortes» (13-4): its own selection, recalculated too.
+            selection, problem = compare_builder.validate_compare(piece.get("compare"))
+            piece_dates = piece.get("dateColumns")
+            if not problem and piece_dates is not None and (
+                not isinstance(piece_dates, list) or not all(isinstance(c, str) for c in piece_dates)
+            ):
+                problem = "las columnas de fecha no son válidas."
+            problem = problem or _compare_columns_problem(variable, selection)
+            if problem:
+                return None, f"Pieza «{title or number}»: {problem}"
+            clean.append({"kind": "compare", "title": title, "compare": selection, "date_columns": piece_dates})
             continue
         rows = piece.get("groupColumns")
         if not _valid_columns_list(rows) or len(rows or []) != 1:
@@ -1775,6 +1796,14 @@ def _board_code(variable, filters, pieces, date_columns):
     for i, piece in enumerate(pieces):
         if piece["kind"] == "note":
             continue
+        if piece["kind"] == "compare":
+            # Keeps `_filtrado` (the next pieces' source) as it was.
+            body += compare_builder.board_compare_lines(
+                variable, filters, piece["compare"], _board_piece_frame(i), _board_piece_cuadre(i),
+                _piece_dates(piece, date_columns),
+            )
+            collected += [_board_piece_frame(i), _board_piece_cuadre(i)]
+            continue
         count_rows = piece["value_column"] is None
         dates = _piece_dates(piece, date_columns)
         total_figure = piece["kind"] == "kpi"
@@ -1807,7 +1836,7 @@ def _board_code(variable, filters, pieces, date_columns):
         f"    {scratch_cleanup_line(tuple(collected))}",
         "    raise",
         "finally:",
-        f"    {scratch_cleanup_line(PIVOT_SCRATCH + _SUMMARY_SCRATCH)}",
+        f"    {scratch_cleanup_line(PIVOT_SCRATCH + _SUMMARY_SCRATCH + compare_builder.COMPARE_SCRATCH)}",
         "_xl_total",
     ]
     return "\n".join(lines)
@@ -1821,6 +1850,10 @@ def _board_piece_blocks(pieces, frames, date_columns, money):
     for i, piece in enumerate(pieces):
         if piece["kind"] == "note":
             blocks.append({"kind": "note", "title": piece["title"] or "Nota", "text": piece["text"]})
+            continue
+        if piece["kind"] == "compare":
+            blocks.append(_board_compare_block(piece, frames.get(_board_piece_frame(i)),
+                                               frames.get(_board_piece_cuadre(i)), money))
             continue
         frame = frames.get(_board_piece_frame(i))
         agg = "count" if piece["value_column"] is None else piece["agg"]
@@ -1849,6 +1882,40 @@ def _board_piece_blocks(pieces, frames, date_columns, money):
             block["frame"] = frame.drop(columns=["% del total", "% acumulado", "80/20"], errors="ignore")
         blocks.append(block)
     return blocks
+
+
+def _board_compare_block(piece, frame, problem, money):
+    """A «Comparar cortes» piece as a table block of the "Tablero" sheet:
+    every group, "Total general" last, pesos (money) and "% variación" as a
+    percentage; the plain reason instead when it can't be calculated (e.g.
+    the second file is no longer in the session)."""
+    selection = piece["compare"]
+    l1, l2 = selection["labels"]
+    agg = selection["agg"]
+    value_label = selection["value"] or COUNT_COLUMN
+    is_money = agg == "sum" and selection["value"] is not None and selection["value"] in money
+    message = compare_builder.problem_message(problem)[1] if problem is not None else None
+    # Only the "Total general" row: no rows with these filters.
+    empty = frame is None or len(frame) <= 1
+    return {
+        "kind": "table",
+        "title": piece["title"] or f"Comparar cortes: {selection['dimension']}",
+        "chart": None,
+        "agg": agg,
+        "value_column": value_label,
+        "money": is_money,
+        "money_columns": [l1, l2, compare_builder.DIFF_LABEL] if is_money else [],
+        "percent_columns": [compare_builder.PCT_LABEL],
+        # "—" where there is no base, like the screen and the comparison's Excel.
+        "blank_text": {compare_builder.PCT_LABEL: compare_builder.NO_BASE},
+        "pivot": True,
+        "columns_by": None,
+        "total_label": MARGIN_LABEL,
+        "frame": None if message or empty else frame,
+        "message": message,
+        "cuadre": None,
+        "format": None,
+    }
 
 
 def _board_kpi_value(piece, frame, value_label):
@@ -2172,4 +2239,277 @@ def export_excel():
         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         as_attachment=True,
         download_name=f"analisis-{datetime.date.today():%Y-%m-%d}.xlsx",
+    )
+
+
+# --- Comparar cortes (historia 13-4) -----------------------------------------
+
+
+def _forget_second_file():
+    """A new main file: the second file of «Comparar cortes» (matched and
+    renamed against the old one) is dropped from the session. Best-effort."""
+    second = compare_builder.SECOND_VARIABLE
+    try:
+        _manager().execute(_session_id(), f"globals().pop({second!r}, None)\nNone")
+    except Exception:  # noqa: BLE001 - never blocks the upload
+        pass
+
+
+@notebook_bp.post("/comparison-file")
+def comparison_file():
+    """The second file of «Comparar cortes»: profiled like any upload (the
+    proposed cleanup is applied without asking), the sheet whose columns
+    match the main file best is taken (a tie: the first), its columns are
+    renamed to the main file's names (exact name, else the normalized one)
+    and it is bound as compare_builder.SECOND_VARIABLE. The main file, its
+    profile and its format are never touched (no remember_*)."""
+    if "file" not in request.files:
+        return api_response(message="No se recibió ningún archivo.", success=False, status=400)
+    profile = _manager().get_known_profile(_session_id())
+    main_columns = [c.get("name") for c in (profile or {}).get("columns") or []]
+    if not main_columns:
+        return api_response(
+            message="Primero sube el archivo principal en el paso 1.", success=False, status=400
+        )
+    file = request.files["file"]
+    try:
+        sheets = profile_workbook(file)
+    except ValueError as exc:
+        return api_response(message=str(exc), success=False, status=400)
+    if not sheets:
+        return api_response(message="El archivo no tiene hojas.", success=False, status=400)
+    usable = [
+        (name, p) for name, p in sheets
+        if p["verdict"] != VERDICT_NO_USABLE and p.get("dataframe") is not None and len(p["dataframe"].columns)
+    ]
+    if not usable:
+        return api_response(
+            message=sheets[0][1].get("detail") or "El archivo no tiene una tabla de datos.", success=False, status=400
+        )
+    best = None
+    for name, p in usable:
+        matching = compare_builder.match_columns(main_columns, [str(c) for c in p["dataframe"].columns])
+        if best is None or len(matching["emparejadas"]) > len(best[2]["emparejadas"]):
+            best = (name, p, matching)
+    sheet, chosen, matching = best
+    df = chosen["dataframe"].copy()
+    df.columns = [str(c) for c in df.columns]
+    df = df.rename(columns=matching["renombres"])
+    file_name = file.filename or ""
+    label = file_name.replace("\\", "/").rsplit("/", 1)[-1]
+    label = (label.rsplit(".", 1)[0] if "." in label else label).strip()[: compare_builder.MAX_LABEL]
+    sheet_name = sheet if len(sheets) > 1 else None
+    # The "Columnas" sheet of the comparison's Excel reads it back.
+    df.attrs["sico_columnas"] = {
+        "emparejadas": matching["emparejadas"],
+        "solo1": matching["solo_1"],
+        "solo2": matching["solo_2"],
+        "pocas": matching["pocas"],
+        "hoja": sheet_name,
+        "archivo": file_name,
+    }
+    try:
+        _manager().bind(_session_id(), compare_builder.SECOND_VARIABLE, df)
+    except TimeoutError:
+        return api_response(message="La sesión no respondió a tiempo. Intenta de nuevo.", success=False, status=504)
+    warning = (
+        "Parece otro reporte: menos de la mitad de las columnas del primer archivo están en el segundo. "
+        "Puedes comparar igual si están la columna y el valor que necesitas."
+        if matching["pocas"]
+        else None
+    )
+    data = {
+        "rows": int(df.shape[0]),
+        "columns": list(df.columns),
+        "sheet": sheet_name,
+        "usableSheets": len(usable),
+        "emparejadas": matching["emparejadas"],
+        "solo1": matching["solo_1"],
+        "solo2": matching["solo_2"],
+        "pocas": matching["pocas"],
+        "warning": warning,
+        "label": label or "Segundo archivo",
+        "fileName": file_name,
+    }
+    rows_text = f"{int(df.shape[0]):,}".replace(",", ".")
+    message = f"Segundo archivo listo ({rows_text} filas)."
+    if sheet_name and len(usable) > 1:
+        message += f" Se usó la hoja «{sheet_name}», la que más columnas comparte con el principal."
+    return api_response(data=data, message=message)
+
+
+def _compare_columns_problem(variable, selection):
+    """The comparison's columns against the main file (see
+    _builder_columns_problem): the dimension, the value and the period's
+    date column. The second file's columns are checked in the worker."""
+    rows = [selection["dimension"]] + ([selection["date_column"]] if selection["date_column"] else [])
+    return _builder_columns_problem(variable, rows, None, selection["value"])
+
+
+def _compare_request(payload):
+    """(context, None) or (None, error response) for /compare-cuts and
+    /export-comparison."""
+    variable = payload.get("variable")
+    filters = payload.get("filters")
+    if filters is None:
+        filters = []
+    if not isinstance(variable, str) or not variable.strip():
+        return None, api_response(message="Falta la variable del DataFrame.", success=False, status=400)
+    if not _valid_filters_list(filters):
+        return None, api_response(message="Los filtros no son válidos.", success=False, status=400)
+    money_ok, money = _money_list(payload)
+    if not money_ok:
+        return None, api_response(message=_INVALID_MONEY_MESSAGE, success=False, status=400)
+    dates_ok, date_columns = _date_columns(payload, variable)
+    if not dates_ok:
+        return None, api_response(message="La lista de columnas de fecha no es válida.", success=False, status=400)
+    selection, problem = compare_builder.validate_compare(payload.get("compare"))
+    if problem:
+        return None, api_response(message=problem, success=False, status=400)
+    problem = _compare_columns_problem(variable, selection)
+    if problem:
+        return None, api_response(message=problem, success=False, status=400)
+    return {
+        "variable": variable,
+        "filters": normalize_filters(filters),
+        "selection": selection,
+        "date_columns": date_columns,
+        "money": money,
+    }, None
+
+
+def _json_marker(raw):
+    try:
+        return json.loads(raw) if raw is not None else None
+    except ValueError:
+        return None
+
+
+@notebook_bp.post("/compare-cuts")
+def compare_cuts():
+    """«Comparar cortes»: the same table shape as /pivot-table (a CellResult
+    whose last row is "Total general") plus `notices`, `labels` and
+    `resumen` (new / gone / in both, totals). 400 when the dimension, the
+    value or a filter's column is not in the second file; 409 when the
+    second file is no longer in the session."""
+    payload = request.get_json(silent=True) or {}
+    ctx, error = _compare_request(payload)
+    if error:
+        return error
+    selection = ctx["selection"]
+    with money_columns(ctx["money"]):
+        code = compare_builder.build_compare_code(ctx["variable"], ctx["filters"], selection, ctx["date_columns"])
+        money = compare_builder.is_money(selection)
+    result = _manager().execute(_session_id(), code)
+    summary_raw, _rest = _pop_marker(result, compare_builder.SUMMARY_PREFIX)
+    problem_raw, _rest = _pop_marker(result, compare_builder.PROBLEM_PREFIX)
+    notices = _pop_notices(result)
+    if problem_raw is not None and not result.get("error"):
+        status, message = compare_builder.problem_message(_json_marker(problem_raw))
+        return api_response(message=message, success=False, status=status)
+    error = result.get("error") or {}
+    if result.get("session_restarted") or error.get("type") == "NameError":
+        # The main file is no longer in the session (never a raw Python error).
+        return api_response(message="La sesión se reinició, vuelve a subir el archivo.", success=False, status=409)
+    data = _table_response_data(
+        result, explanation=None if result.get("error") else compare_builder.explain(selection)
+    )
+    data.update({
+        "notices": notices,
+        "valueColumn": selection["value"] or COUNT_COLUMN,
+        "totalLabel": MARGIN_LABEL,
+        "labels": selection["labels"],
+        "dimensionLabel": selection["dim_label"],
+        "money": money,
+        "resumen": None if result.get("error") else _json_marker(summary_raw),
+    })
+    return api_response(
+        data=data,
+        message="Comparación lista." if not result.get("error") else "No se pudo comparar.",
+    )
+
+
+def _compare_info_lines(selection, total_groups, notices):
+    """Plain lines of the comparison's "Filtros" sheet."""
+    l1, l2 = selection["labels"]
+    what = "cantidad de filas" if selection["value"] is None else f"suma de {selection['value']}"
+    lines = [f"Comparación: {what} por {selection['dimension']} ({total_groups} valores)."]
+    if selection["mode"] == "dates":
+        for label, (start, end) in zip((l1, l2), selection["periods"]):
+            a, b = datetime.date.fromisoformat(start), datetime.date.fromisoformat(end)
+            lines.append(f"«{label}»: {selection['date_column']} del {a:%d/%m/%Y} al {b:%d/%m/%Y}.")
+    elif selection["swap"]:
+        lines.append(f"«{l1}» es el segundo archivo; «{l2}» es el archivo principal.")
+    else:
+        lines.append(f"«{l1}» es el archivo principal; «{l2}» es el segundo archivo.")
+    lines.append(f"«{compare_builder.DIFF_LABEL}» = «{l2}» menos «{l1}».")
+    return lines + list(notices)
+
+
+@notebook_bp.post("/export-comparison")
+def export_comparison():
+    """«Comparar cortes» -> "Descargar Excel": sheets "Comparación" (every
+    group, numbers with pesos and % formats, "Total general" last),
+    "Columnas" (how the second file's columns were matched; file mode) and
+    "Filtros"."""
+    payload = request.get_json(silent=True) or {}
+    ctx, error = _compare_request(payload)
+    if error:
+        return error
+    selection = ctx["selection"]
+    with money_columns(ctx["money"]):
+        code = compare_builder.build_compare_export_code(
+            ctx["variable"], ctx["filters"], selection, ctx["date_columns"]
+        )
+        money = compare_builder.is_money(selection)
+    try:
+        result, frames = _manager().run_and_collect(_session_id(), code, compare_builder.EXPORT_OBJECTS)
+    except TimeoutError:
+        return api_response(message="La sesión no respondió a tiempo. Intenta de nuevo.", success=False, status=504)
+    except Exception:  # noqa: BLE001 - a broken worker must not become a 500
+        return api_response(
+            message="No se pudo preparar el Excel: la sesión de análisis falló. Intenta de nuevo.",
+            success=False,
+            status=502,
+        )
+    if result.get("error"):
+        if result.get("session_restarted") or result["error"].get("type") == "NameError":
+            return api_response(message="La sesión se reinició, vuelve a subir el archivo.", success=False, status=409)
+        if result["error"].get("type") == "TimeoutError":
+            return api_response(message="La comparación tardó demasiado. Intenta de nuevo.", success=False, status=504)
+        return api_response(
+            message=f"No se pudo preparar el Excel: {result['error'].get('message', '')}".strip(),
+            success=False,
+            status=422,
+        )
+    if any(name not in frames for name in compare_builder.EXPORT_OBJECTS):
+        return api_response(message="La sesión se reinició, vuelve a subir el archivo.", success=False, status=409)
+    if frames["_xl_cmp_problema"] is not None:
+        status, message = compare_builder.problem_message(frames["_xl_cmp_problema"])
+        return api_response(message=message, success=False, status=status)
+    frame = frames["_xl_cmp"]
+    if frame is None:
+        return api_response(message="No se pudo preparar el Excel.", success=False, status=422)
+    notices = _pop_notices(result)
+    style = _manager().get_style(_session_id(), ctx["variable"])
+    info = _compare_info_lines(selection, max(len(frame) - 1, 0), notices)
+    info.append(
+        "Formato copiado de tu archivo." if (style or {}).get("has_format")
+        else "Formato propio (tu archivo no traía encabezado con formato)."
+    )
+    info.append(f"Generado el {datetime.datetime.now():%d/%m/%Y %H:%M}.")
+    content = build_compare_workbook(
+        frame,
+        labels=selection["labels"],
+        money=money,
+        columns_report=frames["_xl_cmp_columnas"] if selection["mode"] == "file" else None,
+        filters_text=[describe_filter(f) for f in ctx["filters"]],
+        info_lines=info,
+        style=style,
+    )
+    return send_file(
+        io.BytesIO(content),
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        as_attachment=True,
+        download_name=f"comparacion-{datetime.date.today():%Y-%m-%d}.xlsx",
     )

@@ -41,6 +41,9 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from app.data_access.excel_style import is_currency_format
+from app.notebook.compare_builder import DIFF_LABEL as COMPARE_DIFF_COLUMN
+from app.notebook.compare_builder import NO_BASE as COMPARE_NO_BASE
+from app.notebook.compare_builder import PCT_LABEL as COMPARE_PERCENT_COLUMN
 
 MAX_DATA_ROWS = 200_000
 # Copying the data font/border to every cell costs one styled cell object
@@ -809,10 +812,17 @@ def _value_format(money, agg, values):
     return "#,##0"
 
 
+def _block_percent_columns(block):
+    """The block's percentage columns (0-100): the tables' own, plus a
+    comparison's "% variación"."""
+    return set(PERCENT_COLUMNS) | {str(c) for c in block.get("percent_columns") or ()}
+
+
 def _column_number_formats(frame, block):
     formats = {}
+    percents = _block_percent_columns(block)
     for index, name in enumerate(frame.columns):
-        if index == 0 or str(name) in PERCENT_COLUMNS:
+        if index == 0 or str(name) in percents:
             continue
         values = [_plain(v) for v in frame.iloc[:, index]]
         money = block.get("money")
@@ -832,6 +842,9 @@ def _board_table(out, frame, block, styles):
     has_total = bool(block.get("pivot")) and len(frame) > 0 and str(frame.iloc[-1, 0]) == total_label
     body_rows = len(frame) - (1 if has_total else 0)
     formats = _column_number_formats(frame, block)
+    percents = _block_percent_columns(block)
+    # Text for a blank cell of a column (e.g. «—» in a comparison's % with no base).
+    blank_text = {str(k): str(v) for k, v in (block.get("blank_text") or {}).items()}
     for position, values in enumerate(frame.itertuples(index=False, name=None)):
         is_total = has_total and position == len(frame) - 1
         row = []
@@ -839,13 +852,15 @@ def _board_table(out, frame, block, styles):
             key = str(name)
             value = _plain(raw)
             numeric = isinstance(value, (int, float)) and not isinstance(value, bool)
-            if key in PERCENT_COLUMNS and numeric:
+            if key in percents and numeric:
                 value = None if (is_total and key == "% acumulado") else value / 100
+            if value is None and key in blank_text:
+                value = blank_text[key]
             if isinstance(value, str):
                 cell = _text_cell(ws, value)
             else:
                 cell = WriteOnlyCell(ws, value=value)
-                if value is not None and key in PERCENT_COLUMNS:
+                if value is not None and key in percents:
                     cell.number_format = PERCENT_FORMAT
                 elif value is not None and numeric and index in formats:
                     cell.number_format = formats[index]
@@ -1014,7 +1029,9 @@ def build_board_workbook(
         else:
             frame = block.get("frame")
             if frame is None or not len(frame):
-                out.append([_text_cell(ws, "Sin datos con estos filtros")])
+                # A piece that can't be calculated says why (e.g. «Comparar
+                # cortes» without its second file).
+                out.append([_text_cell(ws, _plain(block.get("message")) or "Sin datos con estos filtros")])
             else:
                 if block["kind"] == "chart" and block.get("chart") in SVG_ONLY_CHARTS:
                     note_cell = _text_cell(ws, SVG_ONLY_NOTE)
@@ -1053,6 +1070,118 @@ def build_board_workbook(
     ws = wb.create_sheet(safe_sheet_name("Filtros", used))
     ws.column_dimensions["A"].width = 90
     title = WriteOnlyCell(ws, value="Filtros aplicados")
+    title.font = styles.title_font
+    ws.append([title])
+    if filters_text:
+        for line in filters_text:
+            ws.append([_text_cell(ws, _plain(line))])
+    else:
+        ws.append(["Sin filtros: se usaron todas las filas."])
+    ws.append([])
+    for line in info_lines:
+        ws.append([_text_cell(ws, _plain(line))])
+
+    buffer = io.BytesIO()
+    wb.save(buffer)
+    return buffer.getvalue()
+
+
+# --- Comparar cortes (historia 13-4) -----------------------------------------
+
+def build_compare_workbook(
+    frame,
+    *,
+    labels,
+    money=False,
+    columns_report=None,
+    filters_text=(),
+    info_lines=(),
+    style=None,
+):
+    """Returns the .xlsx bytes of «Comparar cortes».
+
+    frame: the numeric comparison [dimension, label 1, label 2, Diferencia,
+      % variación (0-100, NaN without a base), Cambio, Estado], every group,
+      its "Total general" row last.
+    labels: the two cuts' names; with `money` their columns and "Diferencia"
+      are pesos.
+    columns_report: how the second file's columns were matched
+      ({"emparejadas": [{"primero", "segundo"}], "solo1", "solo2", "hoja", "archivo", "pocas"})
+      or None (two periods of one file).
+    Sheets: "Comparación", "Columnas" (when there is a report), "Filtros".
+    """
+    styles = _Styles(style)
+    wb = Workbook(write_only=True)
+    used = set()
+    value_columns = [str(labels[0]), str(labels[1]), COMPARE_DIFF_COLUMN]
+
+    ws = wb.create_sheet(safe_sheet_name("Comparación", used))
+    for position, name in enumerate(frame.columns):
+        width = styles.widths.get(str(name)) or _estimate_width(frame, position, name)
+        ws.column_dimensions[get_column_letter(position + 1)].width = max(width, 12.0)
+    ws.freeze_panes = "B2"
+    ws.append(_header_row(ws, [str(c) for c in frame.columns], styles))
+    if money:
+        number_format = MONEY_FORMAT
+    else:
+        numbers = [_plain(v) for c in value_columns if c in frame.columns for v in frame[c]]
+        number_format = _value_format(False, "sum", numbers)
+
+    def cells(values, total):
+        row = []
+        for name, raw in zip(frame.columns, values):
+            key = str(name)
+            value = _plain(raw)
+            numeric = isinstance(value, (int, float)) and not isinstance(value, bool)
+            if key == COMPARE_PERCENT_COLUMN and numeric:
+                value = value / 100
+            if key == COMPARE_PERCENT_COLUMN and value is None:
+                value = COMPARE_NO_BASE
+            cell = _text_cell(ws, value) if isinstance(value, str) else WriteOnlyCell(ws, value=value)
+            if numeric:
+                cell.number_format = PERCENT_FORMAT if key == COMPARE_PERCENT_COLUMN else (
+                    number_format if key in value_columns else cell.number_format
+                )
+            if total:
+                cell.font = styles.total_font
+                cell.border = Border(top=Side(style="thin", color="000000"))
+            else:
+                if styles.data_font is not None:
+                    cell.font = styles.data_font
+                if styles.data_border is not None:
+                    cell.border = styles.data_border
+            row.append(cell)
+        return row
+
+    last = len(frame) - 1
+    for position, values in enumerate(frame.itertuples(index=False, name=None)):
+        ws.append(cells(values, position == last))
+
+    if columns_report:
+        ws = wb.create_sheet(safe_sheet_name("Columnas", used))
+        for letter, width in (("A", 40), ("B", 40), ("C", 32)):
+            ws.column_dimensions[letter].width = width
+        ws.append(_header_row(ws, ["Primer archivo", "Segundo archivo", "Resultado"], styles))
+        for pair in columns_report.get("emparejadas") or []:
+            first, second = str(pair.get("primero")), str(pair.get("segundo"))
+            how = "Emparejadas" if first == second else "Emparejadas (mismo nombre escrito distinto)"
+            ws.append([_text_cell(ws, _plain(first)), _text_cell(ws, _plain(second)), how])
+        for name in columns_report.get("solo1") or []:
+            ws.append([_text_cell(ws, _plain(name)), None, "Solo en el primer archivo"])
+        for name in columns_report.get("solo2") or []:
+            ws.append([None, _text_cell(ws, _plain(name)), "Solo en el segundo archivo"])
+        ws.append([])
+        if columns_report.get("archivo"):
+            ws.append([_text_cell(ws, _plain(f"Segundo archivo: {columns_report['archivo']}"))])
+        if columns_report.get("hoja"):
+            ws.append([_text_cell(ws, _plain(f"Hoja usada del segundo archivo: {columns_report['hoja']}"))])
+        if columns_report.get("pocas"):
+            ws.append([_text_cell(ws, "Parece otro reporte: menos de la mitad de las columnas del primer "
+                                      "archivo están en el segundo.")])
+
+    ws = wb.create_sheet(safe_sheet_name("Filtros", used))
+    ws.column_dimensions["A"].width = 90
+    title = WriteOnlyCell(ws, value="Filtros aplicados (a los dos cortes)")
     title.font = styles.title_font
     ws.append([title])
     if filters_text:

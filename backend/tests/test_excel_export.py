@@ -663,3 +663,63 @@ def test_traffic_legend_sits_under_the_summary_and_the_cross_table():
     assert values[values.index("Total general") + 1] == legend
     # Bars and the scale write no line (their colors carry no limits).
     assert not any(str(v).startswith("Semáforo") for v in _rows(_summary_book({"kind": "bars"})["Resumen"]))
+
+
+# --- Comparar cortes (13-4) ---------------------------------------------------
+
+from app.notebook.excel_export import build_compare_workbook  # noqa: E402
+
+
+def _comparison_frame():
+    return pd.DataFrame({
+        "Zona": ["N", "A", "B", "Total general"],
+        "Oct": [0.0, 100.0, 40.0, 140.0],
+        "Nov": [80.0, 150.0, 0.0, 230.0],
+        "Diferencia": [80.0, 50.0, -40.0, 90.0],
+        "% variación": [np.nan, 50.0, -100.0, 64.2857],
+        "Cambio": ["▲ Sube", "▲ Sube", "▼ Baja", "▲ Sube"],
+        "Estado": ["Nuevo", "En ambos", "Ya no está", ""],
+    })
+
+
+def test_compare_workbook_money_percent_total_and_columns_sheet():
+    report = {"emparejadas": [{"primero": "Zona", "segundo": "Zona"}, {"primero": "Razón", "segundo": "RAZON"}],
+              "solo1": ["Fecha"], "solo2": ["Extra"], "hoja": "Datos"}
+    content = build_compare_workbook(_comparison_frame(), labels=["Oct", "Nov"], money=True, columns_report=report,
+                                     filters_text=["Zona = A"], info_lines=["Generado"], style=_STYLE)
+    book = load_workbook(io.BytesIO(content))
+    assert book.sheetnames == ["Comparación", "Columnas", "Filtros"]
+    ws = book["Comparación"]
+    assert [c.value for c in ws[1]] == list(_comparison_frame().columns)
+    assert ws["B3"].number_format == MONEY_FORMAT and ws["D4"].value == -40
+    assert ws["E3"].value == 0.5 and ws["E3"].number_format == PERCENT_FORMAT
+    assert ws["E2"].value == "—"  # no base
+    assert ws["A5"].value == "Total general" and ws["A5"].font.bold
+    columns = [[c.value for c in row] for row in book["Columnas"].iter_rows(min_row=2)]
+    assert ["Razón", "RAZON", "Emparejadas (mismo nombre escrito distinto)"] in columns
+    assert [None, "Extra", "Solo en el segundo archivo"] in columns
+    assert book["Filtros"]["A2"].value == "Zona = A"
+
+
+def test_compare_workbook_counts_without_columns_sheet():
+    frame = _comparison_frame()
+    content = build_compare_workbook(frame, labels=["Oct", "Nov"], money=False)
+    book = load_workbook(io.BytesIO(content))
+    assert book.sheetnames == ["Comparación", "Filtros"]
+    assert book["Comparación"]["B3"].number_format == "#,##0"
+
+
+def test_board_table_with_extra_percent_column_and_a_message():
+    block = _piece("table", "Cortes", _comparison_frame(), pivot=True, money=True,
+                   money_columns=["Oct", "Nov", "Diferencia"], percent_columns=["% variación"],
+                   blank_text={"% variación": "—"})
+    lost = _piece("table", "Sin archivo", None, message="Vuelve a subir el segundo archivo en Comparar cortes.")
+    ws = _board([block, lost])["Tablero"]
+    values = [[c.value for c in row] for row in ws.iter_rows()]
+    header = next(i for i, r in enumerate(values) if r[0] == "Zona")
+    a_row = ws[header + 3]
+    assert a_row[4].value == 0.5 and a_row[4].number_format == PERCENT_FORMAT
+    assert a_row[1].number_format == MONEY_FORMAT
+    # «—» where there is no base (group N is new), like the screen.
+    assert ws[header + 2][0].value == "N" and ws[header + 2][4].value == "—"
+    assert "Vuelve a subir el segundo archivo en Comparar cortes." in _rows(ws)

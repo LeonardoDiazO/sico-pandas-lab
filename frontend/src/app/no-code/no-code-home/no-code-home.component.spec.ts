@@ -292,6 +292,23 @@ describe('NoCodeHomeComponent "Mi tablero"', () => {
     expect(store.count).toBe(12);
   });
 
+  it('«Comparar cortes» is the third tab (arrows move to it) and names corte 1 after the main file', () => {
+    const { c, dataset } = make();
+    dataset.registerLoad(EXCEL, 'sin-codigo', 'cartera octubre.xlsx');
+    expect(c.step4Tabs).toEqual(['build', 'board', 'compare']);
+    expect(c.mainFileLabel).toBe('cartera octubre');
+    c.setStep4Tab('board');
+    c.onStep4TabKey(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    expect(c.step4Tab).toBe('compare');
+    c.onStep4TabKey(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    expect(c.step4Tab).toBe('build');
+    c.onPin({ kind: 'compare', title: 'Cortes', selection: { ...SELECTION, compare: {
+      mode: 'file', dimension: 'a', valueColumn: null, agg: 'count', labels: ['x', 'y'], swap: false, dateColumn: null, periods: null,
+    } } });
+    dataset.registerLoad({ ...EXCEL, rows: 9 }, 'sin-codigo', null);
+    expect(c.mainFileLabel).toBeNull();
+  });
+
   it('a new file starts an empty board', () => {
     const { c, dataset, store } = make();
     dataset.registerLoad(EXCEL, 'sin-codigo');
@@ -575,9 +592,11 @@ describe('NoCodeHomeComponent "Mi tablero"', () => {
     key('ArrowRight');
     expect(c.step4Tab).toBe('board');
     key('ArrowRight');
+    expect(c.step4Tab).toBe('compare');
+    key('ArrowRight');
     expect(c.step4Tab).toBe('build');
     key('End');
-    expect(c.step4Tab).toBe('board');
+    expect(c.step4Tab).toBe('compare');
     key('Home');
     expect(c.step4Tab).toBe('build');
   });

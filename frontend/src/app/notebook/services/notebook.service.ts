@@ -15,6 +15,9 @@ import {
   ColumnFilter,
   ColumnRange,
   ColumnValuesResult,
+  CompareRequest,
+  CompareResult,
+  ComparisonFileResult,
   DetailRowsResult,
   ExcelExportRequest,
   FilteredCount,
@@ -181,6 +184,31 @@ export class NotebookService {
       column,
       kind,
     });
+  }
+
+  // «Comparar cortes»: the second file (its columns matched by name to the
+  // main file's). Never replaces the main file.
+  uploadComparison(file: File): Observable<ApiResponse<ComparisonFileResult>> {
+    const form = new FormData();
+    form.append('file', file);
+    return this.http.post<ApiResponse<ComparisonFileResult>>(`${this.base}/api/notebook/comparison-file`, form);
+  }
+
+  // The two cuts side by side (filters apply to both).
+  compareCuts(request: CompareRequest): Observable<ApiResponse<CompareResult>> {
+    return this.http.post<ApiResponse<CompareResult>>(`${this.base}/api/notebook/compare-cuts`, {
+      ...request,
+      ...moneyColumns(),
+    });
+  }
+
+  // .xlsx of the comparison (every group). An error comes back inside the Blob.
+  exportComparison(request: CompareRequest): Observable<Blob> {
+    return this.http.post(
+      `${this.base}/api/notebook/export-comparison`,
+      { ...request, ...moneyColumns() },
+      { responseType: 'blob' },
+    );
   }
 
   // Native .xlsx of what step 4 shows (filters applied, the uploaded file's

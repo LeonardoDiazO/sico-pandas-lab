@@ -100,6 +100,28 @@ describe('board models: «Resaltar» (13-3)', () => {
   });
 });
 
+describe('board models: «Comparar cortes» (13-4)', () => {
+  const COMPARE: PieceSelection = {
+    ...SUMMARY,
+    rows: 'Zona',
+    showPercent: false,
+    topN: null,
+    chart: 'ranking',
+    compare: {
+      mode: 'file', dimension: 'Zona', valueColumn: 'Saldo', agg: 'sum', labels: ['Oct', 'Nov'],
+      swap: false, dateColumn: null, periods: null,
+    },
+  };
+  const piece = { id: 'c', kind: 'compare' as const, title: 'Cortes', x: 0, y: 0, w: 8, h: 6, selection: COMPARE };
+
+  it('a compare piece exports its comparison and survives a reload; a damaged one is dropped', () => {
+    expect(exportPiece(piece)).toEqual({ kind: 'compare', title: 'Cortes', compare: COMPARE.compare!, dateColumns: [] });
+    expect(isBoardPiece(JSON.parse(JSON.stringify(piece)))).toBeTrue();
+    expect(isBoardPiece({ ...piece, selection: { ...COMPARE, compare: { ...COMPARE.compare, agg: 'mean' } } })).toBeFalse();
+    expect(isBoardPiece({ ...piece, selection: { ...COMPARE, compare: null } })).toBeFalse();
+  });
+});
+
 describe('BoardStoreService', () => {
   beforeEach(clearStorage);
   afterEach(clearStorage);
@@ -254,6 +276,33 @@ describe('DashboardBoardComponent', () => {
     expect(st.view).toBe('pareto');
     expect(st.records.length).toBe(2);
     expect(st.money).toBeTrue();
+  });
+
+  it('a compare piece is recalculated with the filters, never opens rows, and says when its second file is gone', () => {
+    const selection: PieceSelection = {
+      ...SUMMARY,
+      rows: 'Zona',
+      chart: 'ranking',
+      compare: {
+        mode: 'file', dimension: 'Zona', valueColumn: 'Saldo', agg: 'sum', labels: ['Oct', 'Nov'],
+        swap: false, dateColumn: null, periods: null,
+      },
+    };
+    c.filters = [{ column: 'Zona', values: ['Norte'] }];
+    const piece = store.add({ kind: 'compare', title: 'Cortes', selection })!;
+    const req = http.expectOne((r) => r.url.endsWith('/compare-cuts'));
+    expect(req.request.body).toEqual(
+      jasmine.objectContaining({ variable: 'df', filters: c.filters, compare: selection.compare }),
+    );
+    req.flush(ok({ result_records: [{ Zona: 'Norte' }, { Zona: 'Total general' }] }));
+    expect(c.state(piece.id).empty).toBeFalse();
+    expect(c.detailContext(piece)).toBeNull();
+    setFilters([]);
+    http.expectOne((r) => r.url.endsWith('/compare-cuts')).flush(
+      { success: false, status: 409, message: 'Vuelve a subir el segundo archivo en Comparar cortes.', data: null },
+      { status: 409, statusText: 'Conflict' },
+    );
+    expect(c.state(piece.id).error).toBe('Vuelve a subir el segundo archivo en Comparar cortes.');
   });
 
   it('"Ver las filas": a bar, a cell and a figure ask for their rows; never while capturing', () => {

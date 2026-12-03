@@ -10,6 +10,7 @@ import { ChartCanvasComponent } from './chart-canvas/chart-canvas.component';
 import { ChartHelperComponent } from './chart-helper/chart-helper.component';
 import { CodeCellComponent } from './code-cell/code-cell.component';
 import { ColumnClassificationComponent } from './column-classification/column-classification.component';
+import { CompareCutsComponent } from './compare-cuts/compare-cuts.component';
 import { CuadreLineComponent } from './cuadre/cuadre-line.component';
 import { DashboardBoardComponent } from './dashboard-board/dashboard-board.component';
 import { DataSourcePanelComponent } from './data-source-panel/data-source-panel.component';
@@ -42,6 +43,7 @@ import { TableFormatPickerComponent } from './table-format/table-format-picker.c
     DetailRowsDialogComponent,
     CuadreLineComponent,
     TableFormatPickerComponent,
+    CompareCutsComponent,
   ],
   imports: [CommonModule, FormsModule, MonacoEditorModule],
   exports: [
@@ -63,6 +65,7 @@ import { TableFormatPickerComponent } from './table-format/table-format-picker.c
     DetailRowsDialogComponent,
     CuadreLineComponent,
     TableFormatPickerComponent,
+    CompareCutsComponent,
     CommonModule,
     FormsModule,
   ],

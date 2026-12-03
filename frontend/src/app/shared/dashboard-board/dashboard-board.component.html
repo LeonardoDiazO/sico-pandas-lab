@@ -172,6 +172,10 @@
           } @else if (st.svg) {
             <app-cell-result class="piece-svg" [result]="st.svg" [fill]="true"></app-cell-result>
           }
+        } @else if (p.kind === 'compare') {
+          <div class="piece-table">
+            <app-cell-result [result]="st.result" [hideChart]="true" [alignCells]="true" [fill]="true"></app-cell-result>
+          </div>
         } @else {
           @if (!presenting && !capturing) {
             <app-table-format-picker
@@ -196,7 +200,7 @@
             ></app-cell-result>
           </div>
         }
-        @if (p.kind !== 'kpi') {
+        @if (p.kind !== 'kpi' && p.kind !== 'compare') {
           <app-cuadre-line
             class="piece-cuadre"
             [cuadre]="st.result.cuadre"

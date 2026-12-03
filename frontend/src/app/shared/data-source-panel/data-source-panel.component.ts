@@ -301,7 +301,7 @@ export class DataSourcePanelComponent implements OnInit {
   // Every successful bind goes through the shared state first, so the
   // other (kept-alive) screens learn the session's data changed.
   private emitLoaded(result: LoadResult): void {
-    this.dataset.registerLoad(result, this.origin);
+    this.dataset.registerLoad(result, this.origin, this.lastFileName);
     this.loaded.emit(result);
   }
 

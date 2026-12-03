@@ -2365,3 +2365,258 @@ def test_export_excel_format_with_the_real_reports(client, name, rows, columns_b
             letters, covered = _cf_columns(str(r.sqref)), _cf_rows(str(r.sqref))
             assert "A" not in letters and not (letters & excluded), (name, fmt, r.sqref)
             assert not (covered & _folded_rows(ws)), (name, fmt, r.sqref)
+
+
+# --- Comparar cortes (13.4) ---------------------------------------------------
+
+
+def _xlsx_of(df):
+    buf = io.BytesIO()
+    df.to_excel(buf, index=False)
+    buf.seek(0)
+    return buf
+
+
+def _compare_main():
+    return pd.DataFrame({
+        "Zona": ["A", "B", "C", "D", "A"],
+        "Razón": ["x", "y", "x", "y", "y"],
+        "Saldo": [100.0, 40.0, -100.0, 70.0, 5.0],
+        "Fecha": pd.to_datetime(["2026-10-03", "2026-10-20", "2026-11-02", "2026-11-25", "2026-10-09"]),
+    })
+
+
+def _compare_second():
+    # Other capitals, accents and spaces in the headers; "N/D" in the value.
+    return pd.DataFrame({
+        "zona": ["A", "N", "C", "D", "A"],
+        "Razon": ["x", "y", "x", "y", "y"],
+        " SALDO ": [150.0, 80.0, -50.0, "N/D", 6.0],
+        "Extra": [1, 2, 3, 4, 5],
+    })
+
+
+_CMP = {"mode": "file", "dimension": "Zona", "valueColumn": "Saldo", "agg": "sum", "labels": ["Oct", "Nov"]}
+
+
+def _upload_compare(client, second=None, name="noviembre 2026.xlsx"):
+    client.post("/api/notebook/upload-excel", data={"file": (_xlsx_of(_compare_main()), "octubre.xlsx")},
+                content_type="multipart/form-data")
+    return client.post(
+        "/api/notebook/comparison-file",
+        data={"file": (_xlsx_of(_compare_second() if second is None else second), name)},
+        content_type="multipart/form-data",
+    )
+
+
+def test_comparison_file_matches_columns_and_keeps_the_main_file(client):
+    response = _upload_compare(client)
+    assert response.status_code == 200
+    data = response.get_json()["data"]
+    assert data["rows"] == 5 and data["label"] == "noviembre 2026"
+    assert {p["primero"]: p["segundo"] for p in data["emparejadas"]} == {
+        "Zona": "zona", "Razón": "Razon", "Saldo": "SALDO"}
+    assert data["solo1"] == ["Fecha"] and data["solo2"] == ["Extra"]
+    assert data["pocas"] is False and data["warning"] is None
+    # The main file, its profile and its rows didn't change.
+    pivot = client.post("/api/notebook/pivot-table", json={
+        "variable": "df", "rows": ["Zona"], "valueColumn": "Saldo", "agg": "sum"}).get_json()["data"]
+    assert pivot["error"] is None and pivot["result_records"][-1]["Total general"] == "$ 115"
+    names = client.post("/api/notebook/execute", json={"code": "list(df_corte_2.columns)"}).get_json()["data"]
+    assert names["result_text"] == "['Zona', 'Razón', 'Saldo', 'Extra']"
+
+
+def test_comparison_file_errors_and_other_report_warning(client):
+    no_main = client.post("/api/notebook/comparison-file", data={"file": (_xlsx_of(_compare_second()), "b.xlsx")},
+                          content_type="multipart/form-data")
+    assert no_main.status_code == 400
+    other = _upload_compare(client, second=pd.DataFrame({"Zona": ["A"], "Otra": [1], "Mas": [2]}))
+    data = other.get_json()["data"]
+    assert data["pocas"] is True and data["warning"].startswith("Parece otro reporte")
+    bad = client.post("/api/notebook/comparison-file", data={"file": (io.BytesIO(b"a,b"), "b.csv")},
+                      content_type="multipart/form-data")
+    assert bad.status_code == 400
+    missing = client.post("/api/notebook/comparison-file", data={}, content_type="multipart/form-data")
+    assert missing.status_code == 400
+
+
+def test_comparison_file_takes_the_sheet_with_more_matched_columns(client):
+    client.post("/api/notebook/upload-excel", data={"file": (_xlsx_of(_compare_main()), "octubre.xlsx")},
+                content_type="multipart/form-data")
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf) as writer:
+        pd.DataFrame({"Otra": ["a", "b"], "Cosa": [1, 2]}).to_excel(writer, sheet_name="Notas", index=False)
+        _compare_second().to_excel(writer, sheet_name="Datos", index=False)
+    buf.seek(0)
+    data = client.post("/api/notebook/comparison-file", data={"file": (buf, "libro.xlsx")},
+                       content_type="multipart/form-data").get_json()
+    assert data["data"]["sheet"] == "Datos" and "«Datos»" in data["message"]
+
+
+def test_compare_cuts_filters_both_cuts_and_totals_match_the_builder(client):
+    _upload_compare(client)
+    filters = [{"column": "Razón", "values": ["y"]}]
+    body = client.post("/api/notebook/compare-cuts", json={"variable": "df", "compare": _CMP, "filters": filters})
+    assert body.status_code == 200
+    data = body.get_json()["data"]
+    assert data["error"] is None
+    total = data["result_records"][-1]
+    assert total["Zona"] == "Total general"
+    main_total = client.post("/api/notebook/pivot-table", json={
+        "variable": "df", "rows": ["Zona"], "valueColumn": "Saldo", "agg": "sum", "filters": filters,
+    }).get_json()["data"]["result_records"][-1]["Total general"]
+    assert total["Oct"] == main_total == "$ 115"
+    assert total["Nov"] == "$ 86"  # N (80) + A (6); D's "N/D" counts as empty
+    assert data["resumen"]["diferencia"] == data["resumen"]["total2"] - data["resumen"]["total1"]
+    assert data["labels"] == ["Oct", "Nov"] and data["totalLabel"] == "Total general"
+    assert any("no es número" in n for n in data["notices"])
+    assert "COMPARACION=" not in (data["stdout"] or "")
+    # Nothing of the comparison stays in the session (only the second file).
+    left = client.post("/api/notebook/execute", json={
+        "code": "sorted(k for k in globals() if k.startswith('_') and k not in ('__builtins__', '__import__'))"
+    }).get_json()["data"]
+    assert left["result_text"] == "[]"
+
+
+def test_compare_cuts_dates_mode_and_its_errors(client):
+    client.post("/api/notebook/upload-excel", data={"file": (_xlsx_of(_compare_main()), "octubre.xlsx")},
+                content_type="multipart/form-data")
+    periods = [{"from": "2026-10-01", "to": "2026-10-31"}, {"from": "2026-11-01", "to": "2026-11-30"}]
+    dates = {**_CMP, "mode": "dates", "dateColumn": "Fecha", "periods": periods, "labels": []}
+    data = client.post("/api/notebook/compare-cuts", json={"variable": "df", "compare": dates}).get_json()["data"]
+    assert data["labels"] == ["2026-10", "2026-11"]
+    rows = {r["Zona"]: r for r in data["result_records"]}
+    assert rows["A"]["2026-10"] == "$ 105" and rows["A"]["Estado"] == "Ya no está"
+    crossing = client.post("/api/notebook/compare-cuts", json={"variable": "df", "compare": {
+        **dates, "periods": [{"from": "2026-10-01", "to": "2026-11-05"}, periods[1]]}})
+    assert crossing.status_code == 400 and crossing.get_json()["message"].startswith("Los periodos se cruzan")
+    no_column = client.post("/api/notebook/compare-cuts", json={"variable": "df", "compare": {**dates, "dateColumn": "X"}})
+    assert no_column.status_code == 400
+    # File mode without a second file in the session: 409.
+    lost = client.post("/api/notebook/compare-cuts", json={"variable": "df", "compare": _CMP})
+    assert lost.status_code == 409
+    assert lost.get_json()["message"] == "Vuelve a subir el segundo archivo en Comparar cortes."
+
+
+def test_compare_cuts_missing_column_or_filter_in_the_second_file(client):
+    _upload_compare(client, second=_compare_second().drop(columns=[" SALDO "]))
+    missing = client.post("/api/notebook/compare-cuts", json={"variable": "df", "compare": _CMP})
+    assert missing.status_code == 400
+    assert missing.get_json()["message"] == "La columna «Saldo» no está en el segundo archivo."
+    _upload_compare(client)
+    blocked = client.post("/api/notebook/compare-cuts", json={
+        "variable": "df", "compare": _CMP, "filters": [{"column": "Fecha", "from": "2026-10-01"}]})
+    assert blocked.status_code == 400 and "«Fecha»" in blocked.get_json()["message"]
+    bad = client.post("/api/notebook/compare-cuts", json={"variable": "df", "compare": {**_CMP, "agg": "mean"}})
+    assert bad.status_code == 400
+    not_in_main = client.post("/api/notebook/compare-cuts", json={"variable": "df", "compare": {**_CMP, "dimension": "Extra"}})
+    assert not_in_main.status_code == 400
+
+
+def test_export_comparison_sheets_and_formats(client):
+    from openpyxl import load_workbook
+
+    _upload_compare(client)
+    response = client.post("/api/notebook/export-comparison", json={
+        "variable": "df", "compare": _CMP, "filters": [{"column": "Razón", "values": ["x", "y"]}]})
+    assert response.status_code == 200
+    book = load_workbook(io.BytesIO(response.data))
+    assert book.sheetnames == ["Comparación", "Columnas", "Filtros"]
+    ws = book["Comparación"]
+    header = [c.value for c in ws[1]]
+    assert header == ["Zona", "Oct", "Nov", "Diferencia", "% variación", "Cambio", "Estado"]
+    last = [c for c in ws[ws.max_row]]
+    assert last[0].value == "Total general" and last[0].font.bold
+    assert last[3].value == last[2].value - last[1].value
+    assert last[1].number_format == '"$ "#,##0' and last[4].number_format == "0.0%"
+    columns = [[c.value for c in row] for row in book["Columnas"].iter_rows(min_row=2)]
+    assert ["Razón", "Razon", "Emparejadas (mismo nombre escrito distinto)"] in columns
+    assert ["Fecha", None, "Solo en el primer archivo"] in columns
+    assert ["Segundo archivo: noviembre 2026.xlsx", None, None] in columns
+    client.post("/api/notebook/execute", json={"code": "del df_corte_2"})
+    lost = client.post("/api/notebook/export-comparison", json={"variable": "df", "compare": _CMP})
+    assert lost.status_code == 409
+
+
+def test_board_compare_piece_recalculates_and_keeps_the_other_pieces(client):
+    from openpyxl import load_workbook
+
+    _upload_compare(client)
+    filters = [{"column": "Razón", "values": ["y"]}]
+    pieces = [
+        {"kind": "table", "title": "Antes", "groupColumns": ["Zona"], "valueColumn": "Saldo", "agg": "sum"},
+        {"kind": "compare", "title": "Cortes", "compare": _CMP},
+        {"kind": "table", "title": "Después", "groupColumns": ["Zona"], "valueColumn": "Saldo", "agg": "sum"},
+    ]
+    response = client.post("/api/notebook/export-excel", json={"variable": "df", "pieces": pieces, "filters": filters})
+    assert response.status_code == 200
+    rows = [r for r in load_workbook(io.BytesIO(response.data))["Tablero"].iter_rows(values_only=True)]
+    titles = [r[0] for r in rows]
+    assert "Cortes" in titles
+    start = titles.index("Cortes")
+    assert rows[start + 1][:5] == ("Zona", "Oct", "Nov", "Diferencia", "% variación")
+    total = next(r for r in rows[start:] if r[0] == "Total general")
+    assert total[1:4] == (115, 86, -29)
+    # Formats of the piece in "Tablero": pesos, % as a fraction, «—» without a base.
+    sheet = load_workbook(io.BytesIO(response.data))["Tablero"]
+    cells = {}
+    for r in sheet.iter_rows(min_row=start + 3):
+        if r[0].value in ("A", "N"):
+            cells.setdefault(r[0].value, r)  # the comparison's rows come first
+    assert cells["A"][1].number_format == '"$ "#,##0' and cells["A"][3].number_format == '"$ "#,##0'
+    assert cells["A"][4].value == pytest.approx(0.2) and cells["A"][4].number_format == "0.0%"
+    assert cells["N"][4].value == "—"
+    # The piece after the comparison still sees the filtered rows (_filtrado intact).
+    after = titles.index("Después")
+    after_rows = [r[0] for r in rows[after + 2: after + 6] if r[0]]
+    assert "C" not in after_rows and "A" in after_rows
+    # Without the second file the piece says so; the rest of the board still downloads.
+    client.post("/api/notebook/execute", json={"code": "del df_corte_2"})
+    response = client.post("/api/notebook/export-excel", json={"variable": "df", "pieces": pieces})
+    assert response.status_code == 200
+    rows = [r[0] for r in load_workbook(io.BytesIO(response.data))["Tablero"].iter_rows(values_only=True)]
+    assert "Vuelve a subir el segundo archivo en Comparar cortes." in rows
+    bad = client.post("/api/notebook/export-excel", json={"variable": "df", "pieces": [
+        {"kind": "compare", "title": "x", "compare": {**_CMP, "agg": "mean"}}]})
+    assert bad.status_code == 400
+
+
+def test_compare_cuts_without_the_main_file_says_so_in_plain_words(client):
+    _upload_compare(client)
+    client.post("/api/notebook/execute", json={"code": "del df"})
+    response = client.post("/api/notebook/compare-cuts", json={"variable": "df", "compare": _CMP})
+    assert response.status_code == 409
+    assert response.get_json()["message"] == "La sesión se reinició, vuelve a subir el archivo."
+
+
+def test_a_new_main_file_forgets_the_second_file(client):
+    _upload_compare(client)
+    client.post("/api/notebook/upload-excel", data={"file": (_xlsx_of(_compare_main()), "octubre.xlsx")},
+                content_type="multipart/form-data")
+    left = client.post("/api/notebook/execute", json={"code": "'df_corte_2' in globals()"}).get_json()["data"]
+    assert left["result_text"] == "False"
+    lost = client.post("/api/notebook/compare-cuts", json={"variable": "df", "compare": _CMP})
+    assert lost.status_code == 409
+
+
+def test_comparison_file_without_a_usable_sheet_returns_the_profiler_message(client):
+    client.post("/api/notebook/upload-excel", data={"file": (_xlsx_of(_compare_main()), "octubre.xlsx")},
+                content_type="multipart/form-data")
+    response = client.post("/api/notebook/comparison-file", data={"file": (_xlsx_of(pd.DataFrame()), "vacio.xlsx")},
+                           content_type="multipart/form-data")
+    assert response.status_code == 400
+    assert response.get_json()["message"]
+
+
+def test_board_compare_piece_without_rows_says_there_is_no_data(client):
+    from openpyxl import load_workbook
+
+    _upload_compare(client)
+    # Two periods without data: only the "Total general" row would be left.
+    periods = [{"from": "2020-01-01", "to": "2020-01-31"}, {"from": "2020-02-01", "to": "2020-02-29"}]
+    dates = {**_CMP, "mode": "dates", "dateColumn": "Fecha", "periods": periods, "labels": []}
+    pieces = [{"kind": "compare", "title": "Cortes", "compare": dates}]
+    response = client.post("/api/notebook/export-excel", json={"variable": "df", "pieces": pieces})
+    assert response.status_code == 200, response.get_json()
+    rows = [r[0] for r in load_workbook(io.BytesIO(response.data))["Tablero"].iter_rows(values_only=True)]
+    assert "Sin datos con estos filtros" in rows and "Total general" not in rows

@@ -434,11 +434,88 @@ export interface ExcelExportRequest {
   pieces?: BoardExportPiece[];
 }
 
+// «Comparar cortes» (13-4): the same report at two moments. Corte 1 is the
+// main file (or the older period); corte 2 a second file uploaded for the
+// comparison (`swap`: the other way round) or another period of a date
+// column. `labels` go in the final order (corte 1, corte 2).
+export type CompareMode = 'file' | 'dates';
+
+export interface ComparePeriod {
+  from: string;
+  to: string;
+}
+
+export interface CompareSelection {
+  mode: CompareMode;
+  dimension: string;
+  // null = "Contar filas" (agg 'count').
+  valueColumn: string | null;
+  agg: 'sum' | 'count';
+  labels: string[];
+  swap: boolean;
+  dateColumn: string | null;
+  periods: ComparePeriod[] | null;
+}
+
+export interface CompareRequest {
+  variable: string;
+  filters: ManualFilter[];
+  compare: CompareSelection;
+  dateColumns: string[];
+}
+
+// POST /comparison-file: how the second file's columns were matched.
+export interface ColumnPair {
+  primero: string;
+  segundo: string;
+}
+
+export interface ComparisonFileResult {
+  rows: number;
+  columns: string[];
+  // The sheet taken from a workbook with several (null: one sheet).
+  sheet: string | null;
+  usableSheets: number;
+  emparejadas: ColumnPair[];
+  solo1: string[];
+  solo2: string[];
+  // Fewer than half of the main file's columns matched: "Parece otro reporte".
+  pocas: boolean;
+  warning: string | null;
+  // The file name without extension (default label of the cut).
+  label: string;
+  fileName: string;
+}
+
+// The comparison's headline: new / gone / in both, the totals.
+export interface CompareSummary {
+  nuevos: number;
+  yaNoEstan: number;
+  enAmbos: number;
+  grupos: number;
+  mostrados: number;
+  total1: number | null;
+  total2: number | null;
+  diferencia: number | null;
+  variacion: number | null;
+  dinero: boolean;
+  etiquetas: string[];
+}
+
+export interface CompareResult extends TableResult {
+  labels?: string[];
+  dimensionLabel?: string;
+  money?: boolean;
+  resumen?: CompareSummary | null;
+}
+
 // One piece of "Mi tablero" as the Excel export receives it: the builder's
 // selection that produced it (never its numbers), or a note's text.
 export interface BoardExportPiece {
-  kind: 'chart' | 'table' | 'kpi' | 'note';
+  kind: 'chart' | 'table' | 'kpi' | 'note' | 'compare';
   title: string;
+  // «Comparar cortes» (13-4): the comparison that produced the piece.
+  compare?: CompareSelection;
   text?: string;
   groupColumns?: string[];
   columnsBy?: string | null;
