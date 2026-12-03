@@ -228,8 +228,48 @@ cuando hay un solo valor). En la pestaña **Mi tablero**:
   se avisa «+ N filas más (ver Excel)». Mientras alguna pieza se está calculando
   (o falló), PDF e Imagen esperan y la pantalla dice cuántas faltan.
 
-El tablero queda guardado en tu navegador (no en el servidor). En otro navegador o
-equipo empezarás de cero.
+El tablero queda guardado en tu navegador (no en el servidor). Para llevarlo a
+otro navegador o equipo, o guardarlo para el mes siguiente, usa **Guardar tablero**
+(ver abajo).
+
+#### Guardar y compartir el tablero
+
+- **Guardar tablero**, en la barra de *Mi tablero*, descarga un archivo
+  `tablero-AAAA-MM-DD.json`. Necesita al menos una pieza, y funciona aunque la
+  sesión se haya reiniciado (así rescatas el trabajo).
+- **Qué lleva**: las piezas con su lugar y tamaño, los filtros del paso 4, lo que
+  es cada columna y cómo se resume, las marcas «Es dinero», el tipo de reporte,
+  las columnas calculadas, las notas y los comentarios. **No lleva las filas del
+  Excel** ni una foto de las cifras, pero sí los nombres de las columnas, los
+  valores que elegiste en los filtros y los textos que escribiste: compártelo
+  solo con quien pueda verlos.
+- **Para abrirlo**, quien lo reciba necesita **su copia del mismo Excel**: lo sube
+  en el paso 1 y pulsa **Abrir tablero guardado** (en el paso 1 o en la barra de
+  *Mi tablero*). Sin Excel cargado el botón dice «Primero sube tu copia del Excel».
+  Las cifras se calculan otra vez con ese Excel.
+- **Antes de abrir** aparece un resumen con la fecha en que se guardó (así sabes
+  de qué mes es). Si todo cuadra dice «El Excel coincide con el tablero.». Si no:
+  - las columnas se comparan por su nombre exacto (no se adivinan parecidos); si
+    falta una, se omite lo que la usa (piezas, filtros, columnas calculadas) y el
+    resumen lo nombra;
+  - las columnas nuevas del Excel quedan con lo que sugiere la aplicación;
+  - si cambió el tipo de una columna o el número de filas, solo se avisa, por
+    ejemplo «Las cifras pueden ser distintas: el tablero se guardó con 519 filas y
+    este archivo tiene 530»; la columna que cambió de tipo queda con lo que sugiere
+    la aplicación;
+  - si no queda ninguna pieza con cifras (unas notas solas no bastan), dice «Este
+    Excel no tiene las columnas que usa el tablero.» y no deja abrir. Si el archivo
+    no trae ninguna pieza que sirva, dice «El archivo no trae ninguna pieza que se
+    pueda abrir.».
+- **Abrir** reemplaza el tablero actual (el resumen avisa cuántas piezas se
+  reemplazan); **Cancelar** no cambia nada. Si al abrir se pierde la conexión o
+  falla el servidor, tampoco cambia nada: inténtalo otra vez. Al abrir se crean las columnas
+  calculadas, se aplican las columnas del paso 2 (se genera el paso 3 como
+  siempre), los filtros y las piezas, y quedas en *Mi tablero*.
+- Una comparación con un segundo archivo se guarda, pero el segundo archivo no
+  viaja: al abrirla pide «Vuelve a subir el segundo archivo en Comparar cortes».
+- **No hay enlaces** ni cuentas: el tablero solo viaja como archivo. Un archivo
+  dañado, de más de 1 MB o que no es un tablero no abre nada.
 
 #### Tablero listo y comentarios
 

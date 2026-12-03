@@ -85,6 +85,17 @@
           <button type="button" class="btn-secondary" (click)="openBuilder()">Armar mi propio análisis</button>
         </div>
       }
+      <div class="own-analysis shared-board">
+        <p>¿Te compartieron un tablero guardado? Sube tu copia del mismo Excel y ábrelo aquí.</p>
+        <div class="shared-board-action">
+          @if (openBoardBlockedReason) {
+            <span class="export-reason" role="status">{{ openBoardBlockedReason }}</span>
+          }
+          <button type="button" class="btn-secondary" (click)="chooseBoardFile()" [disabled]="!!openBoardBlockedReason">
+            Abrir tablero guardado
+          </button>
+        </div>
+      </div>
     </section>
 
     <!-- 2. Classify -->
@@ -301,6 +312,24 @@
             >
               {{ boardExporting === 'imagen' ? 'Preparando…' : 'Imagen' }}
             </button>
+            <button
+              type="button"
+              class="btn-secondary"
+              (click)="saveBoardFile()"
+              [disabled]="!!saveBoardBlockedReason"
+              [attr.title]="saveBoardBlockedReason ?? 'Descarga un archivo con este tablero para abrirlo otro mes o compartirlo (no lleva las filas del Excel)'"
+            >
+              Guardar tablero
+            </button>
+            <button
+              type="button"
+              class="btn-secondary"
+              (click)="chooseBoardFile()"
+              [disabled]="!!openBoardBlockedReason"
+              [attr.title]="openBoardBlockedReason ?? 'Abre un tablero guardado con este mismo Excel (reemplaza el tablero actual)'"
+            >
+              Abrir tablero guardado
+            </button>
             @if (readyBoardLabel; as ready) {
               <button
                 type="button"
@@ -314,6 +343,11 @@
             }
             @if (templateMessage) {
               <span class="export-reason" role="alert">{{ templateMessage }}</span>
+            }
+            @if (saveBoardBlockedReason && boardStore.count === 0) {
+              <span class="export-reason" role="status">{{ saveBoardBlockedReason }}</span>
+            } @else if (openingBoard) {
+              <span class="export-reason" role="status">Abriendo el tablero…</span>
             }
             @if (boardCaptureBlockedReason && boardStore.count > 0) {
               <span class="export-reason" role="status">{{ boardCaptureBlockedReason }}</span>
@@ -340,6 +374,18 @@
       }
     </section>
   </div>
+
+  <!-- «Abrir tablero guardado» (13-8): one file input and the summary dialog for both buttons. -->
+  <input
+    #boardFileInput
+    type="file"
+    accept=".json,application/json"
+    class="sr-only"
+    tabindex="-1"
+    aria-hidden="true"
+    (change)="onBoardFileChosen($event)"
+  />
+  <app-board-file-dialog (accept)="openSharedBoard($event)" (cancel)="onBoardFileCancel()"></app-board-file-dialog>
 
   <!-- "Ver las filas" of any figure (steps 3 and 4): one dialog, on top of everything. -->
   <app-detail-rows-dialog [variable]="excelProfile?.variable ?? null"></app-detail-rows-dialog>

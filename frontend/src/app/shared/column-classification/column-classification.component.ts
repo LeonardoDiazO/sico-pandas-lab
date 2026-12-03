@@ -1,5 +1,5 @@
 import { Component, EventEmitter, Input, OnChanges, OnDestroy, Output, SimpleChanges } from '@angular/core';
-import { Subscription } from 'rxjs';
+import { firstValueFrom, Subject, Subscription } from 'rxjs';
 
 import { Aggregation, ColumnClassification, ColumnRole, ExcelProfileColumn } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
@@ -116,6 +116,9 @@ export class ColumnClassificationComponent implements OnChanges, OnDestroy {
   // starts again from them, so one template never piles onto another.
   private beforeTemplate: ColumnClassification[] | null = null;
   private sub?: Subscription;
+  // Fires when a suggestion request ends (ok or not): «Abrir tablero guardado» waits for it.
+  private readonly suggestionDone = new Subject<void>();
+  private destroyed = false;
 
   constructor(private notebook: NotebookService) {}
 
@@ -127,11 +130,19 @@ export class ColumnClassificationComponent implements OnChanges, OnDestroy {
 
   ngOnDestroy(): void {
     this.sub?.unsubscribe();
+    this.destroyed = true;
+    // Whoever waits for the suggestion («Abrir tablero guardado») stops waiting.
+    this.loading = false;
+    this.suggestionDone.next();
   }
 
   fetchSuggestion(): void {
-    // A newer file replaces any suggestion still in flight for the old one.
+    // A newer file replaces any suggestion still in flight for the old one
+    // (whoever waited for that one stops waiting: it will never arrive).
     this.sub?.unsubscribe();
+    if (this.loading) {
+      this.suggestionDone.next();
+    }
     this.loading = true;
     this.errorMessage = null;
     this.classifications = [];
@@ -157,12 +168,14 @@ export class ColumnClassificationComponent implements OnChanges, OnDestroy {
         if (restore && restore !== 'ninguno') {
           this.applyReportType(restore);
         }
+        this.suggestionDone.next();
       },
       error: () => {
         this.loading = false;
         // The list keeps showing the type still kept in «Mi tablero».
         this.reportType = this.reportTypeToRestore ?? 'ninguno';
         this.errorMessage = 'No se pudo sugerir la clasificación de columnas.';
+        this.suggestionDone.next();
       },
     });
   }
@@ -331,6 +344,57 @@ export class ColumnClassificationComponent implements OnChanges, OnDestroy {
     }
     this.beforeTemplate = base;
     this.classifications = templateRoles(choice, this.profile?.columns ?? [], base.map((c) => ({ ...c })));
+  }
+
+  /**
+   * «Abrir tablero guardado» (13-8): waits for the suggestion, applies the
+   * saved roles, summaries and «Es dinero» marks over the columns that exist
+   * (the rest keep the suggestion; unknown names are ignored), selects the
+   * report type without re-applying its roles, and confirms. Returns the
+   * confirmed roles, or null when there is no suggestion or a Dimensión or
+   * Métrica is missing (nothing is confirmed then).
+   */
+  async applyShared(
+    roles: { name: string; role: ColumnRole; agg?: Aggregation }[],
+    money: Record<string, boolean>,
+    reportType: ReportTypeChoice | null = null,
+  ): Promise<ColumnClassification[] | null> {
+    const profile = this.profile;
+    if (this.loading) {
+      await firstValueFrom(this.suggestionDone);
+    }
+    // Gone, another file, or its suggestion still on the way: nothing is applied.
+    if (this.destroyed || this.profile !== profile || this.loading || !this.classifications.length) {
+      return null;
+    }
+    const byName = new Map(roles.map((r) => [r.name, r]));
+    this.classifications = this.classifications.map((c) => {
+      const saved = byName.get(c.name);
+      if (!saved || !this.roleOptions.includes(saved.role)) {
+        return { ...c };
+      }
+      const agg = saved.role === 'metrica' ? (saved.agg ?? c.agg ?? suggestAggregation(c.name)) : undefined;
+      return { ...c, role: saved.role, agg };
+    });
+    const next = { ...this.money };
+    for (const [name, value] of Object.entries(money)) {
+      if (this.isNumeric(name)) {
+        next[name] = value;
+      }
+    }
+    this.money = next;
+    this.publishMoney();
+    // The saved roles already carry the template: only the list shows it.
+    this.reportType = reportType ?? 'ninguno';
+    this.beforeTemplate = null;
+    if (this.missing) {
+      return null;
+    }
+    // Not blocked by `busy`: an analysis still running is replaced by this one.
+    this.confirmedSnapshot = this.snapshot();
+    const confirmed = this.classifications.map((c) => ({ ...c }));
+    this.confirmed.emit(confirmed);
+    return confirmed;
   }
 
   confirm(): void {

@@ -1,0 +1,51 @@
+<dialog
+  #dialogEl
+  class="board-file-dialog"
+  (close)="onClosed()"
+  (mousedown)="onDialogPointerDown($event)"
+  (click)="onDialogClick($event)"
+  [attr.aria-labelledby]="uid + '-title'"
+  [attr.aria-describedby]="uid + '-body'"
+>
+  @if (isOpen) {
+    <div class="dlg">
+      <header class="dlg-head">
+        <h2 [id]="uid + '-title'">Abrir tablero guardado</h2>
+        <button type="button" class="icon-btn" (click)="close()" title="Cerrar (Esc)" aria-label="Cerrar">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+        </button>
+      </header>
+
+      <div class="dlg-body" [id]="uid + '-body'">
+        @if (error) {
+          <p class="dlg-error" role="alert">{{ error }}</p>
+        } @else if (plan) {
+          @if (plan.bloqueado) {
+            <p class="dlg-error" role="alert">{{ plan.bloqueado }}</p>
+          }
+          @if (savedOn) {
+            <p class="dlg-note">{{ savedOn }}</p>
+          }
+          <ul class="dlg-list" [class.is-match]="plan.coincide">
+            @for (line of summary; track $index) {
+              <li>{{ line }}</li>
+            }
+          </ul>
+          @if (piecesText) {
+            <p class="dlg-note">{{ piecesText }}</p>
+          }
+          @if (replaceText && !plan.bloqueado) {
+            <p class="dlg-warn">{{ replaceText }}</p>
+          }
+        }
+      </div>
+
+      <footer class="dlg-foot">
+        <button type="button" class="btn-secondary" (click)="close()">{{ error ? 'Cerrar' : 'Cancelar' }}</button>
+        @if (!error) {
+          <button type="button" class="btn-primary" (click)="onAccept()" [disabled]="!canOpen">Abrir</button>
+        }
+      </footer>
+    </div>
+  }
+</dialog>

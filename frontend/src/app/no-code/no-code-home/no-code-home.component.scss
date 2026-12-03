@@ -559,3 +559,21 @@
     color: var(--brand-ink);
   }
 }
+
+// «Abrir tablero guardado» (13-8) en el paso 1.
+.shared-board {
+  border-style: solid;
+  border-color: var(--border);
+  background: var(--surface);
+
+  p {
+    color: var(--ink-muted);
+  }
+}
+
+.shared-board-action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.8rem;
+}

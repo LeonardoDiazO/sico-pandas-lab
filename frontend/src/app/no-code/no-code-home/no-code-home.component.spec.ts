@@ -1,7 +1,7 @@
-import { provideHttpClient } from '@angular/common/http';
+import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 
 import { DatasetService } from '../../core/dataset.service';
 import { SessionService } from '../../core/session.service';
@@ -1153,3 +1153,410 @@ describe('NoCodeHomeComponent columnas calculadas (13-6)', () => {
     expect(getMoneyColumns()).toBeNull();
   });
 });
+
+describe('NoCodeHomeComponent guardar y abrir el tablero (13-8)', () => {
+  const CXC: LoadResult = {
+    variable: 'df',
+    rows: 519,
+    columns: ['Zona', 'Subzona', 'Saldo', 'Corriente'],
+    profile: {
+      verdict: 'usable',
+      headerRowIndex: 0,
+      columns: [
+        { name: 'Zona', type: 'categorica' },
+        { name: 'Subzona', type: 'categorica' },
+        { name: 'Saldo', type: 'numerica', money: true },
+        { name: 'Corriente', type: 'numerica' },
+      ],
+      detail: '',
+    },
+  };
+  const VENCIDO: ComputedColumnDef = { name: 'Vencido', op: 'subtract', a: 'Saldo', b: 'Corriente', role: 'metrica', money: true };
+  const PCT: ComputedColumnDef = { name: '% vencido', op: 'percent', a: 'Saldo', b: 'Corriente', role: 'metrica', money: false };
+  const column = (def: ComputedColumnDef): ExcelProfileColumn => ({ name: def.name, type: 'numerica', money: def.money, computed: true });
+  const selection = (rows: string, valueColumn: string) => ({
+    rows,
+    columnsBy: null,
+    valueColumn,
+    agg: 'sum' as const,
+    showPercent: true,
+    topN: 20,
+    dateColumns: [],
+    chart: 'pareto' as const,
+    scatterX: null,
+  });
+  const ROLES = [
+    { name: 'Zona', role: 'dimension' as const },
+    { name: 'Subzona', role: 'dimension' as const },
+    { name: 'Saldo', role: 'metrica' as const, agg: 'sum' as const },
+    { name: 'Corriente', role: 'metrica' as const, agg: 'sum' as const },
+  ];
+  const clearAll = () => {
+    clearBoard();
+    for (const key of ['sico-pandas-lab-computed-columns', ROLES_STORAGE_KEY]) {
+      try {
+        localStorage.removeItem(key);
+      } catch {
+        // storage blocked
+      }
+    }
+  };
+
+  beforeEach(clearAll);
+  afterEach(() => {
+    clearAll();
+    setMoneyColumns(null);
+    setComputedMoney([], []);
+  });
+
+  interface Calls {
+    computed: ComputedColumnDef[][];
+    shared: unknown[][];
+  }
+
+  interface MakeOptions {
+    // Status the computed route answers for a call (null: as usual).
+    status?: (defs: ComputedColumnDef[], call: number) => number | null;
+    // What step 2 does: confirm (as the real one) or nothing (null).
+    shared?: 'confirm' | 'null';
+    load?: LoadResult;
+  }
+
+  /** The screen with a mocked server; `failing`: names the computed route rejects (422). */
+  function make(failing: string[] = [], opts: MakeOptions = {}) {
+    const calls: Calls = { computed: [], shared: [] };
+    const notebook = {
+      autoAnalysis: () => of({ success: true, status: 200, message: 'ok', data: { bloques: [{}], resumen: {} } }),
+      applyComputedColumns: (_v: string, defs: ComputedColumnDef[]) => {
+        calls.computed.push(defs);
+        const status = opts.status?.(defs, calls.computed.length) ?? null;
+        if (status !== null) {
+          return throwError(() => new HttpErrorResponse({ status }));
+        }
+        if (defs.some((d) => failing.includes(d.name))) {
+          return throwError(() => new HttpErrorResponse({ status: 422 }));
+        }
+        return of({ success: true, status: 200, message: 'ok', data: { columns: defs.map(column), notes: [], second: null } });
+      },
+    } as unknown as NotebookService;
+    const dataset = new DatasetService();
+    const store = board();
+    const c = new NoCodeHomeComponent(notebook, toast(), dataset, store);
+    dataset.registerLoad(opts.load ?? CXC, 'sin-codigo');
+    // Paso 2 montado: applyShared confirma como el componente real.
+    const classification = {
+      classifications: [] as unknown[],
+      applyShared: (roles: typeof ROLES, money: Record<string, boolean>, type: string) => {
+        calls.shared.push([roles, money, type]);
+        if (opts.shared === 'null') {
+          return Promise.resolve(null);
+        }
+        const confirmed = roles.map((r) => ({ ...r }));
+        c.onClassificationConfirmed(confirmed);
+        return Promise.resolve(confirmed);
+      },
+    };
+    const dialog = { open: jasmine.createSpy('open') };
+    Object.assign(c as unknown as Record<string, unknown>, { classification, boardFileDialog: dialog });
+    const shown: { text: string; ok: boolean }[] = [];
+    spyOn(c['toast'] as unknown as { show: () => void }, 'show').and.callFake(((text: string, ok: boolean) =>
+      shown.push({ text, ok })) as never);
+    return { c, store, calls, dialog, shown };
+  }
+
+  /** The .json «Guardar tablero» downloads from a screen. */
+  function savedText(c: NoCodeHomeComponent): Promise<string> {
+    let blob: Blob | null = null;
+    spyOn(c as unknown as { saveBlob: (b: Blob, n: string) => void }, 'saveBlob').and.callFake((b: Blob) => (blob = b));
+    c.saveBoardFile();
+    return blob!.text();
+  }
+
+  /** A board built on the colleague's screen: 2 pieces, a filter, a computed column. */
+  async function colleagueFile(): Promise<string> {
+    const { c } = make();
+    c.onComputedSave([VENCIDO]);
+    c.onClassificationConfirmed(ROLES);
+    c.onReportTypeChange('ninguno');
+    c.onManualFilters([{ column: 'Zona', values: ['NORTE'] }]);
+    c.onPin({ kind: 'chart', title: 'Saldo por Zona', selection: selection('Zona', 'Saldo') });
+    c.onPin({ kind: 'table', title: 'Vencido por Subzona', selection: selection('Subzona', 'Vencido') });
+    return savedText(c);
+  }
+
+  it('«Guardar tablero» needs a piece and says why; then downloads tablero-AAAA-MM-DD.json without rows', async () => {
+    const { c } = make();
+    expect(c.saveBoardBlockedReason).toBe('Fija alguna pieza para poder guardar el tablero.');
+    const text = await colleagueFile();
+    const file = JSON.parse(text);
+    expect(file.formato).toBe('sico-pandas-lab-tablero');
+    expect(file.piezas.length).toBe(2);
+    expect(file.calculadas).toEqual([VENCIDO]);
+    expect(file.filtros).toEqual([{ column: 'Zona', values: ['NORTE'] }]);
+    expect(file.archivo.filas).toBe(519);
+    expect(file.archivo.columnas.map((col: { name: string }) => col.name)).toEqual(['Zona', 'Subzona', 'Saldo', 'Corriente']);
+  });
+
+  it('works after the session restarted (it rescues the work); its name carries the date', () => {
+    const { c, store } = make();
+    c.onPin({ kind: 'chart', title: 'Saldo por Zona', selection: selection('Zona', 'Saldo') });
+    store.sessionLost = true;
+    const save = spyOn(c as unknown as { saveBlob: (b: Blob, n: string) => void }, 'saveBlob');
+    expect(c.saveBoardBlockedReason).toBeNull();
+    c.saveBoardFile();
+    expect(save.calls.mostRecent().args[1]).toMatch(/^tablero-\d{4}-\d{2}-\d{2}\.json$/);
+    expect(c.openBoardBlockedReason).toContain('La sesión se reinició');
+  });
+
+  it('without an Excel both buttons say why', () => {
+    const c = new NoCodeHomeComponent({} as NotebookService, toast(), new DatasetService(), board());
+    expect(c.openBoardBlockedReason).toBe('Primero sube tu copia del Excel.');
+    expect(c.saveBoardBlockedReason).toBe('Primero sube tu copia del Excel.');
+  });
+
+  it('a damaged or too big file opens only the error in the dialog', async () => {
+    const { c, dialog } = make();
+    await c.readSharedBoard(new Blob(['no es json']));
+    expect(dialog.open.calls.mostRecent().args[0]).toEqual({ ok: false, error: 'Este archivo no es un tablero guardado.' });
+    await c.readSharedBoard(new Blob(['x'.repeat(1024 * 1024 + 1)]));
+    expect(dialog.open.calls.mostRecent().args[0]).toEqual({ ok: false, error: 'El archivo es muy grande.' });
+  });
+
+  it('«Cancelar» leaves the board, roles and filters as they were', async () => {
+    const text = await colleagueFile();
+    clearAll();
+    const { c, store, dialog, calls } = make();
+    c.onPin({ kind: 'chart', title: 'Mía', selection: selection('Zona', 'Saldo') });
+    c.onManualFilters([{ column: 'Subzona', values: ['A'] }]);
+    await c.readSharedBoard(new Blob([text]));
+    expect(dialog.open.calls.mostRecent().args[1]).toBe(1);
+    c.onBoardFileCancel();
+    expect(store.pieces.map((p) => p.title)).toEqual(['Mía']);
+    expect(c.manualFilters).toEqual([{ column: 'Subzona', values: ['A'] }]);
+    expect(calls.computed.length).toBe(0);
+    expect(calls.shared.length).toBe(0);
+  });
+
+  it('«Abrir» applies computed columns, roles, filters and pieces in order, and survives a reload', async () => {
+    const text = await colleagueFile();
+    clearAll();
+    const { c, store, dialog, calls, shown } = make();
+    c.onPin({ kind: 'chart', title: 'Mía', selection: selection('Zona', 'Saldo') });
+    await c.readSharedBoard(new Blob([text]));
+    const read = dialog.open.calls.mostRecent().args[0];
+    expect(read.ok).toBeTrue();
+    expect(read.plan.coincide).toBeTrue();
+    await c.openSharedBoard(read.plan);
+
+    expect(calls.computed).toEqual([[VENCIDO]]);
+    expect(c.computedDefs).toEqual([VENCIDO]);
+    const [roles, money] = calls.shared[0] as [unknown, Record<string, boolean>];
+    expect(roles).toEqual(ROLES);
+    expect(money['Saldo']).toBeTrue();
+    expect(money['Corriente']).toBeFalse();
+    expect(c.effectiveProfile!.columns.map((col) => col.name)).toContain('Vencido');
+    expect(c.filtersToRestore).toEqual([{ column: 'Zona', values: ['NORTE'] }]);
+    expect(c.manualFilters).toEqual([{ column: 'Zona', values: ['NORTE'] }]);
+    expect(store.pieces.map((p) => p.title)).toEqual(['Saldo por Zona', 'Vencido por Subzona']);
+    expect(c.activeStep).toBe(4);
+    expect(c.step4Tab).toBe('board');
+    expect(c.bloques.length).toBe(1); // el paso 3 se generó como siempre
+    expect(shown.pop()).toEqual({ text: 'Tablero abierto (2 piezas).', ok: true });
+
+    // Recargar: vuelve como cualquier tablero guardado en el navegador.
+    const again = board().saved()!;
+    expect(again.pieces.map((p) => p.title)).toEqual(['Saldo por Zona', 'Vencido por Subzona']);
+    expect(localStorage.getItem(FILTERS_STORAGE_KEY)).toContain('NORTE');
+    expect(localStorage.getItem(ROLES_STORAGE_KEY)).toContain('Subzona');
+    expect(localStorage.getItem('sico-pandas-lab-computed-columns')).toContain('Vencido');
+  });
+
+  it('a computed column the server cannot create is left out with the piece that uses it', async () => {
+    const { c: colleague } = make();
+    colleague.onComputedSave([VENCIDO, PCT]);
+    colleague.onClassificationConfirmed(ROLES);
+    colleague.onPin({ kind: 'chart', title: 'Saldo por Zona', selection: selection('Zona', 'Saldo') });
+    colleague.onPin({ kind: 'table', title: 'Pct por Zona', selection: selection('Zona', '% vencido') });
+    const text = await savedText(colleague);
+    clearAll();
+
+    const { c, store, dialog, calls, shown } = make(['% vencido']);
+    await c.readSharedBoard(new Blob([text]));
+    await c.openSharedBoard(dialog.open.calls.mostRecent().args[0].plan);
+    // Todo junto falla; una a una: «Vencido» sí, «% vencido» no.
+    expect(calls.computed).toEqual([[VENCIDO, PCT], [VENCIDO], [VENCIDO, PCT]]);
+    expect(c.computedDefs).toEqual([VENCIDO]);
+    expect(store.pieces.map((p) => p.title)).toEqual(['Saldo por Zona']);
+    const last = shown.pop()!;
+    expect(last.ok).toBeFalse();
+    expect(last.text).toContain('Tablero abierto (1 pieza).');
+    expect(last.text).toContain('«% vencido» no se pudo crear');
+  });
+
+  /** A screen of mine with a piece, a filter and a computed column, before opening `text`. */
+  function mine(opts: MakeOptions = {}, failing: string[] = []) {
+    const made = make(failing, opts);
+    made.c.onComputedSave([PCT]);
+    made.c.onClassificationConfirmed(ROLES);
+    made.c.onManualFilters([{ column: 'Subzona', values: ['A'] }]);
+    made.c.onPin({ kind: 'chart', title: 'Mía', selection: selection('Zona', '% vencido') });
+    made.calls.computed.length = 0;
+    return made;
+  }
+
+  function expectUnchanged(c: NoCodeHomeComponent, store: BoardStoreService): void {
+    expect(store.pieces.map((p) => p.title)).toEqual(['Mía']);
+    expect(c.manualFilters).toEqual([{ column: 'Subzona', values: ['A'] }]);
+    expect(c.computedDefs).toEqual([PCT]);
+    expect(localStorage.getItem('sico-pandas-lab-computed-columns')).toContain('% vencido');
+    expect(c.openingBoard).toBeFalse();
+  }
+
+  it('a lost session (409) while opening changes nothing', async () => {
+    const text = await colleagueFile();
+    clearAll();
+    const { c, store, dialog, calls, shown } = mine({ status: (defs) => (defs.some((d) => d.name === 'Vencido') ? 409 : null) });
+    await c.readSharedBoard(new Blob([text]));
+    await c.openSharedBoard(dialog.open.calls.mostRecent().args[0].plan);
+    expect(shown.pop()).toEqual({ text: 'La sesión se reinició: vuelve a subir tu copia del Excel.', ok: false });
+    expect(calls.computed.length).toBe(1);
+    expectUnchanged(c, store);
+  });
+
+  it('a server failure (503) is not blamed on the Excel: no one-by-one retry, nothing changes', async () => {
+    const text = await colleagueFile();
+    clearAll();
+    const { c, store, dialog, calls, shown } = mine({ status: (defs) => (defs.some((d) => d.name === 'Vencido') ? 503 : null) });
+    await c.readSharedBoard(new Blob([text]));
+    await c.openSharedBoard(dialog.open.calls.mostRecent().args[0].plan);
+    expect(calls.computed.length).toBe(1);
+    expect(shown.pop()).toEqual({ text: 'No se pudo abrir el tablero. Revisa tu conexión e inténtalo otra vez.', ok: false });
+    expectUnchanged(c, store);
+  });
+
+  it('a lost connection in the middle of the one-by-one retry puts the earlier columns back', async () => {
+    const { c: colleague } = make();
+    colleague.onComputedSave([VENCIDO, PCT]);
+    colleague.onClassificationConfirmed(ROLES);
+    colleague.onPin({ kind: 'chart', title: 'Saldo por Zona', selection: selection('Zona', 'Saldo') });
+    const text = await savedText(colleague);
+    clearAll();
+    // 1: the whole list → 422; 2: «Vencido» alone → ok; 3: with «% vencido» → no connection.
+    let armed = false;
+    const { c, store, dialog, calls, shown } = mine({
+      status: (_defs, call) => (!armed ? null : call === 1 ? 422 : call === 3 ? 0 : null),
+    });
+    armed = true;
+    await c.readSharedBoard(new Blob([text]));
+    await c.openSharedBoard(dialog.open.calls.mostRecent().args[0].plan);
+    expect(calls.computed).toEqual([[VENCIDO, PCT], [VENCIDO], [VENCIDO, PCT], [PCT]]);
+    expect(shown.pop()!.text).toContain('Revisa tu conexión');
+    expectUnchanged(c, store);
+  });
+
+  it('when no piece is left after the server rejects a column, the earlier columns come back', async () => {
+    const { c: colleague } = make();
+    colleague.onComputedSave([VENCIDO]);
+    colleague.onClassificationConfirmed(ROLES);
+    colleague.onPin({ kind: 'table', title: 'Vencido por Zona', selection: selection('Zona', 'Vencido') });
+    const text = await savedText(colleague);
+    clearAll();
+    const { c, store, dialog, calls, shown } = mine({}, ['Vencido']);
+    await c.readSharedBoard(new Blob([text]));
+    await c.openSharedBoard(dialog.open.calls.mostRecent().args[0].plan);
+    expect(calls.computed[calls.computed.length - 1]).toEqual([PCT]);
+    expect(shown.pop()!.text).toContain('no queda ninguna pieza');
+    expectUnchanged(c, store);
+  });
+
+  it('a board without computed columns removes the ones on screen', async () => {
+    const { c: colleague } = make();
+    colleague.onClassificationConfirmed(ROLES);
+    colleague.onPin({ kind: 'chart', title: 'Saldo por Zona', selection: selection('Zona', 'Saldo') });
+    const text = await savedText(colleague);
+    clearAll();
+    const { c, dialog, calls } = mine();
+    await c.readSharedBoard(new Blob([text]));
+    await c.openSharedBoard(dialog.open.calls.mostRecent().args[0].plan);
+    expect(calls.computed).toEqual([[]]);
+    expect(c.computedDefs).toEqual([]);
+    expect(localStorage.getItem('sico-pandas-lab-computed-columns') ?? '').not.toContain('% vencido');
+  });
+
+  it('when step 2 confirms nothing, step 4 follows the saved roles and the toast says so', async () => {
+    const text = await colleagueFile();
+    clearAll();
+    const { c, store, dialog, shown } = make([], { shared: 'null' });
+    c.onClassificationConfirmed(ROLES);
+    expect(c.bloques.length).toBe(1);
+    await c.readSharedBoard(new Blob([text]));
+    await c.openSharedBoard(dialog.open.calls.mostRecent().args[0].plan);
+    expect(c.stepRoles?.map((r) => r.name)).toEqual(ROLES.map((r) => r.name));
+    expect(store.pieces.map((p) => p.title)).toEqual(['Saldo por Zona', 'Vencido por Subzona']);
+    expect(c.bloques.length).toBe(0); // no queda el análisis del tablero anterior
+    const last = shown.pop()!;
+    expect(last.ok).toBeFalse();
+    expect(last.text).toContain('Revisa las columnas en el paso 2');
+  });
+
+  it('a filter whose column changed type is not applied and the toast says so', async () => {
+    const text = await colleagueFile();
+    clearAll();
+    const numericZona: LoadResult = {
+      ...CXC,
+      profile: {
+        ...CXC.profile!,
+        columns: CXC.profile!.columns.map((col) => (col.name === 'Zona' ? { ...col, type: 'numerica' as const } : col)),
+      },
+    };
+    const { c, dialog, shown } = make([], { load: numericZona });
+    await c.readSharedBoard(new Blob([text]));
+    await c.openSharedBoard(dialog.open.calls.mostRecent().args[0].plan);
+    expect(c.manualFilters).toEqual([]);
+    expect(shown.pop()!.text).toContain('1 filtro no se aplicó');
+  });
+
+  it('«Abrir» checks again whether it can open (columns being saved): nothing changes', async () => {
+    const text = await colleagueFile();
+    clearAll();
+    const { c, store, dialog, calls, shown } = mine();
+    await c.readSharedBoard(new Blob([text]));
+    c.computedSaving = true;
+    await c.openSharedBoard(dialog.open.calls.mostRecent().args[0].plan);
+    expect(shown.pop()).toEqual({ text: 'Espera: se están preparando las columnas calculadas.', ok: false });
+    expect(calls.computed.length).toBe(0);
+    c.computedSaving = false;
+    expectUnchanged(c, store);
+  });
+
+  it('the file input is emptied after choosing; no file chosen opens nothing', async () => {
+    const text = await colleagueFile();
+    clearAll();
+    const { c, dialog } = make();
+    const input = { files: [] as Blob[], value: 'C:\\fakepath\\tablero.json' };
+    await c.onBoardFileChosen({ target: input } as unknown as Event);
+    expect(input.value).toBe('');
+    expect(dialog.open).not.toHaveBeenCalled();
+    input.files = [new Blob([text])];
+    input.value = 'x';
+    await c.onBoardFileChosen({ target: input } as unknown as Event);
+    expect(input.value).toBe('');
+    expect(dialog.open.calls.mostRecent().args[0].ok).toBeTrue();
+  });
+
+  it('another Excel loaded while the file is read: no dialog with the old plan', async () => {
+    const text = await colleagueFile();
+    clearAll();
+    const { c, dialog } = make();
+    const slow = {
+      size: 10,
+      text: () => {
+        c.excelProfile = { ...c.excelProfile! };
+        return Promise.resolve(text);
+      },
+    } as unknown as Blob;
+    await c.readSharedBoard(slow);
+    expect(dialog.open).not.toHaveBeenCalled();
+  });
+});
+

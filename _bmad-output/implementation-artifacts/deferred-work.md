@@ -92,3 +92,7 @@
 - source_spec: `epic-13-contadora/stories/13-7-plantillas-por-tipo-de-reporte.md`
   summary: En el Excel, un comentario largo (hasta 500 caracteres) va en la columna A con ajuste de texto pero sin alto de fila ni celdas combinadas; puede verse cortado hasta que se agranda la fila.
   evidence: Revisión 13-7, hallazgo 14 (blind, parte de formato). `_board_comment` en `excel_export.py`; el texto completo sí está en la celda.
+
+- source_spec: `epic-13-contadora/stories/13-8-compartir-el-tablero.md`
+  summary: Tras recargar (F5), «Guardar tablero» guarda los roles sin el resumen de cada métrica (sumar, promediar, contar) porque el guardado de roles en el navegador (`SavedRoles`) nunca lo ha llevado; al abrir se usa el resumen sugerido. Guardar `agg` en `SavedRoles` (compatible con lo ya guardado).
+  evidence: Revisión 13-8, hallazgo 23 (informe de implementación). El spec 13-8 prohíbe cambiar el guardado del navegador; `saveRoles`/`savedRoles` en `no-code-home.component.ts`.

@@ -8,7 +8,7 @@ interface WizardStepInfo {
   hint: string;
 }
 import { HttpErrorResponse } from '@angular/common/http';
-import { Subscription } from 'rxjs';
+import { firstValueFrom, Subscription } from 'rxjs';
 
 import {
   AnalysisBlock,
@@ -26,6 +26,15 @@ import { DatasetService, DatasetState, ExcelDataset, ORIGIN_LABELS } from '../..
 import { ToastService } from '../../core/toast.service';
 import { NotebookService } from '../../notebook/services/notebook.service';
 import { ColumnClassificationComponent } from '../../shared/column-classification/column-classification.component';
+import { BoardFileDialogComponent } from '../../shared/board-file-dialog/board-file-dialog.component';
+import {
+  BOARD_FILE_ERRORS,
+  BoardPlan,
+  buildBoardFile,
+  MAX_BOARD_FILE_BYTES,
+  parseBoardFile,
+  planBoard,
+} from '../../shared/dashboard-board/board-file';
 import { BoardStoreService, SavedBoard } from '../../shared/dashboard-board/board-store.service';
 import {
   BOARD_FULL_REASON,
@@ -299,6 +308,8 @@ export class NoCodeHomeComponent implements OnDestroy {
   @ViewChild('boardStage') private boardStage?: ElementRef<HTMLElement>;
   @ViewChild(DetailRowsDialogComponent) private detailDialog?: DetailRowsDialogComponent;
   @ViewChild(CompareCutsComponent) private compareCuts?: CompareCutsComponent;
+  @ViewChild(BoardFileDialogComponent) private boardFileDialog?: BoardFileDialogComponent;
+  @ViewChild('boardFileInput') private boardFileInput?: ElementRef<HTMLInputElement>;
 
   // Step-by-step flow (user feedback: scrolling down a long page to reach the
   // next step was uncomfortable) - one step on screen at a time, moved with
@@ -389,6 +400,11 @@ export class NoCodeHomeComponent implements OnDestroy {
   // Reaplicarlas tras F5 falló (red, servidor): se ofrece «Reintentar».
   computedRestoreFailed = false;
   private computedSub?: Subscription;
+
+  // «Guardar / Abrir tablero guardado» (13-8): el archivo leído, a la espera
+  // del diálogo, y si se está abriendo (paso a paso).
+  private pendingBoardFile: Record<string, unknown> | null = null;
+  openingBoard = false;
 
   constructor(
     private notebook: NotebookService,
@@ -787,6 +803,309 @@ export class NoCodeHomeComponent implements OnDestroy {
     if (this.expanded) {
       this.exitPresent();
     }
+  }
+
+  // --- Guardar y abrir el tablero (13-8) ------------------------------------
+
+  /** Why «Guardar tablero» can't be used (or null). Works with a lost session: it rescues the work. */
+  get saveBoardBlockedReason(): string | null {
+    if (!this.excelProfile) {
+      return 'Primero sube tu copia del Excel.';
+    }
+    return this.boardStore.count === 0 ? 'Fija alguna pieza para poder guardar el tablero.' : null;
+  }
+
+  /** Why «Abrir tablero guardado» can't be used (or null). */
+  get openBoardBlockedReason(): string | null {
+    if (!this.excelProfile) {
+      return 'Primero sube tu copia del Excel.';
+    }
+    if (this.boardStore.sessionLost) {
+      return 'La sesión se reinició: vuelve a subir tu copia del Excel.';
+    }
+    if (this.openingBoard) {
+      return 'Abriendo el tablero…';
+    }
+    if (this.computedPending || this.computedSaving) {
+      return 'Espera: se están preparando las columnas calculadas.';
+    }
+    return null;
+  }
+
+  /** «Guardar tablero»: un .json con las piezas, filtros, roles, dinero, tipo, calculadas y textos (sin filas). */
+  saveBoardFile(): void {
+    const profile = this.excelProfile;
+    if (!profile || this.saveBoardBlockedReason) {
+      return;
+    }
+    const file = buildBoardFile({
+      profile,
+      roles: this.stepRoles,
+      // Sin marcas publicadas todavía, las que sugirió la subida.
+      money: getMoneyColumns() ?? profile.columns.filter((c) => c.type === 'numerica' && c.money).map((c) => c.name),
+      reportType: this.reportType,
+      computed: this.computedDefs,
+      filters: this.manualFilters,
+      pieces: readingOrder(this.boardStore.pieces),
+    });
+    const blob = new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' });
+    this.saveBlob(blob, `tablero-${this.localDate()}.json`);
+    this.toast.show('Tablero guardado en un archivo.', true);
+  }
+
+  chooseBoardFile(): void {
+    if (this.openBoardBlockedReason) {
+      return;
+    }
+    const input = this.boardFileInput?.nativeElement;
+    if (input) {
+      input.value = '';
+      input.click();
+    }
+  }
+
+  /** The .json chosen: read (up to 1 MB) and compared before anything changes. */
+  async onBoardFileChosen(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement | null;
+    const chosen = input?.files?.[0];
+    if (input) {
+      input.value = '';
+    }
+    if (!chosen) {
+      return;
+    }
+    await this.readSharedBoard(chosen);
+  }
+
+  async readSharedBoard(file: Blob): Promise<void> {
+    const profile = this.excelProfile;
+    if (!profile || this.openBoardBlockedReason) {
+      return;
+    }
+    this.pendingBoardFile = null;
+    if (file.size > MAX_BOARD_FILE_BYTES) {
+      this.boardFileDialog?.open({ ok: false, error: BOARD_FILE_ERRORS.tooBig }, this.boardStore.count);
+      return;
+    }
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      this.boardFileDialog?.open({ ok: false, error: BOARD_FILE_ERRORS.notBoard }, this.boardStore.count);
+      return;
+    }
+    if (this.excelProfile !== profile) {
+      return; // otro Excel mientras se leía: el plan sería del anterior
+    }
+    const parsed = parseBoardFile(text);
+    if (!parsed.ok) {
+      this.boardFileDialog?.open(parsed, this.boardStore.count);
+      return;
+    }
+    this.pendingBoardFile = parsed.file;
+    this.boardFileDialog?.open({ ok: true, plan: planBoard(parsed.file, profile) }, this.boardStore.count);
+  }
+
+  onBoardFileCancel(): void {
+    this.pendingBoardFile = null;
+  }
+
+  /**
+   * «Abrir»: 1) calculadas (ruta de 13-6); 2) roles, resumen, dinero y tipo, y
+   * se confirma el paso 2 (genera el paso 3); 3) filtros; 4) piezas con ids
+   * nuevos; 5) Mi tablero. Lo que no se pudo crear se omite y se avisa.
+   */
+  async openSharedBoard(accepted: BoardPlan): Promise<void> {
+    const profile = this.excelProfile;
+    const file = this.pendingBoardFile;
+    this.pendingBoardFile = null;
+    if (!profile) {
+      return;
+    }
+    // Se revisa otra vez al pulsar «Abrir» (algo pudo empezar mientras tanto).
+    const blocked = this.openBoardBlockedReason;
+    if (blocked) {
+      this.toast.show(blocked, false);
+      return;
+    }
+    this.openingBoard = true;
+    let plan = accepted;
+    const warnings: string[] = [];
+    const previous = this.computedDefs;
+    try {
+      // 1) Columnas calculadas: el tablero abierto reemplaza también las de ahora.
+      if (plan.calculadas.length || previous.length) {
+        this.computedSub?.unsubscribe();
+        const applied = await this.applySharedComputed(profile, plan.calculadas);
+        if (this.excelProfile !== profile) {
+          return; // otro Excel mientras tanto: esa pantalla empieza de cero
+        }
+        if (applied.kind !== 'ok') {
+          if (applied.kind === 'error' && applied.touched) {
+            await this.restoreServerComputed(profile, previous);
+          }
+          this.toast.show(
+            applied.kind === 'lost'
+              ? 'La sesión se reinició: vuelve a subir tu copia del Excel.'
+              : 'No se pudo abrir el tablero. Revisa tu conexión e inténtalo otra vez.',
+            false,
+          );
+          return;
+        }
+        if (applied.failed.length) {
+          plan = file ? planBoard(file, profile, applied.failed) : { ...plan, piezas: [] };
+          warnings.push(...plan.omitidas.filter((t) => !accepted.omitidas.includes(t)));
+        }
+        // Antes de tocar nada en la pantalla: si ya no queda tablero, el
+        // servidor vuelve a las calculadas de antes y nada cambia.
+        if (!plan.piezas.length || plan.bloqueado) {
+          await this.restoreServerComputed(profile, previous);
+          this.toast.show('No se pudo abrir el tablero: no queda ninguna pieza con las columnas de este Excel.', false);
+          return;
+        }
+        this.computedDefs = applied.kept;
+        saveComputed(profile, applied.kept);
+        this.computedError = null;
+        this.computedRestoreFailed = false;
+        this.onComputedApplied(applied.data, false);
+      }
+
+      // 2) Roles, resumen, dinero y tipo; confirmar el paso 2 genera el paso 3.
+      this.reportType = plan.tipoReporte ?? 'ninguno';
+      this.templateMessage = null;
+      this.templateNeedsConfirm = false;
+      const money: Record<string, boolean> = {};
+      for (const name of plan.conocidas) {
+        money[name] = plan.dinero.includes(name);
+      }
+      const confirmed = this.classification ? await this.classification.applyShared(plan.roles, money, this.reportType) : null;
+      if (this.excelProfile !== profile) {
+        return;
+      }
+      if (!confirmed) {
+        // Sin sugerencia o sin Dimensión/Métrica: el paso 4 sigue los roles guardados igual.
+        const roles = this.classification?.classifications.length ? this.classification.classifications : plan.roles;
+        if (!this.classification?.classifications.length) {
+          // Sin el paso 2 nadie publica las marcas «Es dinero»: se toman del archivo
+          // para sus columnas y las nuevas conservan las de ahora (o la sugerencia).
+          const current = getMoneyColumns() ?? profile.columns.filter((c) => c.type === 'numerica' && c.money).map((c) => c.name);
+          setMoneyColumns([...current.filter((n) => !plan.conocidas.includes(n)), ...plan.dinero]);
+        }
+        this.applyRoles(roles.map((r) => ({ ...r })));
+        // El paso 3 no muestra el análisis del tablero anterior.
+        this.analysisSub?.unsubscribe();
+        this.generatingAnalysis = false;
+        this.analysisError = null;
+        this.bloques = [];
+        this.resumen = null;
+        this.lastClassifications = null;
+        warnings.push('Revisa las columnas en el paso 2: el tablero automático no se generó.');
+      }
+
+      // 3) Filtros, revisados contra el perfil ya con roles y calculadas.
+      const effective = this.buildEffective();
+      const filters = validSavedFilters(plan.filtros, effective);
+      if (filters.length < plan.filtros.length) {
+        const n = plan.filtros.length - filters.length;
+        warnings.push(n === 1 ? '1 filtro no se aplicó: su columna cambió de tipo.' : `${n} filtros no se aplicaron: sus columnas cambiaron de tipo.`);
+      }
+      // Un perfil nuevo hace que el panel traiga los filtros (y sus etiquetas).
+      this.effectiveProfile = effective ? { ...effective } : effective;
+      this.filtersToRestore = filters;
+      this.manualFilters = [...filters];
+      this.filterChips = [];
+      this.filteredRows = null;
+      saveFilters(profile, filters);
+
+      // 4) Piezas con ids nuevos (reemplazan al tablero actual).
+      const pieces = this.boardStore.replaceAll(plan.piezas);
+
+      // 5) Mi tablero.
+      this.direction = 'forward';
+      this.activeStep = 4;
+      this.step4Tab = 'board';
+      this.bringWizardIntoView();
+      const opened = `Tablero abierto (${pieces.length} ${pieces.length === 1 ? 'pieza' : 'piezas'}).`;
+      this.toast.show(warnings.length ? `${opened} ${warnings.join(' ')}` : opened, !warnings.length);
+    } finally {
+      this.openingBoard = false;
+    }
+  }
+
+  /**
+   * Abrir no siguió después de cambiar las calculadas en el servidor: se
+   * vuelven a poner las de antes. Si tampoco se puede, la pantalla (que sigue
+   * con las de antes) ofrece «Reintentar».
+   */
+  private async restoreServerComputed(profile: ScreenProfile, previous: ComputedColumnDef[]): Promise<void> {
+    try {
+      await firstValueFrom(this.notebook.applyComputedColumns(profile.variable, previous, localDate()));
+    } catch {
+      if (previous.length && this.excelProfile === profile) {
+        this.computedError = 'No se pudieron volver a preparar las columnas calculadas. Revisa tu conexión.';
+        this.computedRestoreFailed = true;
+      }
+    }
+  }
+
+  /**
+   * Crea las calculadas del tablero (todo o nada en el servidor). Si el
+   * servidor dice que la lista no se puede crear (4xx), se prueban una a una
+   * en orden y se omite la que falla con las que dependen de ella. 'lost': la
+   * sesión se reinició (409); 'error': sin conexión o falla del servidor (5xx),
+   * con `touched` si el servidor ya quedó con otra lista.
+   */
+  private async applySharedComputed(
+    profile: ScreenProfile,
+    defs: ComputedColumnDef[],
+  ): Promise<
+    | { kind: 'ok'; kept: ComputedColumnDef[]; failed: string[]; data: ComputedApplyResult }
+    | { kind: 'lost' | 'error'; touched: boolean }
+  > {
+    const apply = (list: ComputedColumnDef[]) =>
+      firstValueFrom(this.notebook.applyComputedColumns(profile.variable, list, localDate()));
+    const statusOf = (err: unknown) => (err instanceof HttpErrorResponse ? err.status : 0);
+    // Solo un 4xx (salvo 409) quiere decir «esta lista no se puede crear».
+    const fault = (err: unknown): 'lost' | 'error' | null => {
+      const status = statusOf(err);
+      return status === 409 ? 'lost' : status === 0 || status >= 500 ? 'error' : null;
+    };
+    try {
+      return { kind: 'ok', kept: defs, failed: [], data: (await apply(defs)).data };
+    } catch (err) {
+      const kind = fault(err) ?? (defs.length ? null : 'error');
+      if (kind) {
+        return { kind, touched: false };
+      }
+    }
+    const kept: ComputedColumnDef[] = [];
+    const failed: string[] = [];
+    let data: ComputedApplyResult | null = null;
+    for (const def of defs) {
+      if (operandsOf(def).some((c) => failed.includes(c))) {
+        failed.push(def.name);
+        continue;
+      }
+      try {
+        data = (await apply([...kept, def])).data;
+        kept.push(def);
+      } catch (err) {
+        const kind = fault(err);
+        if (kind) {
+          return { kind, touched: data !== null };
+        }
+        failed.push(def.name);
+      }
+    }
+    if (!data) {
+      // Ninguna se pudo crear: se quitan las de antes (el tablero las reemplaza).
+      try {
+        data = (await apply([])).data;
+      } catch (err) {
+        return { kind: fault(err) === 'lost' ? 'lost' : 'error', touched: false };
+      }
+    }
+    return { kind: 'ok', kept, failed, data };
   }
 
   // --- "Ver las filas" --------------------------------------------------------

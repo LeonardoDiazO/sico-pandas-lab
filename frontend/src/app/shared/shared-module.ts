@@ -5,6 +5,7 @@ import { MonacoEditorModule } from 'ngx-monaco-editor-v2';
 
 import { AnalysisBlockComponent } from './analysis-block/analysis-block.component';
 import { AnalysisDashboardComponent } from './analysis-dashboard/analysis-dashboard.component';
+import { BoardFileDialogComponent } from './board-file-dialog/board-file-dialog.component';
 import { CellResultComponent } from './cell-result/cell-result.component';
 import { ChartCanvasComponent } from './chart-canvas/chart-canvas.component';
 import { ChartHelperComponent } from './chart-helper/chart-helper.component';
@@ -48,6 +49,7 @@ import { TableFormatPickerComponent } from './table-format/table-format-picker.c
     CompareCutsComponent,
     ExplainChangeComponent,
     ComputedColumnsComponent,
+    BoardFileDialogComponent,
   ],
   imports: [CommonModule, FormsModule, MonacoEditorModule],
   exports: [
@@ -72,6 +74,7 @@ import { TableFormatPickerComponent } from './table-format/table-format-picker.c
     CompareCutsComponent,
     ExplainChangeComponent,
     ComputedColumnsComponent,
+    BoardFileDialogComponent,
     CommonModule,
     FormsModule,
   ],

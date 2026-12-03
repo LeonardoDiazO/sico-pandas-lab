@@ -1,4 +1,4 @@
-import { of, throwError } from 'rxjs';
+import { of, Subject, throwError } from 'rxjs';
 
 import { getMoneyColumns, looksLikeMoney, setMoneyColumns } from '../money-format';
 
@@ -307,3 +307,119 @@ describe('ColumnClassificationComponent «Tipo de reporte» (13-7)', () => {
     expect(component.reportType).toBe('cartera');
   });
 });
+
+describe('ColumnClassificationComponent.applyShared (13-8)', () => {
+  afterEach(() => setMoneyColumns(null));
+
+  const suggestion = {
+    success: true,
+    status: 200,
+    message: 'ok',
+    data: {
+      usedAssistant: false,
+      classifications: [
+        { name: 'Zona', role: 'dimension' },
+        { name: 'Dias', role: 'metrica' },
+        { name: 'Saldo', role: 'metrica' },
+        { name: 'Nueva', role: 'descartar' },
+      ],
+    },
+  };
+  const columns = [
+    { name: 'Zona', type: 'categorica' as const },
+    { name: 'Dias', type: 'numerica' as const },
+    { name: 'Saldo', type: 'numerica' as const, money: false },
+    { name: 'Nueva', type: 'numerica' as const, money: true },
+  ];
+
+  it('waits for the suggestion, applies roles/summary/money on existing columns and confirms', async () => {
+    const pending = new Subject<typeof suggestion>();
+    const notebook = { classifyColumns: () => pending.asObservable() } as unknown as NotebookService;
+    const c = new ColumnClassificationComponent(notebook);
+    c.profile = { variable: 'df', columns };
+    c.fetchSuggestion();
+    let sent: unknown = null;
+    c.confirmed.subscribe((x) => (sent = x));
+
+    const result = c.applyShared(
+      [
+        { name: 'Dias', role: 'dimension' },
+        { name: 'Saldo', role: 'metrica', agg: 'mean' },
+        { name: 'No existe', role: 'metrica' },
+      ],
+      { Saldo: true, 'No existe': true },
+      'cartera',
+    );
+    expect(sent).toBeNull();
+    pending.next(suggestion);
+    pending.complete();
+    const confirmed = await result;
+
+    expect(confirmed).toEqual([
+      { name: 'Zona', role: 'dimension' },
+      { name: 'Dias', role: 'dimension', agg: undefined },
+      { name: 'Saldo', role: 'metrica', agg: 'mean' },
+      { name: 'Nueva', role: 'descartar' },
+    ]);
+    expect(sent).toEqual(confirmed);
+    expect(c.reportType).toBe('cartera');
+    // «Nueva» (no estaba en el guardado) conserva su sugerencia de dinero.
+    expect(getMoneyColumns()?.sort()).toEqual(['Nueva', 'Saldo']);
+    expect(c.dirty).toBeFalse();
+  });
+
+  it('confirms nothing when a Dimensión or Métrica would be missing', async () => {
+    const notebook = { classifyColumns: () => of(suggestion) } as unknown as NotebookService;
+    const c = new ColumnClassificationComponent(notebook);
+    c.profile = { variable: 'df', columns };
+    c.fetchSuggestion();
+    let sent: unknown = null;
+    c.confirmed.subscribe((x) => (sent = x));
+    const confirmed = await c.applyShared(
+      [
+        { name: 'Dias', role: 'descartar' },
+        { name: 'Saldo', role: 'descartar' },
+      ],
+      {},
+    );
+    expect(confirmed).toBeNull();
+    expect(sent).toBeNull();
+  });
+
+  it('returns null when the suggestion failed', async () => {
+    const notebook = { classifyColumns: () => throwError(() => new Error('x')) } as unknown as NotebookService;
+    const c = new ColumnClassificationComponent(notebook);
+    c.profile = { variable: 'df', columns };
+    c.fetchSuggestion();
+    expect(await c.applyShared([{ name: 'Zona', role: 'dimension' }], {})).toBeNull();
+  });
+
+  it('stops waiting (null) when the component is destroyed during the suggestion', async () => {
+    const pending = new Subject<typeof suggestion>();
+    const notebook = { classifyColumns: () => pending.asObservable() } as unknown as NotebookService;
+    const c = new ColumnClassificationComponent(notebook);
+    c.profile = { variable: 'df', columns };
+    c.fetchSuggestion();
+    const result = c.applyShared([{ name: 'Zona', role: 'dimension' }], {});
+    c.ngOnDestroy();
+    expect(await result).toBeNull();
+  });
+
+  it('stops waiting (null) when another file replaces the suggestion in flight', async () => {
+    const first = new Subject<typeof suggestion>();
+    const second = new Subject<typeof suggestion>();
+    const queue = [first, second];
+    const notebook = { classifyColumns: () => queue.shift()!.asObservable() } as unknown as NotebookService;
+    const c = new ColumnClassificationComponent(notebook);
+    c.profile = { variable: 'df', columns };
+    c.fetchSuggestion();
+    let sent: unknown = null;
+    c.confirmed.subscribe((x) => (sent = x));
+    const result = c.applyShared([{ name: 'Zona', role: 'dimension' }], {});
+    c.profile = { variable: 'df', columns: [...columns] };
+    c.fetchSuggestion();
+    expect(await result).toBeNull();
+    expect(sent).toBeNull();
+  });
+});
+

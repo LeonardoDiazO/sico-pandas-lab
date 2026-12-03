@@ -187,6 +187,22 @@ export class BoardStoreService {
     return added;
   }
 
+  /**
+   * «Abrir tablero guardado» (13-8): the board is replaced (never mixed).
+   * Each piece is checked again, at most 12 are kept and they get new ids.
+   */
+  replaceAll(pieces: BoardPiece[]): BoardPiece[] {
+    const next = pieces
+      .filter(isBoardPiece)
+      .slice(0, MAX_BOARD_PIECES)
+      .map(cleanFormat)
+      .map(cleanPieceComment)
+      .map((p) => ({ ...p, id: newId() }));
+    this.sessionLost = false;
+    this.set(next);
+    return next;
+  }
+
   private placed(pin: BoardPin, pieces: BoardPiece[]): BoardPiece {
     const size = DEFAULT_SIZES[pin.kind];
     return {
