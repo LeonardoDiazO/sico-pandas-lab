@@ -509,6 +509,68 @@ export interface CompareResult extends TableResult {
   resumen?: CompareSummary | null;
 }
 
+// «Explicar este cambio» (13-5): one side of the comparison - two files are
+// two variables; two periods are the same variable with a date filter each.
+export interface ExplainSide {
+  variable: string;
+  filters: ManualFilter[];
+  label: string;
+}
+
+export interface ExplainChangeRequest {
+  before: ExplainSide;
+  after: ExplainSide;
+  // Several are added per row (aging buckets); [] when counting rows.
+  valueColumns: string[];
+  agg: 'sum' | 'count';
+  // Columns with role 'dimension' of step 2 (the backend analyses up to 15).
+  dimensions: string[];
+}
+
+export type ExplainState = 'nuevo' | 'ya_no_esta' | 'ambos';
+
+export interface ExplainGroup {
+  group: string;
+  before: number | null;
+  after: number | null;
+  change: number | null;
+  // % of the total change (null when it was balanced): can pass 100 %.
+  share: number | null;
+  // Change over its own "before" (null without a base).
+  pct: number | null;
+  state: ExplainState;
+}
+
+export interface ExplainDimension {
+  column: string;
+  // 0-100: the largest change of one value (in the direction of the total)
+  // over the sum of every value's absolute change. null: nothing moved.
+  concentration: number | null;
+  groups: number;
+  movement: number | null;
+  leader: { group: string; change: number | null } | null;
+  // What the shown ups and downs leave out (they add up to the change).
+  rest: { groups: number; change: number | null };
+  ups: ExplainGroup[];
+  downs: ExplainGroup[];
+}
+
+export interface ExplainChangeResult {
+  before: number | null;
+  after: number | null;
+  change: number | null;
+  changePct: number | null;
+  balanced: boolean;
+  noChange: boolean;
+  labels: string[];
+  money: boolean;
+  notNumber?: number[];
+  dimensions: ExplainDimension[];
+  skipped: { column: string; reason: string }[];
+  notes: string[];
+  error: CellError | null;
+}
+
 // One piece of "Mi tablero" as the Excel export receives it: the builder's
 // selection that produced it (never its numbers), or a note's text.
 export interface BoardExportPiece {

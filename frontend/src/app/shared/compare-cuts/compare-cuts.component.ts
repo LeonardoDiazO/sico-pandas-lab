@@ -3,6 +3,7 @@ import { Component, EventEmitter, Input, OnChanges, OnDestroy, Output, SimpleCha
 import { Subscription } from 'rxjs';
 
 import {
+  ColumnClassification,
   CompareMode,
   ComparePeriod,
   CompareRequest,
@@ -11,6 +12,9 @@ import {
   CompareSummary,
   ComparisonFileResult,
   ExcelProfileColumn,
+  ExplainChangeRequest,
+  ExplainSide,
+  GroupFilter,
   ManualFilter,
 } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
@@ -21,6 +25,12 @@ type ScreenProfile = { variable: string; columns: ExcelProfileColumn[]; rows: nu
 
 export const MAX_CUT_LABEL = 40;
 export const SECOND_FILE_LOST = 'Vuelve a subir el segundo archivo en Comparar cortes.';
+// Name of the second file in the session (backend compare_builder.SECOND_VARIABLE;
+// backend/tests/test_change_explainer.py checks that both are the same).
+export const SECOND_VARIABLE = 'df_corte_2';
+export const NO_EXPLAIN_COLUMNS =
+  'Para explicar el cambio, marca en el paso 2 alguna columna como «agrupación».';
+export const EXPLAIN_WAIT = 'Espera a que termine la comparación para explicarla.';
 
 const pad = (n: number) => String(n).padStart(2, '0');
 
@@ -102,6 +112,8 @@ export class CompareCutsComponent implements OnChanges, OnDestroy {
   @Input() pinBlockedReason: string | null = null;
   // The main file's name without extension (default name of corte 1).
   @Input() mainLabel: string | null = null;
+  // Roles confirmed in step 2: «Explicar este cambio» uses the 'dimension' ones.
+  @Input() roles: ColumnClassification[] | null = null;
   @Output() pin = new EventEmitter<BoardPin>();
 
   readonly maxLabel = MAX_CUT_LABEL;
@@ -135,6 +147,11 @@ export class CompareCutsComponent implements OnChanges, OnDestroy {
   shown: CompareSelection | null = null;
   exporting = false;
   exportError: string | null = null;
+  // «Explicar este cambio» (13-5): what is being explained (null: closed).
+  explainRequest: ExplainChangeRequest | null = null;
+  explainSubject = 'el total';
+  // The comparison row chosen for «Explicar» (its group key).
+  explainGroup: string | null = null;
 
   private fileKey: string | null = null;
   private requested = false;
@@ -162,6 +179,10 @@ export class CompareCutsComponent implements OnChanges, OnDestroy {
       this.applyDefaultLabels();
     }
     const filtersChanged = !!changes['filters'] && !changes['filters'].firstChange;
+    if (filtersChanged || (changes['roles'] && !changes['roles'].firstChange)) {
+      // An open explanation was computed with the old filters or columns.
+      this.closeExplain();
+    }
     if (filtersChanged || (changes['blockedReason'] && this.pendingRerun && !this.blockedReason)) {
       this.rerun();
     } else if (changes['blockedReason'] && this.blockedReason) {
@@ -434,6 +455,8 @@ export class CompareCutsComponent implements OnChanges, OnDestroy {
         }
         this.result = data;
         this.shown = selection;
+        this.explainRequest = null;
+        this.explainGroup = null;
       },
       error: (err: HttpErrorResponse) => {
         this.loading = false;
@@ -532,6 +555,124 @@ export class CompareCutsComponent implements OnChanges, OnDestroy {
     });
   }
 
+  // --- explicar el cambio (13-5) ------------------------------------------------------
+
+  /** Columns with role 'dimension' confirmed in step 2 (profile order,
+   *  dates never). Without confirmed roles there are none: the profile
+   *  alone cannot tell a grouping column from an identifier. */
+  get explainDimensions(): string[] {
+    const dims = new Set((this.roles ?? []).filter((r) => r.role === 'dimension').map((r) => r.name));
+    return (this.profile?.columns ?? []).filter((c) => c.type !== 'fecha' && dims.has(c.name)).map((c) => c.name);
+  }
+
+  /** The comparison's rows (without "Total general"), as group keys. */
+  get explainRows(): string[] {
+    const key = this.result?.dimensionLabel ?? this.shown?.dimension;
+    const records = this.result?.result_records ?? [];
+    if (!key || records.length < 2) {
+      return [];
+    }
+    return records.slice(0, -1).map((r) => String(r[key] ?? ''));
+  }
+
+  get explainBlockedReason(): string | null {
+    if (this.loading) {
+      return EXPLAIN_WAIT; // the comparison on screen is about to change
+    }
+    return this.explainDimensions.length ? null : NO_EXPLAIN_COLUMNS;
+  }
+
+  /** A row is explained by the other columns: none left, nothing to do. */
+  get explainRowBlockedReason(): string | null {
+    if (this.explainBlockedReason) {
+      return null; // already said
+    }
+    const dimension = this.shown?.dimension;
+    if (this.shown?.mode === 'dates' && dimension && dimension === this.shown.dateColumn) {
+      // Each row is a month of one period only: the comparison already says it.
+      return `Las filas de «${dimension}» son los meses de los periodos: elige otra columna en «Comparar por» para explicar una fila.`;
+    }
+    return this.explainDimensions.some((d) => d !== dimension)
+      ? null
+      : `Para explicar una fila hace falta otra columna de agrupación además de «${dimension}».`;
+  }
+
+  /** The two sides of what is on screen: two files = two variables; two
+   *  periods = the same variable with a date filter each. */
+  private explainSides(s: CompareSelection, extra: ManualFilter[]): [ExplainSide, ExplainSide] {
+    const variable = this.profile!.variable;
+    const filters = [...(this.filters ?? [])];
+    const labels = this.result?.labels ?? s.labels;
+    if (s.mode === 'dates' && s.dateColumn && s.periods?.length === 2) {
+      return [0, 1].map((i) => ({
+        variable,
+        filters: [...filters, { column: s.dateColumn!, from: s.periods![i].from, to: s.periods![i].to }, ...extra],
+        label: labels[i],
+      })) as [ExplainSide, ExplainSide];
+    }
+    const variables = s.swap ? [SECOND_VARIABLE, variable] : [variable, SECOND_VARIABLE];
+    return [0, 1].map((i) => ({ variable: variables[i], filters: [...filters, ...extra], label: labels[i] })) as [
+      ExplainSide,
+      ExplainSide,
+    ];
+  }
+
+  private explainRequestFor(extra: ManualFilter[], dimensions: string[]): ExplainChangeRequest | null {
+    const s = this.shown;
+    if (!s || !this.profile || !dimensions.length) {
+      return null;
+    }
+    const [before, after] = this.explainSides(s, extra);
+    return {
+      before,
+      after,
+      valueColumns: s.valueColumn ? [s.valueColumn] : [],
+      agg: s.valueColumn ? 'sum' : 'count',
+      dimensions,
+    };
+  }
+
+  /** «Explicar este cambio» over the comparison's total. */
+  explainTotal(): void {
+    const request = this.explainRequestFor([], this.explainDimensions);
+    if (request) {
+      this.explainSubject = 'el total';
+      this.explainRequest = request;
+    }
+  }
+
+  /** «Explicar» one row: both sides filtered to that group (13-1's group
+   *  filter) and its column left out of the explained ones. */
+  explainRow(group: string | null = this.explainGroup): void {
+    const s = this.shown;
+    if (!s || group === null || this.explainBlockedReason || this.explainRowBlockedReason) {
+      return;
+    }
+    const filter: GroupFilter = { column: s.dimension, group };
+    if (this.dateColumns.includes(s.dimension)) {
+      filter.month = true;
+    }
+    const request = this.explainRequestFor(
+      [filter],
+      this.explainDimensions.filter((d) => d !== s.dimension),
+    );
+    if (request) {
+      this.explainSubject = `${s.dimension} = ${group}`;
+      this.explainRequest = request;
+    }
+  }
+
+  closeExplain(): void {
+    this.explainRequest = null;
+  }
+
+  /** The explanation got a 409: the second file is gone, as in compare(). */
+  onExplainLost(message: string): void {
+    if (message === SECOND_FILE_LOST && this.shown?.mode === 'file') {
+      this.forgetSecond();
+    }
+  }
+
   // --- helpers -----------------------------------------------------------------
 
   private messageOf(err: HttpErrorResponse, fallback: string): string {
@@ -562,6 +703,8 @@ export class CompareCutsComponent implements OnChanges, OnDestroy {
   }
 
   private clearResult(): void {
+    this.explainRequest = null;
+    this.explainGroup = null;
     this.sub?.unsubscribe();
     this.loading = false;
     this.result = null;

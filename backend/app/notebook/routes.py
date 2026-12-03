@@ -32,7 +32,7 @@ from app.notebook.chart_builder import (
     money_columns,
     needs_cardinality_check,
 )
-from app.notebook import compare_builder
+from app.notebook import change_explainer, compare_builder
 from app.notebook.excel_export import (
     MAX_DATA_ROWS,
     build_board_workbook,
@@ -1154,6 +1154,50 @@ def detail_rows():
         },
         message="Filas listas.",
     )
+
+
+@notebook_bp.post("/explain-change")
+def explain_change():
+    """«Explicar este cambio» (13-5): dónde se movió la cifra entre los dos
+    cortes de una comparación. Recibe {before: {variable, filters, label},
+    after: {...}, valueColumns: [str], agg: "sum"|"count", dimensions:
+    [str]} y devuelve {before, after, change, changePct, balanced,
+    noChange, labels, money, dimensions: [{column, concentration, groups,
+    movement, leader, rest, ups, downs}], skipped: [{column, reason}],
+    notes, error}. 400 con mensaje llano si la petición no sirve (promedio,
+    filtros inválidos, una columna que falta en un corte); 409 si los datos
+    ya no están en la sesión."""
+    payload = request.get_json(silent=True) or {}
+    try:
+        explain_request = change_explainer.validate_explain(payload)
+    except change_explainer.ExplainChangeError as exc:
+        return api_response(message=str(exc), success=False, status=400)
+    money_ok, money = _money_list(payload)
+    if not money_ok:
+        return api_response(message=_INVALID_MONEY_MESSAGE, success=False, status=400)
+    with money_columns(money):
+        is_money = explain_request["agg"] == "sum" and all(_looks_like_money(v) for v in explain_request["values"])
+    code = change_explainer.build_code_for(explain_request)
+    result = _manager().execute(_session_id(), code)
+    summary_raw, _rest = _pop_marker(result, change_explainer.RESULT_PREFIX)
+    problem_raw, notes = _pop_marker(result, change_explainer.PROBLEM_PREFIX)
+    if problem_raw is not None and not result.get("error"):
+        status, message = change_explainer.problem_message(
+            _json_marker(problem_raw), compare_builder.SECOND_VARIABLE
+        )
+        return api_response(message=message, success=False, status=status)
+    if result.get("session_restarted"):
+        return api_response(message="La sesión se reinició, vuelve a subir el archivo.", success=False, status=409)
+    summary = _json_marker(summary_raw)
+    if result.get("error") or summary is None:
+        return api_response(
+            data={"dimensions": [], "skipped": [], "notes": [], "error": result.get("error") or {
+                "type": "SinResultado", "message": "No se pudo explicar el cambio.", "traceback": ""}},
+            message="No se pudo explicar el cambio.",
+        )
+    data = change_explainer.assemble(summary, result.get("result_records") or [], explain_request["skipped"])
+    data.update({"money": is_money, "notes": list(dict.fromkeys(notes)), "error": None})
+    return api_response(data=data, message="Explicación lista.")
 
 
 @notebook_bp.post("/column-range")

@@ -64,3 +64,11 @@
 - source_spec: `epic-13-contadora/stories/13-4-comparar-dos-cortes-del-mismo-reporte.md`
   summary: Una prueba que fije el par de constantes de pantalla y servidor de «Comparar cortes» (`MAX_CUT_LABEL`/`MAX_LABEL`, `SECOND_FILE_LOST`, `periodLabel`/`period_label`).
   evidence: Revisión 13-4, hallazgo 13; el backend ya importa sus constantes de `compare_builder`, el frontend no puede leer el módulo Python.
+
+- source_spec: `epic-13-contadora/stories/13-5-explicar-este-cambio.md`
+  summary: «Explicar» una fila cuando «Comparar por» es otra columna de fecha (por mes) en modo periodos: la clave del mes se calcula después del filtro del periodo, y la lectura del formato de fecha (`_a_fecha`, día primero o ISO) podría salir distinta que en la comparación de 13-4 sobre un subconjunto raro.
+  evidence: Revisión 13-5, hallazgo 22 (edge); `_group_lines` de `table_builder.py` calcula la clave sobre `_filtrado` ya filtrado; arreglarlo es tocar table_builder (fuera de alcance de 13-5).
+
+- source_spec: `epic-13-contadora/stories/13-5-explicar-este-cambio.md`
+  summary: La prueba de «Explicar este cambio» con los .xls reales (`test_real_reports_with_their_own_columns`) se salta sin `SICO_TEST_FILES`; corrió en la revisión (2 pasan) pero no en una corrida normal.
+  evidence: Revisión 13-5, hallazgo 4; se quitó la ruta personal del scratchpad. Mismo caso que 13-4 hallazgo 15.

@@ -680,6 +680,21 @@ describe('NoCodeHomeComponent roles of step 2 in step 4', () => {
     expect(c.effectiveProfile).toBe(first);
   });
 
+  it('the confirmed roles go to Comparar cortes (13-5: it explains by the «agrupación» ones)', () => {
+    const c = make();
+    expect(c.stepRoles).toBeNull();
+    const roles = [
+      { name: 'Vendedor', role: 'dimension' as const },
+      { name: 'Nit', role: 'identificador' as const },
+    ];
+    c.onClassificationConfirmed(roles);
+    expect(c.stepRoles).toEqual(roles);
+    // Same types, other roles: the profile stays but the roles are the new ones.
+    const other = [{ name: 'Vendedor', role: 'dimension' as const }, { name: 'Nit', role: 'dimension' as const }];
+    c.onClassificationConfirmed(other);
+    expect(c.stepRoles).toEqual(other);
+  });
+
   it('profileWithRoles returns the profile itself when no role changes a type', () => {
     const profile = { variable: 'df', rows: 1, columns: [{ name: 'a', type: 'categorica' as const }] };
     expect(profileWithRoles(profile, [{ name: 'a', role: 'dimension' }])).toBe(profile);

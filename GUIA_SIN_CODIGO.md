@@ -312,6 +312,66 @@ ni los avisos); para verlos, abre la pestaña Comparar cortes. Si el segundo arc
 de reiniciar el servidor), la pieza dice «Vuelve a subir el segundo archivo en
 Comparar cortes.», y el resto del tablero se sigue descargando.
 
+### Explicar un cambio
+
+Debajo de una comparación hay dos botones:
+
+- **Explicar este cambio**: explica la diferencia del total.
+- **Explicar una fila** (eliges la fila en la lista) y **Explicar**: explica solo
+  esa fila. Los dos cortes se quedan con las filas de ese valor, y su columna no
+  aparece entre las que se explican.
+
+Se explica con las columnas que marcaste como **agrupación** en el paso 2. Si
+no confirmaste el paso 2, o no marcaste ninguna, el botón está apagado y dice
+«Para explicar el cambio, marca en el paso 2 alguna columna como
+«agrupación».». Para explicar una fila hace falta otra columna de agrupación
+además de la que usaste en «Comparar por». Si comparas dos periodos por la misma
+columna de fecha de los periodos, sus filas no se explican: cada mes está en un
+solo periodo y la comparación ya lo dice. Mientras la comparación se recalcula,
+los botones esperan.
+
+**Qué muestra.** Arriba, una línea con los dos cortes y el cambio («Antes («Oct»)
+$ 300.000 → Después («Nov») $ 200.000: cambio −$ 100.000 (−33,3 %)»). Luego, una
+tarjeta por cada columna que marcaste como **agrupación** en el paso 2 (las de
+fecha y las de identificador no entran). Cada tarjeta dice qué valor concentra el
+movimiento («En Zona, COSTA concentra el 64,3 % del movimiento») y trae una tabla
+con las 5 mayores subidas y las 5 mayores bajadas: **Antes**, **Después**,
+**Cambio** (con ▲ o ▼) y **% del cambio**. Un valor que solo está en el segundo
+corte dice «nuevo»; uno que solo estaba en el primero dice «ya no está». La
+última fila, **El resto**, es la suma de los demás valores: las subidas, las
+bajadas y el resto suman el cambio total, al peso. Se ven abiertas las 3 columnas
+más concentradas; **Ver las demás** muestra el resto. Con **Contar filas** el
+cambio se dice en filas («+12 filas»).
+
+**Cómo leer la concentración.** Es qué parte de todo lo que se movió en esa
+columna la puso un solo valor, en el mismo sentido del cambio total. Ejemplo: la
+cartera bajó $ 100; por Zona, COSTA bajó $ 90, NORTE bajó $ 30 y SUR subió $ 20.
+Todo lo que se movió suma $ 140 (90 + 30 + 20), y COSTA puso $ 90: 64,3 %. Las
+columnas van de la más concentrada a la menos. Una columna con pocos valores
+(por ejemplo, dos) tiende a salir alta; por eso, cuando dos columnas empatan, va
+primero la que tiene más valores distintos.
+
+**Cómo leer el % del cambio.** Es el cambio de ese valor sobre el cambio total.
+Puede pasar de 100 % cuando otros valores van en contra: en el ejemplo, COSTA es
+el 90 % y NORTE el 30 % (juntos 120 %) porque SUR subió y se lleva −20 %. Si el
+total casi no cambió (menos de medio peso, o menos del 1 % de lo que se movió),
+no se muestra el % del cambio, que saldría de miles por ciento, y la pantalla
+avisa «El total casi no cambió: hubo subidas y bajadas que se compensaron». Si
+los dos cortes dan lo mismo, dice que no hay nada que explicar.
+
+**Por qué una columna no se analizó.** Debajo, en **No se analizaron**, cada
+columna dice su razón: «tiene un solo valor» (no reparte nada), «tiene demasiados
+valores distintos» (más de 500, como un número de factura), «no está en el corte
+…» (falta en uno de los dos archivos), «no tiene filas en ninguno de los dos
+cortes» o «solo se analizan 15 columnas». Si ninguna columna se pudo analizar, la
+pantalla lo dice en lugar de dejar el espacio en blanco.
+
+**Lo que no hace.** No dice por qué cambió la cifra: muestra dónde cambió. Por
+eso, encima del resultado siempre está el aviso «Esto muestra dónde cambiaron las
+cifras entre los dos cortes; no dice por qué. Las causas hay que confirmarlas con
+quien conoce la operación.». Solo explica una **Suma** o un **Conteo** (un
+promedio no se puede repartir), y por ahora no se fija al tablero ni va al Excel.
+
 ### El cuadre al peso
 
 Debajo de cada tarjeta del paso 3, de cada tabla o gráfica que armes y de cada

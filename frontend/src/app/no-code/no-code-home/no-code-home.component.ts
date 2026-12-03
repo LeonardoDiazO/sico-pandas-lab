@@ -265,6 +265,10 @@ export class NoCodeHomeComponent implements OnDestroy {
   // filters, the builder and the board of step 4 work with. Before step 2 is
   // confirmed it is the profile itself.
   effectiveProfile: ScreenProfile | null = null;
+  // The roles confirmed in step 2 (13-5: «Explicar este cambio» explains by
+  // the 'dimension' columns; the profile alone cannot tell them from the
+  // identifiers).
+  stepRoles: ColumnClassification[] | null = null;
   fileLabel: string | null = null;
   quality: DataQuality | null = null;
   sheetsUsed: string[] = [];
@@ -333,7 +337,8 @@ export class NoCodeHomeComponent implements OnDestroy {
   private resumeBoard(saved: SavedBoard): void {
     this.excelProfile = { ...saved.profile };
     // Step 4 comes back with the roles confirmed before the reload.
-    this.effectiveProfile = profileWithRoles(this.excelProfile, savedRoles(this.excelProfile));
+    this.stepRoles = savedRoles(this.excelProfile);
+    this.effectiveProfile = profileWithRoles(this.excelProfile, this.stepRoles);
     this.fileLabel = `${saved.profile.rows.toLocaleString('es-CO')} filas · ${saved.profile.columns.length} columnas`;
     this.filtersToRestore = savedFilters(this.excelProfile);
     // The board's first pass already uses them (not all rows, then again).
@@ -754,6 +759,7 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.lastClassifications = null;
     this.excelProfile = null;
     this.effectiveProfile = null;
+    this.stepRoles = null;
     this.mainFileLabel = null;
     forgetRoles();
     forgetFilters();
@@ -882,7 +888,8 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.mainFileLabel = excel.fileName ? excel.fileName.replace(/\.[^.]+$/, '').slice(0, 40) : null;
     // The same file opened again (board kept) keeps its confirmed roles and
     // its filters; another file forgets the previous one's filters.
-    this.effectiveProfile = profileWithRoles(this.excelProfile, first ? savedRoles(this.excelProfile) : null);
+    this.stepRoles = first ? savedRoles(this.excelProfile) : null;
+    this.effectiveProfile = profileWithRoles(this.excelProfile, this.stepRoles);
     if (!first) {
       forgetFilters();
     }
@@ -905,6 +912,7 @@ export class NoCodeHomeComponent implements OnDestroy {
       return;
     }
     saveRoles(this.excelProfile, classifications);
+    this.stepRoles = classifications;
     const next = profileWithRoles(this.excelProfile, classifications);
     if (!sameTypes(next, this.effectiveProfile)) {
       this.effectiveProfile = next;

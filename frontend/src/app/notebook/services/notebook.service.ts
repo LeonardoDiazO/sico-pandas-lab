@@ -17,6 +17,8 @@ import {
   ColumnValuesResult,
   CompareRequest,
   CompareResult,
+  ExplainChangeRequest,
+  ExplainChangeResult,
   ComparisonFileResult,
   DetailRowsResult,
   ExcelExportRequest,
@@ -197,6 +199,14 @@ export class NotebookService {
   // The two cuts side by side (filters apply to both).
   compareCuts(request: CompareRequest): Observable<ApiResponse<CompareResult>> {
     return this.http.post<ApiResponse<CompareResult>>(`${this.base}/api/notebook/compare-cuts`, {
+      ...request,
+      ...moneyColumns(),
+    });
+  }
+
+  // «Explicar este cambio»: where the comparison's figure moved, per column.
+  explainChange(request: ExplainChangeRequest): Observable<ApiResponse<ExplainChangeResult>> {
+    return this.http.post<ApiResponse<ExplainChangeResult>>(`${this.base}/api/notebook/explain-change`, {
       ...request,
       ...moneyColumns(),
     });

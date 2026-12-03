@@ -209,6 +209,41 @@
             <span class="cc-reason" role="alert">{{ exportError }}</span>
           }
         </div>
+        <div class="cc-actions cc-explain">
+          <button type="button" class="btn-secondary" (click)="explainTotal()" [disabled]="!!explainBlockedReason">
+            Explicar este cambio
+          </button>
+          @if (explainRows.length) {
+            <label class="field">
+              <span class="field-label">Explicar una fila</span>
+              <select [name]="uid + '-explain-row'" [(ngModel)]="explainGroup" [disabled]="!!explainBlockedReason || !!explainRowBlockedReason">
+                <option [ngValue]="null">Elige una fila…</option>
+                @for (g of explainRows; track $index) {
+                  <option [ngValue]="g">{{ g }}</option>
+                }
+              </select>
+            </label>
+            <button
+              type="button"
+              class="btn-secondary"
+              (click)="explainRow()"
+              [disabled]="explainGroup === null || !!explainBlockedReason || !!explainRowBlockedReason"
+            >
+              Explicar
+            </button>
+          }
+          @if (explainBlockedReason || explainRowBlockedReason) {
+            <span class="cc-reason" role="status">{{ explainBlockedReason || explainRowBlockedReason }}</span>
+          }
+        </div>
+        @if (explainRequest) {
+          <app-explain-change
+            [request]="explainRequest"
+            [subject]="explainSubject"
+            (closed)="closeExplain()"
+            (lost)="onExplainLost($event)"
+          ></app-explain-change>
+        }
       }
     </div>
   }

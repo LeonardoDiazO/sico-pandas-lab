@@ -7,7 +7,16 @@ import { FormsModule } from '@angular/forms';
 import { ComparisonFileResult, ExcelProfileColumn, ManualFilter } from '../../models/api.models';
 import { CellResultComponent } from '../cell-result/cell-result.component';
 import { BoardPin } from '../dashboard-board/board.models';
-import { CompareCutsComponent, compareSummaryText, defaultPeriods, periodLabel, periodsOverlap } from './compare-cuts.component';
+import { ExplainChangeComponent } from '../explain-change/explain-change.component';
+import {
+  CompareCutsComponent,
+  compareSummaryText,
+  defaultPeriods,
+  EXPLAIN_WAIT,
+  NO_EXPLAIN_COLUMNS,
+  periodLabel,
+  periodsOverlap,
+} from './compare-cuts.component';
 
 const COLUMNS: ExcelProfileColumn[] = [
   { name: 'Zona', type: 'categorica' },
@@ -102,7 +111,7 @@ describe('CompareCutsComponent', () => {
 
   beforeEach(() => {
     TestBed.configureTestingModule({
-      declarations: [CompareCutsComponent, CellResultComponent],
+      declarations: [CompareCutsComponent, CellResultComponent, ExplainChangeComponent],
       imports: [FormsModule],
       providers: [provideHttpClient(), provideHttpClientTesting()],
     });
@@ -287,5 +296,183 @@ describe('CompareCutsComponent', () => {
     setInputs({ profile: { ...PROFILE, columns } });
     expect(c.dimension).toBeNull();
     expect(c.valueColumn).toBeNull();
+  });
+
+  // --- Explicar este cambio (13-5) ---------------------------------------------------
+
+  const ROLES = [
+    { name: 'Zona', role: 'dimension' as const },
+    { name: 'Ciudad', role: 'dimension' as const },
+    { name: 'Codigo', role: 'identificador' as const },
+    { name: 'Fecha', role: 'fecha' as const },
+  ];
+
+  function compared(extra: object = {}): void {
+    c.compare();
+    http.expectOne((r) => r.url.endsWith('/compare-cuts')).flush(ok(compareData({ dimensionLabel: 'Zona', ...extra })));
+    fixture.detectChanges();
+  }
+
+  it('«Explicar este cambio» sends both files as sides and the step-2 dimension columns', () => {
+    c.roles = ROLES;
+    uploadSecond();
+    setInputs({ filters: [{ column: 'Zona', values: ['A'] }] });
+    c.dimension = 'Zona';
+    c.valueColumn = 'Saldo';
+    compared();
+    c.explainTotal();
+    fixture.detectChanges();
+    const req = http.expectOne((r) => r.url.endsWith('/explain-change'));
+    expect(req.request.body.before).toEqual({ variable: 'df', filters: [{ column: 'Zona', values: ['A'] }], label: 'octubre' });
+    expect(req.request.body.after).toEqual({ variable: 'df_corte_2', filters: [{ column: 'Zona', values: ['A'] }], label: 'noviembre' });
+    expect(req.request.body.valueColumns).toEqual(['Saldo']);
+    expect(req.request.body.agg).toBe('sum');
+    // Identifiers and dates never enter.
+    expect(req.request.body.dimensions).toEqual(['Zona', 'Ciudad']);
+    req.flush(ok({ before: 1, after: 2, change: 1, changePct: 100, balanced: false, noChange: false, labels: ['octubre', 'noviembre'],
+      money: true, dimensions: [], skipped: [], notes: [], error: null }));
+    expect(c.explainSubject).toBe('el total');
+  });
+
+  it('«Explicar» one row adds its group filter to both sides and leaves its column out', () => {
+    c.roles = ROLES;
+    uploadSecond();
+    c.dimension = 'Zona';
+    compared({ result_records: [{ Zona: 'COSTA NORTE' }, { Zona: 'SUR' }, { Zona: 'Total general' }] });
+    expect(c.explainRows).toEqual(['COSTA NORTE', 'SUR']);
+    c.explainGroup = 'COSTA NORTE';
+    c.explainRow();
+    fixture.detectChanges();
+    const req = http.expectOne((r) => r.url.endsWith('/explain-change'));
+    expect(req.request.body.before.filters).toEqual([{ column: 'Zona', group: 'COSTA NORTE' }]);
+    expect(req.request.body.after.filters).toEqual([{ column: 'Zona', group: 'COSTA NORTE' }]);
+    expect(req.request.body.dimensions).toEqual(['Ciudad']);
+    expect(req.request.body.agg).toBe('count');
+    expect(req.request.body.valueColumns).toEqual([]);
+    expect(c.explainSubject).toBe('Zona = COSTA NORTE');
+    req.flush(ok({ before: 1, after: 1, change: 0, changePct: 0, balanced: false, noChange: true, labels: ['a', 'b'],
+      money: false, dimensions: [], skipped: [], notes: [], error: null }));
+  });
+
+  it('two periods are the same variable with a date filter each', () => {
+    const vence = { ...PROFILE, columns: [...COLUMNS, { name: 'Vence', type: 'fecha' as const }] };
+    setInputs({ profile: vence });
+    c.roles = ROLES;
+    c.setMode('dates');
+    http.expectOne((r) => r.url.endsWith('/column-range')).flush(ok({ min: '2026-01-02', max: '2026-11-20', invalid: 0, error: null }));
+    c.dimension = 'Vence';
+    compared({ labels: ['2026-10', '2026-11'], result_records: [{ Zona: '2026-10' }, { Zona: 'Total general' }] });
+    c.explainTotal();
+    fixture.detectChanges();
+    const req = http.expectOne((r) => r.url.endsWith('/explain-change'));
+    expect(req.request.body.before).toEqual({
+      variable: 'df', filters: [{ column: 'Fecha', from: '2026-10-01', to: '2026-10-31' }], label: '2026-10',
+    });
+    expect(req.request.body.after.filters).toEqual([{ column: 'Fecha', from: '2026-11-01', to: '2026-11-30' }]);
+    req.flush(ok({ before: 1, after: 2, change: 1, changePct: 100, balanced: false, noChange: false, labels: ['2026-10', '2026-11'],
+      money: true, dimensions: [], skipped: [], notes: [], error: null }));
+    // A row of a date dimension (not the periods' column) is a month.
+    c.explainRow('2026-10');
+    fixture.detectChanges();
+    const row = http.expectOne((r) => r.url.endsWith('/explain-change'));
+    expect(row.request.body.before.filters[1]).toEqual({ column: 'Vence', group: '2026-10', month: true });
+    row.flush(ok({ before: 1, after: 2, change: 1, changePct: 100, balanced: false, noChange: false, labels: ['a', 'b'],
+      money: true, dimensions: [], skipped: [], notes: [], error: null }));
+  });
+
+  it('without a grouping column it says how to get one, and a new comparison closes the explanation', () => {
+    c.roles = [{ name: 'Zona', role: 'identificador' }];
+    uploadSecond();
+    c.dimension = 'Zona';
+    compared();
+    expect(c.explainBlockedReason).toBe(NO_EXPLAIN_COLUMNS);
+    c.explainTotal();
+    http.expectNone((r) => r.url.endsWith('/explain-change'));
+    c.roles = ROLES;
+    c.explainTotal();
+    fixture.detectChanges();
+    http.expectOne((r) => r.url.endsWith('/explain-change'));
+    expect(c.explainRequest).not.toBeNull();
+    compared();
+    expect(c.explainRequest).toBeNull();
+  });
+
+  it('a row of the periods own date column is not explained: each month is one period only', () => {
+    c.roles = ROLES;
+    c.setMode('dates');
+    http.expectOne((r) => r.url.endsWith('/column-range')).flush(ok({ min: '2026-01-02', max: '2026-11-20', invalid: 0, error: null }));
+    c.dimension = 'Fecha';
+    compared({ labels: ['2026-10', '2026-11'], result_records: [{ Zona: '2026-10' }, { Zona: 'Total general' }] });
+    expect(c.explainRowBlockedReason).toContain('son los meses de los periodos');
+    c.explainRow('2026-10');
+    http.expectNone((r) => r.url.endsWith('/explain-change'));
+  });
+
+  it('with the cuts swapped, the sides are swapped too', () => {
+    c.roles = ROLES;
+    uploadSecond();
+    c.swapCuts();
+    c.dimension = 'Zona';
+    c.valueColumn = 'Saldo';
+    compared({ labels: ['noviembre', 'octubre'] });
+    c.explainTotal();
+    fixture.detectChanges();
+    const req = http.expectOne((r) => r.url.endsWith('/explain-change'));
+    expect(req.request.body.before).toEqual({ variable: 'df_corte_2', filters: [], label: 'noviembre' });
+    expect(req.request.body.after).toEqual({ variable: 'df', filters: [], label: 'octubre' });
+    req.flush(ok({ before: 1, after: 2, change: 1, changePct: 100, balanced: false, noChange: false, labels: ['noviembre', 'octubre'],
+      money: true, dimensions: [], skipped: [], notes: [], error: null }));
+  });
+
+  it('without confirmed roles nothing is explained (identifiers could get in)', () => {
+    c.roles = null;
+    uploadSecond();
+    c.dimension = 'Zona';
+    compared();
+    expect(c.explainDimensions).toEqual([]);
+    expect(c.explainBlockedReason).toBe(NO_EXPLAIN_COLUMNS);
+    c.explainTotal();
+    http.expectNone((r) => r.url.endsWith('/explain-change'));
+  });
+
+  it('a row needs another grouping column, and nothing is explained while comparing', () => {
+    c.roles = [{ name: 'Zona', role: 'dimension' }];
+    uploadSecond();
+    c.dimension = 'Zona';
+    compared();
+    expect(c.explainRowBlockedReason).toBe('Para explicar una fila hace falta otra columna de agrupación además de «Zona».');
+    c.explainRow('A');
+    http.expectNone((r) => r.url.endsWith('/explain-change'));
+    c.compare();
+    expect(c.explainBlockedReason).toBe(EXPLAIN_WAIT);
+    http.expectOne((r) => r.url.endsWith('/compare-cuts')).flush(ok(compareData({ dimensionLabel: 'Zona' })));
+    expect(c.explainBlockedReason).toBeNull();
+  });
+
+  it('new roles or filters close an open explanation; a lost second file is forgotten', () => {
+    c.roles = ROLES;
+    uploadSecond();
+    c.dimension = 'Zona';
+    compared();
+    c.explainTotal();
+    fixture.detectChanges();
+    http.expectOne((r) => r.url.endsWith('/explain-change')).flush(
+      { success: false, status: 409, message: 'Vuelve a subir el segundo archivo en Comparar cortes.', data: null },
+      { status: 409, statusText: 'Conflict' },
+    );
+    fixture.detectChanges();
+    expect(c.second).toBeNull();
+    expect(fixture.nativeElement.textContent).not.toContain('Reintentar');
+    c.roles = [{ name: 'Ciudad', role: 'dimension' }];
+    c.ngOnChanges({ roles: new SimpleChange(ROLES, c.roles, false) });
+    expect(c.explainRequest).toBeNull();
+    uploadSecond();
+    compared();
+    c.explainTotal();
+    fixture.detectChanges();
+    http.expectOne((r) => r.url.endsWith('/explain-change'));
+    setInputs({ filters: [{ column: 'Zona', values: ['A'] }] });
+    expect(c.explainRequest).toBeNull();
+    http.expectOne((r) => r.url.endsWith('/compare-cuts')).flush(ok(compareData({ dimensionLabel: 'Zona' })));
   });
 });

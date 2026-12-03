@@ -1,0 +1,108 @@
+<section class="explain" [attr.aria-labelledby]="uid + '-title'">
+  <header class="ex-head">
+    <h5 [id]="uid + '-title'">Explicar este cambio: {{ subject }}</h5>
+    <button type="button" class="btn-link" (click)="close()">Cerrar la explicación</button>
+  </header>
+
+  <p class="ex-notice" role="note">{{ notice }}</p>
+
+  <div aria-live="polite">
+    @if (loading) {
+      <p class="ex-loading" role="status"><span class="spinner" aria-hidden="true"></span> Buscando dónde cambió…</p>
+    } @else if (error) {
+      <div class="ex-error" role="alert">
+        <p>{{ error }}</p>
+        @if (retryable) {
+          <button type="button" class="btn-secondary" (click)="retry()">Reintentar</button>
+        }
+      </div>
+    } @else if (result) {
+      <p class="ex-headline tabular-nums">{{ headline }}</p>
+      @for (n of notNumberNotes; track $index) {
+        <p class="ex-note">{{ n }}</p>
+      }
+      @for (n of result.notes; track $index) {
+        <p class="ex-note">{{ n }}</p>
+      }
+
+      @if (result.noChange) {
+        <p class="ex-empty">{{ noChangeText }}</p>
+      } @else {
+        @if (result.balanced) {
+          <p class="ex-note">{{ balancedText }}</p>
+        }
+        @if (!result.dimensions.length) {
+          <p class="ex-empty">{{ nothingAnalysedText }}</p>
+        }
+        @for (d of visibleDimensions; track d.column) {
+          <article class="ex-card">
+            <h6>{{ d.column }}</h6>
+            <p class="ex-sentence">{{ sentence(d) }}</p>
+            @if (rows(d).length) {
+              <div class="table-scroll">
+                <table class="ex-table tabular-nums">
+                  <thead>
+                    <tr>
+                      <th scope="col">{{ d.column }}</th>
+                      <th scope="col" class="num">Antes</th>
+                      <th scope="col" class="num">Después</th>
+                      <th scope="col" class="num">Cambio</th>
+                      @if (!result.balanced) {
+                        <th scope="col" class="num">% del cambio</th>
+                      }
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (g of rows(d); track g.group) {
+                      <tr>
+                        <th scope="row">
+                          {{ g.group }}
+                          @if (stateText(g); as state) {
+                            <span class="ex-mark">{{ state }}</span>
+                          }
+                        </th>
+                        <td class="num">{{ value(g.before) }}</td>
+                        <td class="num">{{ value(g.after) }}</td>
+                        <td class="num" [class.up]="direction(g) > 0" [class.down]="direction(g) < 0">
+                          <span aria-hidden="true">{{ arrow(g) }}</span> {{ change(g.change) }}
+                        </td>
+                        @if (!result.balanced) {
+                          <td class="num">{{ share(g.share) }}</td>
+                        }
+                      </tr>
+                    }
+                    @if (d.rest.groups > 0) {
+                      <tr class="ex-rest">
+                        <th scope="row">{{ restLabel(d) }}</th>
+                        <td class="num"></td>
+                        <td class="num"></td>
+                        <td class="num">{{ change(d.rest.change) }}</td>
+                        @if (!result.balanced) {
+                          <td class="num"></td>
+                        }
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            }
+          </article>
+        }
+        @if (hiddenCount > 0 && !showAll) {
+          <button type="button" class="btn-secondary" (click)="showAll = true">Ver las demás ({{ hiddenCount }})</button>
+        }
+      }
+
+      @if (result.skipped.length) {
+        <details class="ex-skipped">
+          <summary>No se analizaron ({{ result.skipped.length }})</summary>
+          <ul>
+            @for (s of result.skipped; track s.column) {
+              <li>{{ s.column }}: {{ s.reason }}</li>
+            }
+          </ul>
+        </details>
+      }
+    }
+  </div>
+</section>

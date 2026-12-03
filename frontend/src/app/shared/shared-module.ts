@@ -15,6 +15,7 @@ import { CuadreLineComponent } from './cuadre/cuadre-line.component';
 import { DashboardBoardComponent } from './dashboard-board/dashboard-board.component';
 import { DataSourcePanelComponent } from './data-source-panel/data-source-panel.component';
 import { DetailRowsDialogComponent } from './detail-rows/detail-rows-dialog.component';
+import { ExplainChangeComponent } from './explain-change/explain-change.component';
 import { LoadedVariablesComponent } from './loaded-variables/loaded-variables.component';
 import { ManualBuilderComponent } from './manual-builder/manual-builder.component';
 import { ManualFiltersComponent } from './manual-filters/manual-filters.component';
@@ -44,6 +45,7 @@ import { TableFormatPickerComponent } from './table-format/table-format-picker.c
     CuadreLineComponent,
     TableFormatPickerComponent,
     CompareCutsComponent,
+    ExplainChangeComponent,
   ],
   imports: [CommonModule, FormsModule, MonacoEditorModule],
   exports: [
@@ -66,6 +68,7 @@ import { TableFormatPickerComponent } from './table-format/table-format-picker.c
     CuadreLineComponent,
     TableFormatPickerComponent,
     CompareCutsComponent,
+    ExplainChangeComponent,
     CommonModule,
     FormsModule,
   ],
