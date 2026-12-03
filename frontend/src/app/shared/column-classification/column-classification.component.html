@@ -28,6 +28,32 @@
       }
     </div>
 
+    @if (offerText; as offer) {
+      <div class="template-offer" role="status">
+        <p>{{ offer }}</p>
+        <div class="template-offer-actions">
+          <button type="button" class="btn-secondary" (click)="useDetected()">Usar plantilla</button>
+          <button type="button" class="link-btn" (click)="dismissOffer()">No, gracias</button>
+        </div>
+      </div>
+    }
+
+    <div class="report-type">
+      <label for="report-type">Tipo de reporte</label>
+      <select id="report-type" [ngModel]="reportType" (ngModelChange)="chooseReportType($event)">
+        @for (t of reportTypeOptions; track t) {
+          <option [value]="t">{{ reportTypeLabels[t] }}</option>
+        }
+      </select>
+      <span class="report-type-hint">
+        @if (reportType === 'ninguno') {
+          Opcional: con un tipo, se ajustan las columnas y en «Mi tablero» tendrás «Tablero listo».
+        } @else {
+          Se ajustaron las columnas que encajan (marcadas como cambiadas). Revísalas antes de generar.
+        }
+      </span>
+    </div>
+
     <details class="roles-help">
       <summary>¿Qué significa cada rol?</summary>
       <dl>

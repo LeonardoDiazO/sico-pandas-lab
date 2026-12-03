@@ -8,7 +8,7 @@ import { ExcelProfileColumn, ManualFilter } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
 import { setMoneyColumns } from '../money-format';
 import { BoardStoreService } from './board-store.service';
-import { BoardPin, exportPiece, firstFreeSlot, isBoardPiece, MAX_BOARD_PIECES, PieceSelection, readingOrder } from './board.models';
+import { BoardPin, cutCommentText, exportPiece, firstFreeSlot, isBoardPiece, MAX_BOARD_PIECES, PieceSelection, readingOrder } from './board.models';
 import { SharedModule } from '../shared-module';
 import { boardFileLibs, CELL_HEIGHT, DashboardBoardComponent, fitTablesForCapture } from './dashboard-board.component';
 
@@ -122,6 +122,38 @@ describe('board models: «Comparar cortes» (13-4)', () => {
   });
 });
 
+describe('board models: comentario (13-7)', () => {
+  it('an analysis piece exports its comment (only fields with text); a note never does', () => {
+    const piece = { id: 'a', kind: 'chart' as const, title: 'T', x: 0, y: 0, w: 6, h: 5, selection: SUMMARY };
+    expect(exportPiece(piece).comment).toBeUndefined();
+    expect(exportPiece({ ...piece, comment: { what: 'Subió', why: '' } }).comment).toEqual({ what: 'Subió' });
+    const note = { id: 'n', kind: 'note' as const, title: 'Nota', x: 0, y: 0, w: 4, h: 2, text: 'x', comment: { what: 'y' } };
+    expect(exportPiece(note).comment).toBeUndefined();
+  });
+
+  it('a «Comparar cortes» piece exports its comment too', () => {
+    const compare = {
+      id: 'c', kind: 'compare' as const, title: 'Cortes', x: 0, y: 0, w: 6, h: 5,
+      selection: { ...SUMMARY, compare: { mode: 'file', dimension: 'Zona', valueColumn: 'Saldo', agg: 'sum', labels: ['Oct', 'Nov'] } },
+      comment: { why: 'Pagó el cliente' },
+    } as unknown as Parameters<typeof exportPiece>[0];
+    const out = exportPiece(compare);
+    expect(out.kind).toBe('compare');
+    expect(out.comment).toEqual({ why: 'Pagó el cliente' });
+  });
+
+  it('exports without spaces on the edges and never cuts an emoji in half', () => {
+    const piece = { id: 'a', kind: 'chart' as const, title: 'T', x: 0, y: 0, w: 6, h: 5, selection: SUMMARY };
+    const smile = String.fromCodePoint(0x1f600);
+    const long = 'a'.repeat(499) + smile + smile;
+    const out = exportPiece({ ...piece, comment: { what: '  Subió  ', why: long, next: 'x\uD83D' } }).comment!;
+    expect(out.what).toBe('Subió');
+    expect(out.why).toBe('a'.repeat(499) + smile);
+    expect(out.next).toBe('x');
+    expect(cutCommentText('hola ')).toBe('hola '); // while typing, the space stays
+  });
+});
+
 describe('BoardStoreService', () => {
   beforeEach(clearStorage);
   afterEach(clearStorage);
@@ -200,6 +232,48 @@ describe('BoardStoreService', () => {
     expect(saved.pieces[0].selection!.format).toEqual({ kind: 'scale' });
     expect(saved.pieces[1].selection!.format).toBeNull();
     expect(saved.pieces[1].id).toBe(b.id);
+  });
+
+  it('«Tablero listo» (13-7): addMany adds every pin or none, never replacing a piece', () => {
+    const store = new BoardStoreService(new SessionService());
+    store.start(PROFILE, false);
+    store.add(pin);
+    const added = store.addMany([pin, { ...pin, kind: 'kpi', title: 'Total' }]);
+    expect(added?.length).toBe(2);
+    expect(store.count).toBe(3);
+    expect(store.pieces[0].title).toBe('Suma de Saldo por Vendedor');
+    for (let i = 0; i < 7; i++) {
+      store.add(pin);
+    }
+    expect(store.free).toBe(2);
+    expect(store.addMany([pin, pin, pin])).toBeNull();
+    expect(store.count).toBe(10);
+    expect(store.addMany([])).toBeNull();
+  });
+
+  it('a comment (13-7) keeps only its fields with text, cut to 500; a damaged one is dropped on reload, the piece stays', () => {
+    const store = new BoardStoreService(new SessionService());
+    store.start(PROFILE, false);
+    const a = store.add(pin)!;
+    const b = store.add({ ...pin, title: 'B' })!;
+    const note = store.addNote()!;
+    store.update(a.id, { comment: { what: 'x'.repeat(600), why: '   ', next: 'Cobrar' } });
+    expect(store.pieces[0].comment).toEqual({ what: 'x'.repeat(500), next: 'Cobrar' });
+    store.update(note.id, { comment: { what: 'No' } });
+    expect(store.pieces[2].comment).toBeUndefined();
+    store.update(a.id, { comment: { what: '', next: '' } });
+    expect(store.pieces[0].comment).toBeUndefined();
+    store.update(a.id, { comment: { why: 'Porque sí' } });
+
+    const raw = JSON.parse(localStorage.getItem('sico-pandas-lab-board')!);
+    raw.pieces[1].comment = 'dañado';
+    localStorage.setItem('sico-pandas-lab-board', JSON.stringify(raw));
+    const saved = new BoardStoreService(new SessionService()).saved()!;
+    expect(saved.pieces.length).toBe(3);
+    expect(saved.pieces[0].comment).toEqual({ why: 'Porque sí' });
+    expect(saved.pieces[1].id).toBe(b.id);
+    expect(saved.pieces[1].comment).toBeUndefined();
+    expect(isBoardPiece(raw.pieces[1])).toBeTrue();
   });
 
   it('another upload of a look-alike file is another board', () => {
@@ -486,6 +560,44 @@ describe('DashboardBoardComponent', () => {
     }
   });
 
+  it('«Comentar» (13-7): the three fields are saved once typing stops, like titles and notes', () => {
+    jasmine.clock().install();
+    try {
+      const piece = store.add({ kind: 'table', title: 'Saldo', selection: SUMMARY })!;
+      http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok({ valueColumn: 'Saldo', result_records: SUMMARY_RECORDS }));
+      c.toggleComment(piece);
+      expect(c.commentOpen).toBe(piece.id);
+      c.setComment(piece, 'what', 'Subió la cartera');
+      c.setComment(piece, 'next', 'Llamar');
+      expect(c.commentText(piece, 'what')).toBe('Subió la cartera');
+      expect(store.pieces[0].comment).toBeUndefined();
+      jasmine.clock().tick(300);
+      expect(store.saved()?.pieces[0].comment).toEqual({ what: 'Subió la cartera', next: 'Llamar' });
+      expect(c.commented).toEqual([
+        {
+          id: piece.id,
+          title: 'Saldo',
+          lines: [
+            { label: 'Qué pasó', text: 'Subió la cartera' },
+            { label: 'Qué se hará', text: 'Llamar' },
+          ],
+        },
+      ]);
+      // Emptied: no comment left.
+      c.setComment(store.pieces[0], 'what', '');
+      c.setComment(store.pieces[0], 'next', ' ');
+      c.toggleComment(store.pieces[0]);
+      expect(c.commentOpen).toBeNull();
+      expect(store.pieces[0].comment).toBeUndefined();
+      expect(c.commented).toEqual([]);
+      const note = store.addNote()!;
+      c.toggleComment(note);
+      expect(c.commentOpen).toBeNull();
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+
   it('several values (edades de cartera) go to /pivot-table and draw one series per value', () => {
     setMoneyColumns(['Saldo', 'Corriente', '1 - 30']);
     const selection: PieceSelection = {
@@ -751,6 +863,70 @@ describe('DashboardBoardComponent (rendered)', () => {
     expect(board.chartHeight(piece)).toBe(normalChart);
     const after = store.pieces[0];
     expect({ x: after.x, y: after.y, w: after.w, h: after.h }).toEqual(before);
+    fixture.destroy();
+  });
+
+  it('«Comentarios» (13-7): only presenting or capturing, in reading order, with the mark on the piece', async () => {
+    const store = TestBed.inject(BoardStoreService);
+    store.start(PROFILE, false);
+    const a = store.add({ kind: 'table', title: 'Saldo por vendedor', selection: SUMMARY })!;
+    const b = store.add({ kind: 'kpi', title: 'Total', selection: { ...SUMMARY, group: null } })!;
+    store.add({ kind: 'chart', title: 'Sin comentario', selection: SUMMARY });
+    store.update(a.id, { comment: { what: 'Bajó', next: 'Revisar' } });
+    store.update(b.id, { comment: { why: '=SUMA(A1)' } });
+    const fixture = TestBed.createComponent(DashboardBoardComponent);
+    fixture.componentInstance.profile = PROFILE;
+    fixture.componentInstance.narrow = false;
+    fixture.detectChanges();
+    const host: HTMLElement = fixture.nativeElement;
+    expect(host.querySelector('.board-comments')).toBeNull();
+    const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('.icon-btn')).map((x) => x.textContent!.trim());
+    expect(buttons.filter((t) => t === 'Con comentario').length).toBe(2);
+    expect(buttons.filter((t) => t === 'Comentar').length).toBe(1);
+
+    fixture.componentRef.setInput('presenting', true);
+    fixture.detectChanges();
+    const section = host.querySelector('.board-sheet .board-comments')!;
+    expect(section.querySelector('h4')?.textContent).toBe('Comentarios');
+    const titles = Array.from(section.querySelectorAll('h5')).map((h) => h.textContent);
+    expect(titles).toEqual(['Saldo por vendedor', 'Total']);
+    expect(section.textContent).toContain('Qué pasó:');
+    expect(section.textContent).toContain('=SUMA(A1)');
+    expect(section.textContent).not.toContain('Por qué: Bajó');
+    expect(host.querySelectorAll('.comment-mark').length).toBe(2);
+    fixture.componentRef.setInput('presenting', false);
+    fixture.detectChanges();
+
+    // The capture shows the section too, and never the editing fields.
+    fixture.componentInstance.toggleComment(store.pieces[2]);
+    fixture.detectChanges();
+    expect(host.querySelector('.piece-comment')).not.toBeNull();
+    let seen = { section: false, editor: true };
+    const original = { ...boardFileLibs };
+    boardFileLibs.toPng = (el) => {
+      seen = { section: !!el.querySelector('.board-comments'), editor: !!el.querySelector('.piece-comment') };
+      return Promise.resolve('data:image/png;base64,x');
+    };
+    try {
+      await fixture.componentInstance.snapshot();
+    } finally {
+      Object.assign(boardFileLibs, original);
+    }
+    expect(seen).toEqual({ section: true, editor: false });
+    fixture.destroy();
+  });
+
+  it('with no comment the presentation has no «Comentarios» section', () => {
+    const store = TestBed.inject(BoardStoreService);
+    store.start(PROFILE, false);
+    store.add({ kind: 'table', title: 'T', selection: SUMMARY });
+    const fixture = TestBed.createComponent(DashboardBoardComponent);
+    fixture.componentInstance.profile = PROFILE;
+    fixture.componentInstance.narrow = false;
+    fixture.componentRef.setInput('presenting', true);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.board-comments')).toBeNull();
+    expect(fixture.nativeElement.querySelector('.comment-mark')).toBeNull();
     fixture.destroy();
   });
 

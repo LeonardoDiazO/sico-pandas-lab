@@ -96,7 +96,9 @@
         <app-column-classification
           [profile]="excelProfile"
           [busy]="generatingAnalysis"
+          [reportTypeToRestore]="reportType"
           (confirmed)="onClassificationConfirmed($event)"
+          (reportTypeChange)="onReportTypeChange($event)"
         ></app-column-classification>
       }
     </section>
@@ -299,6 +301,20 @@
             >
               {{ boardExporting === 'imagen' ? 'Preparando…' : 'Imagen' }}
             </button>
+            @if (readyBoardLabel; as ready) {
+              <button
+                type="button"
+                class="btn-secondary btn-ready"
+                (click)="addTemplateBoard()"
+                [disabled]="!effectiveProfile"
+                title="Agrega al tablero las piezas de la plantilla con las columnas de tu archivo (no quita ninguna)"
+              >
+                {{ ready }}
+              </button>
+            }
+            @if (templateMessage) {
+              <span class="export-reason" role="alert">{{ templateMessage }}</span>
+            }
             @if (boardCaptureBlockedReason && boardStore.count > 0) {
               <span class="export-reason" role="status">{{ boardCaptureBlockedReason }}</span>
             } @else if (boardExportError && !boardExporting) {

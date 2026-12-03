@@ -19,7 +19,7 @@ import {
 import { GridItemHTMLElement, GridStack, GridStackNode } from 'gridstack';
 import { Observable, Subscription, finalize } from 'rxjs';
 
-import { ApiResponse, ChartResult, ManualFilter, TableResult } from '../../models/api.models';
+import { ApiResponse, ChartResult, ManualFilter, PieceComment, TableResult } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
 import { TableCellClick } from '../cell-result/cell-result.component';
 import { ChartPick, ChartView } from '../chart-canvas/chart-canvas.component';
@@ -37,6 +37,11 @@ import { BoardStoreService } from './board-store.service';
 import {
   BOARD_COLUMNS,
   BoardPiece,
+  cleanComment,
+  COMMENT_FIELDS,
+  cutCommentText,
+  hasComment,
+  MAX_COMMENT_TEXT,
   BoardProfile,
   MAX_BOARD_PIECES,
   MIN_SIZES,
@@ -169,6 +174,11 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
   narrow = false;
   capturing = false;
   confirmRemove: string | null = null;
+  // «Comentar» (13-7): the piece whose three fields are open.
+  commentOpen: string | null = null;
+  readonly commentFields = COMMENT_FIELDS;
+  readonly maxCommentText = MAX_COMMENT_TEXT;
+  readonly hasComment = hasComment;
   announcement = '';
   readonly maxPieces = MAX_BOARD_PIECES;
   // Date on the header: read when presenting or capturing starts.
@@ -187,7 +197,7 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
   private storeSub: Subscription;
   private moneySub: Subscription;
   private itemsSub?: Subscription;
-  private pendingEdits = new Map<string, { title?: string; text?: string }>();
+  private pendingEdits = new Map<string, { title?: string; text?: string; comment?: PieceComment }>();
   private editTimer: ReturnType<typeof setTimeout> | null = null;
   private media: MediaQueryList | null = null;
   private onMedia = (e: MediaQueryListEvent) => this.ngZone.run(() => this.setNarrow(e.matches));
@@ -235,6 +245,7 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
     }
     if (changes['presenting']) {
       this.confirmRemove = null;
+      this.commentOpen = null;
       if (this.presenting) {
         this.shownAt = new Date();
       }
@@ -643,6 +654,44 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
     this.queueEdit(piece.id, { text });
   }
 
+  // --- «Comentar» (13-7) ----------------------------------------------------
+
+  toggleComment(piece: BoardPiece): void {
+    if (piece.kind === 'note') {
+      return;
+    }
+    this.flushEdits();
+    const opening = this.commentOpen !== piece.id;
+    this.commentOpen = opening ? piece.id : null;
+    if (opening) {
+      this.focusLater(`[data-piece-id="${piece.id}"] .piece-comment textarea`);
+    }
+  }
+
+  commentText(piece: BoardPiece, key: keyof PieceComment): string {
+    return this.pendingEdits.get(piece.id)?.comment?.[key] ?? piece.comment?.[key] ?? '';
+  }
+
+  /** Saved with the same delay as titles and notes. */
+  setComment(piece: BoardPiece, key: keyof PieceComment, text: string): void {
+    const current = this.pendingEdits.get(piece.id)?.comment ?? { ...piece.comment };
+    this.queueEdit(piece.id, { comment: { ...current, [key]: cutCommentText(text) } });
+  }
+
+  /** «Comentarios» under the board (Presentar, PDF, Imagen): reading order, only the fields with text. */
+  get commented(): { id: string; title: string; lines: { label: string; text: string }[] }[] {
+    return readingOrder(this.pieces)
+      .filter((p) => hasComment(p))
+      .map((p) => {
+        const comment = cleanComment(p.comment, true) ?? {};
+        return {
+          id: p.id,
+          title: p.title,
+          lines: COMMENT_FIELDS.filter((f) => !!comment[f.key]).map((f) => ({ label: f.label, text: comment[f.key]! })),
+        };
+      });
+  }
+
   /** Leaving the title: an empty one goes back to the automatic name. */
   commitTitle(piece: BoardPiece, input: HTMLInputElement): void {
     if (!input.value.trim()) {
@@ -656,7 +705,7 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
     return piece.defaultTitle || (piece.kind === 'note' ? 'Nota' : 'Sin título');
   }
 
-  private queueEdit(id: string, patch: { title?: string; text?: string }): void {
+  private queueEdit(id: string, patch: { title?: string; text?: string; comment?: PieceComment }): void {
     this.pendingEdits.set(id, { ...this.pendingEdits.get(id), ...patch });
     if (this.editTimer) {
       clearTimeout(this.editTimer);
@@ -851,6 +900,7 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
     this.shownAt = new Date();
     this.capturing = true;
     this.confirmRemove = null;
+    this.commentOpen = null;
     this.cdr.detectChanges();
     // Two frames: the capture layout, then the charts resized to it.
     await nextFrame();

@@ -2843,3 +2843,79 @@ def test_grouping_by_a_computed_column_shows_whole_numbers(client):
     labels = [str(r.get("Días")) for r in pivot["result_records"]]
     print(labels)
     assert labels and not [x for x in labels if x.endswith(".0")]
+
+
+# --- Comentario de cada pieza del tablero (historia 13-7) --------------------
+
+
+def test_export_board_comment_lines_cut_to_500_and_notes_without_comment(client):
+    from openpyxl import load_workbook
+
+    _upload_cartera(client, 10)
+    base = _board_pieces()[0]
+    pieces = [
+        {**base, "comment": {"what": "x" * 600, "why": "", "next": "=SUMA(A1)"}},
+        {"kind": "note", "title": "Nota", "text": "Para la reunión", "comment": {"what": "ignorado"}},
+    ]
+    response = client.post(
+        "/api/notebook/export-excel",
+        json={"variable": "df", "pieces": pieces, "moneyColumns": ["Saldo"]},
+    )
+    assert response.status_code == 200
+    ws = load_workbook(io.BytesIO(response.data))["Tablero"]
+    column_a = [row[0].value for row in ws.iter_rows()]
+    what = next(v for v in column_a if isinstance(v, str) and v.startswith("Qué pasó: "))
+    assert what == "Qué pasó: " + "x" * 500
+    assert "Qué se hará: =SUMA(A1)" in column_a
+    assert not any(isinstance(v, str) and v.startswith("Por qué") for v in column_a)
+    assert "Qué pasó: ignorado" not in column_a
+
+
+def test_export_board_comment_that_is_not_text_is_a_plain_400(client):
+    _upload_cartera(client, 10)
+    base = _board_pieces()[0]
+    for bad in ("texto", ["a"], {"what": 3}, {"why": {"a": 1}}):
+        response = client.post(
+            "/api/notebook/export-excel",
+            json={"variable": "df", "pieces": [base, {**base, "comment": bad}]},
+        )
+        assert response.status_code == 400
+        assert response.get_json()["message"] == "El comentario de la pieza 2 no es válido."
+
+
+def test_export_board_comment_on_a_compare_piece_goes_under_it_even_without_the_second_file(client):
+    from openpyxl import load_workbook
+
+    _upload_compare(client)
+    pieces = [{"kind": "compare", "title": "Cortes", "compare": _CMP,
+               "comment": {"what": "  Subió la zona A  ", "next": "Llamar a los clientes"}}]
+    response = client.post("/api/notebook/export-excel", json={"variable": "df", "pieces": pieces})
+    assert response.status_code == 200
+    rows = [r[0] for r in load_workbook(io.BytesIO(response.data))["Tablero"].iter_rows(values_only=True)]
+    start = rows.index("Cortes")
+    assert rows.index("Qué pasó: Subió la zona A") > start
+    assert rows.index("Qué se hará: Llamar a los clientes") > rows.index("Qué pasó: Subió la zona A")
+    # Sin el segundo archivo la pieza lo dice, y el comentario sigue debajo.
+    client.post("/api/notebook/execute", json={"code": "del df_corte_2"})
+    response = client.post("/api/notebook/export-excel", json={"variable": "df", "pieces": pieces})
+    assert response.status_code == 200
+    rows = [r[0] for r in load_workbook(io.BytesIO(response.data))["Tablero"].iter_rows(values_only=True)]
+    message = rows.index("Vuelve a subir el segundo archivo en Comparar cortes.")
+    assert rows.index("Qué pasó: Subió la zona A") > message
+
+
+def test_export_board_comment_trims_edges_cuts_after_and_drops_half_emojis(client):
+    from openpyxl import load_workbook
+
+    _upload_cartera(client, 10)
+    base = _board_pieces()[0]
+    comment = {"what": "   " + "y" * 600, "why": "\n  hola \ud83d mundo  \n", "next": "   "}
+    response = client.post(
+        "/api/notebook/export-excel",
+        json={"variable": "df", "pieces": [{**base, "comment": comment}]},
+    )
+    assert response.status_code == 200
+    column_a = [row[0].value for row in load_workbook(io.BytesIO(response.data))["Tablero"].iter_rows()]
+    assert "Qué pasó: " + "y" * 500 in column_a
+    assert "Por qué: hola  mundo" in column_a
+    assert not any(isinstance(v, str) and v.startswith("Qué se hará") for v in column_a)

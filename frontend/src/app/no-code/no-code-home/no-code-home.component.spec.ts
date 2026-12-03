@@ -770,6 +770,165 @@ describe('NoCodeHomeComponent roles of step 2 in step 4', () => {
     expect(again.effectiveProfile).toEqual(again.excelProfile);
   });
 
+  // --- «Tipo de reporte» y «Tablero listo» (13-7) ---------------------------
+
+  const ROLES_GASTOS = [
+    { name: 'Documento', role: 'identificador' as const },
+    { name: 'Saldo', role: 'metrica' as const, agg: 'sum' as const },
+    { name: 'Vendedor', role: 'dimension' as const },
+    { name: 'Fecha', role: 'fecha' as const },
+  ];
+
+  it('without a report type there is no «Tablero listo» and nothing is saved with the roles', () => {
+    const c = make();
+    c.onClassificationConfirmed(ROLES_GASTOS);
+    expect(c.readyBoardLabel).toBeNull();
+    expect(JSON.parse(localStorage.getItem(ROLES_STORAGE_KEY)!).reportType).toBeUndefined();
+  });
+
+  it('«Tablero listo» adds the template pieces with the confirmed roles, never replacing a piece', () => {
+    const store = board();
+    const c = make(store);
+    c.onPin({
+      kind: 'chart',
+      title: 'Mía',
+      selection: { rows: 'Vendedor', columnsBy: null, valueColumn: null, agg: 'count', showPercent: true, topN: 20, dateColumns: [], chart: 'pareto', scatterX: null },
+    });
+    c.onReportTypeChange('ventas');
+    c.onClassificationConfirmed(ROLES_GASTOS);
+    expect(c.readyBoardLabel).toBe('Tablero listo: Ventas');
+
+    c.addTemplateBoard();
+
+    expect(c.templateMessage).toBeNull();
+    expect(store.pieces.map((p) => p.title)).toEqual([
+      'Mía',
+      'Total de Saldo',
+      'Saldo por Vendedor: 10 primeros',
+      'Saldo por mes',
+    ]);
+  });
+
+  it('when they do not all fit nothing is added and it says why', () => {
+    const store = board();
+    const c = make(store);
+    c.onReportTypeChange('gastos');
+    c.onClassificationConfirmed(ROLES_GASTOS);
+    for (let i = 0; i < 10; i++) {
+      c.onPin({
+        kind: 'kpi',
+        title: `Cifra ${i}`,
+        selection: { rows: 'Vendedor', columnsBy: null, valueColumn: null, agg: 'count', showPercent: true, topN: 20, dateColumns: [], chart: 'pareto', scatterX: null, group: null },
+      });
+    }
+    c.addTemplateBoard();
+    expect(c.templateMessage).toBe('Caben 2 piezas; la plantilla trae 4. Quita algunas.');
+    expect(store.count).toBe(10);
+  });
+
+  it('without the columns the template needs it says it cannot be built', () => {
+    const store = board();
+    const c = make(store);
+    c.onReportTypeChange('ventas');
+    c.onClassificationConfirmed([{ name: 'Vendedor', role: 'dimension' }]);
+    c.addTemplateBoard();
+    expect(c.templateMessage).toBe('Con estas columnas no se puede armar la plantilla de Ventas.');
+    expect(store.count).toBe(0);
+  });
+
+  it('after a reload the report type comes back; another file forgets it; a damaged one is ignored', () => {
+    const store = board();
+    const c = make(store);
+    c.onReportTypeChange('cartera');
+    c.onClassificationConfirmed(ROLES_GASTOS);
+    c.addTemplateBoard();
+    expect(store.count).toBeGreaterThan(0);
+
+    const again = make(board(), null);
+    expect(again.reportType).toBe('cartera');
+    expect(again.readyBoardLabel).toBe('Tablero listo: Cartera por edades');
+
+    const saved = JSON.parse(localStorage.getItem(ROLES_STORAGE_KEY)!);
+    localStorage.setItem(ROLES_STORAGE_KEY, JSON.stringify({ ...saved, reportType: 'nomina' }));
+    const damaged = make(board(), null);
+    expect(damaged.reportType).toBe('ninguno');
+    expect(damaged.stepRoles?.length).toBe(ROLES_GASTOS.length);
+
+    const other = make(board());
+    other['dataset'].registerLoad({ ...CARTERA, rows: 7 }, 'sin-codigo');
+    expect(other.reportType).toBe('ninguno');
+  });
+
+  it('a type chosen after confirming needs the roles confirmed again before «Tablero listo»', () => {
+    const store = board();
+    const c = make(store);
+    c.onClassificationConfirmed(ROLES_GASTOS);
+    c.onReportTypeChange('ventas');
+    expect(c.readyBoardLabel).toBe('Tablero listo: Ventas');
+
+    c.addTemplateBoard();
+    expect(c.templateMessage).toBe('Confirma las columnas en el paso 2 (Generar tablero) para usar la plantilla.');
+    expect(store.count).toBe(0);
+    // Not saved with the old roles until confirmed.
+    expect(JSON.parse(localStorage.getItem(ROLES_STORAGE_KEY)!).reportType).toBeUndefined();
+
+    c.onClassificationConfirmed(ROLES_GASTOS);
+    expect(JSON.parse(localStorage.getItem(ROLES_STORAGE_KEY)!).reportType).toBe('ventas');
+    c.addTemplateBoard();
+    expect(store.count).toBe(3);
+
+    // «Ninguno» is saved right away with the confirmed roles.
+    c.onReportTypeChange('ninguno');
+    expect(JSON.parse(localStorage.getItem(ROLES_STORAGE_KEY)!).reportType).toBeUndefined();
+    expect(c.readyBoardLabel).toBeNull();
+  });
+
+  it('pressing «Tablero listo» twice does not repeat the pieces; one piece reads in singular', () => {
+    const store = board();
+    const c = make(store);
+    const t = c['toast'] as unknown as { show: (m: string) => void };
+    const shown: string[] = [];
+    spyOn(t, 'show').and.callFake((m: string) => shown.push(m));
+    c.onReportTypeChange('ventas');
+    c.onClassificationConfirmed(ROLES_GASTOS);
+    c.addTemplateBoard();
+    expect(store.count).toBe(3);
+    expect(shown.pop()).toBe('Se agregaron 3 piezas de la plantilla de Ventas.');
+
+    c.addTemplateBoard();
+    expect(store.count).toBe(3);
+    expect(c.templateMessage).toBe('Las piezas de la plantilla de Ventas ya están en el tablero.');
+
+    // One removed (and the rest renamed): only that one comes back.
+    store.update(store.pieces[0].id, { title: 'Otro nombre' });
+    store.remove(store.pieces[1].id);
+    c.addTemplateBoard();
+    expect(store.count).toBe(3);
+    expect(c.templateMessage).toBeNull();
+    expect(shown.pop()).toBe('Se agregó 1 pieza de la plantilla de Ventas.');
+  });
+
+  it('the comment of a piece goes in the board download', () => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    const http = TestBed.inject(HttpTestingController);
+    const store = board();
+    const dataset = new DatasetService();
+    const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset, store);
+    dataset.registerLoad(CARTERA, 'sin-codigo');
+    c.onPin({
+      kind: 'table',
+      title: 'Por vendedor',
+      selection: { rows: 'Vendedor', columnsBy: null, valueColumn: 'Saldo', agg: 'sum', showPercent: true, topN: 20, dateColumns: [], chart: 'pareto', scatterX: null },
+    });
+    store.update(store.pieces[0].id, { comment: { what: 'Subió', why: '  ', next: 'Llamar' } });
+    spyOn(c as unknown as { saveBlob: () => void }, 'saveBlob');
+    c.downloadBoardExcel();
+    const req = http.expectOne((r) => r.url.endsWith('/export-excel'));
+    expect(req.request.body.pieces[0].comment).toEqual({ what: 'Subió', next: 'Llamar' });
+    req.flush(new Blob(['xlsx']));
+    http.verify();
+  });
+
   it('a share of empty cells under 1 % reads "<1 %", not "0%"; nearly all reads ">99 %"', () => {
     expect(blankShare(1 / 519)).toBe('<1 %');
     expect(blankShare(0.25)).toBe('25 %');

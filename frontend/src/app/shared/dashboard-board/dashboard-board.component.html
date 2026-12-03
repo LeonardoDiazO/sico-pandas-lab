@@ -61,6 +61,25 @@
       }
     </div>
   }
+
+  @if ((presenting || capturing) && commented.length) {
+    <section class="board-comments" aria-label="Comentarios">
+      <h4>Comentarios</h4>
+      @for (c of commented; track c.id) {
+        <article class="board-comment">
+          <h5>{{ c.title }}</h5>
+          <dl>
+            @for (line of c.lines; track line.label) {
+              <div>
+                <dt>{{ line.label }}:</dt>
+                <dd>{{ line.text }}</dd>
+              </div>
+            }
+          </dl>
+        </article>
+      }
+    </section>
+  }
 </div>
 
 <ng-template #pieceTpl let-p let-first="first" let-last="last">
@@ -77,6 +96,9 @@
     <header class="piece-head">
       @if (presenting || capturing) {
         <h4 class="piece-title">{{ p.title }}</h4>
+        @if (hasComment(p)) {
+          <span class="comment-mark">Con comentario</span>
+        }
       } @else {
         <span class="drag-dot no-capture" role="img" aria-label="Arrastrar para mover la pieza" title="Arrastrar para mover">
           <svg viewBox="0 0 12 16" aria-hidden="true" focusable="false">
@@ -95,6 +117,18 @@
           (blur)="commitTitle(p, titleInput)"
           aria-label="Título de la pieza"
         />
+        @if (p.kind !== 'note') {
+          <button
+            type="button"
+            class="icon-btn no-capture"
+            [class.has-comment]="hasComment(p)"
+            [attr.aria-expanded]="commentOpen === p.id"
+            (click)="toggleComment(p)"
+            [title]="hasComment(p) ? 'Con comentario: ver o cambiar' : 'Qué pasó, por qué y qué se hará'"
+          >
+            {{ hasComment(p) ? 'Con comentario' : 'Comentar' }}
+          </button>
+        }
         @if (narrow) {
           <button type="button" class="icon-btn no-capture" (click)="moveInColumn(p, -1)" [disabled]="first">Subir</button>
           <button type="button" class="icon-btn no-capture" (click)="moveInColumn(p, 1)" [disabled]="last">Bajar</button>
@@ -110,6 +144,25 @@
         <span>¿Quitar esta pieza del tablero?</span>
         <button type="button" class="btn-danger" (click)="remove(p)">Sí, quitar</button>
         <button type="button" class="btn-plain" (click)="cancelRemoveAndFocus(p)">No</button>
+      </div>
+    }
+
+    @if (commentOpen === p.id && !presenting && !capturing) {
+      <div class="piece-comment no-capture">
+        @for (f of commentFields; track f.key) {
+          <label>
+            <span>{{ f.label }}</span>
+            <textarea
+              rows="2"
+              [attr.maxlength]="maxCommentText"
+              [ngModel]="commentText(p, f.key)"
+              (ngModelChange)="setComment(p, f.key, $event)"
+              (blur)="flushEdits()"
+            ></textarea>
+          </label>
+        }
+        <p class="piece-comment-hint">Opcional. Sale en Presentar, en el PDF, en la imagen y en el Excel.</p>
+        <button type="button" class="btn-plain" (click)="toggleComment(p)">Listo</button>
       </div>
     }
 

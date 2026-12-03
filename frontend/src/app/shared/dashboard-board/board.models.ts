@@ -1,4 +1,4 @@
-import { Aggregation, BoardExportPiece, CompareSelection, ExcelProfileColumn } from '../../models/api.models';
+import { Aggregation, BoardExportPiece, CompareSelection, ExcelProfileColumn, PieceComment } from '../../models/api.models';
 import type { BuilderChart } from '../manual-builder/manual-builder.component';
 import { normalizeTableFormat, TableFormat } from '../table-format/table-format';
 
@@ -47,6 +47,50 @@ export interface BoardPiece {
   text?: string;
   // The automatic name (what an emptied title goes back to).
   defaultTitle?: string;
+  // «Comentar» (13-7): qué pasó, por qué y qué se hará. Las notas no llevan.
+  comment?: PieceComment;
+}
+
+export const MAX_COMMENT_TEXT = 500;
+export const COMMENT_FIELDS: { key: keyof PieceComment; label: string }[] = [
+  { key: 'what', label: 'Qué pasó' },
+  { key: 'why', label: 'Por qué' },
+  { key: 'next', label: 'Qué se hará' },
+];
+
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/**
+ * Up to 500 characters, never cutting an emoji in half (a half emoji breaks
+ * the Excel file): counted by characters, and loose halves dropped.
+ */
+export function cutCommentText(text: string): string {
+  return Array.from(text.replace(LONE_SURROGATE, '')).slice(0, MAX_COMMENT_TEXT).join('');
+}
+
+/**
+ * The comment with only its fields that have text (each cut to 500), or
+ * undefined when nothing is left or it isn't a comment (damaged). `trim`
+ * (what is shown and exported) also takes the spaces off the edges; while
+ * typing they stay, or a space between words would vanish.
+ */
+export function cleanComment(value: unknown, trim = false): PieceComment | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined;
+  }
+  const source = value as Record<string, unknown>;
+  const clean: PieceComment = {};
+  for (const { key } of COMMENT_FIELDS) {
+    const text = source[key];
+    if (typeof text === 'string' && text.trim()) {
+      clean[key] = trim ? cutCommentText(text.trim()).trim() : cutCommentText(text);
+    }
+  }
+  return Object.keys(clean).length ? clean : undefined;
+}
+
+export function hasComment(piece: BoardPiece): boolean {
+  return piece.kind !== 'note' && !!cleanComment(piece.comment);
 }
 
 /** What "Fijar al tablero" sends from the builder. */
@@ -118,10 +162,13 @@ export function exportPiece(piece: BoardPiece): BoardExportPiece {
     return { kind: 'note', title: piece.title, text: piece.text ?? '' };
   }
   const s = piece.selection;
+  const comment = cleanComment(piece.comment, true);
+  const withComment = comment ? { comment } : {};
   if (piece.kind === 'compare') {
-    return { kind: 'compare', title: piece.title, compare: s.compare ?? undefined, dateColumns: s.dateColumns };
+    return { kind: 'compare', title: piece.title, compare: s.compare ?? undefined, dateColumns: s.dateColumns, ...withComment };
   }
   return {
+    ...withComment,
     kind: piece.kind,
     title: piece.title,
     groupColumns: [s.rows],

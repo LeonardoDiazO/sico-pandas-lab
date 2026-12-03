@@ -964,6 +964,23 @@ def _board_chart(ws, frame, block, header_row, body_rows):
     return chart
 
 
+# Comentario guiado de una pieza (13-7), en este orden.
+BOARD_COMMENT_LABELS = (("what", "Qué pasó"), ("why", "Por qué"), ("next", "Qué se hará"))
+
+
+def _board_comment(out, ws, comment):
+    """The lines «Qué pasó: …», «Por qué: …», «Qué se hará: …» under a
+    block, only those with text, always as text (never a formula)."""
+    if not isinstance(comment, dict):
+        return
+    for key, label in BOARD_COMMENT_LABELS:
+        text = comment.get(key)
+        if isinstance(text, str) and text.strip():
+            cell = _text_cell(ws, _plain(f"{label}: {text}"))
+            cell.alignment = Alignment(wrap_text=True, vertical="top")
+            out.append([cell])
+
+
 def build_board_workbook(
     datos,
     blocks,
@@ -981,7 +998,9 @@ def build_board_workbook(
       {"kind": "note", "title", "text"}, or for an analysis piece
       {"kind": "chart"|"table"|"kpi", "title", "frame" (numeric DataFrame,
       percentages 0-100; None for a kpi), "value" (kpi), "chart", "agg",
-      "value_column", "money", "pivot", "columns_by", "total_label"}.
+      "value_column", "money", "pivot", "columns_by", "total_label"}; any
+      analysis block may carry "comment" ({"what", "why", "next"}), written
+      as text lines under it.
     Sheets: "Tablero" (title, active filters, then every block stacked:
     title, table and a native chart beside it), "Datos", "Filtros".
     """
@@ -1056,6 +1075,7 @@ def build_board_workbook(
                         ws.add_chart(chart, f"{anchor_col}{header_row}")
                         while out.row - start < BOARD_CHART_ROWS:
                             out.append([])
+        _board_comment(out, ws, block.get("comment"))
         out.append([])
 
     ws = wb.create_sheet(safe_sheet_name("Datos", used))

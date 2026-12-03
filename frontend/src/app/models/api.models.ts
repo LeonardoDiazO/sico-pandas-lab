@@ -602,6 +602,15 @@ export interface BoardExportPiece {
   values?: string[] | null;
   // Pieza tabla: «Resaltar» (13-3).
   format?: TableFormat | null;
+  // Comentario guiado de la pieza (13-7); solo los campos con texto.
+  comment?: PieceComment;
+}
+
+/** «Qué pasó / Por qué / Qué se hará» de una pieza (13-7), hasta 500 caracteres cada uno. */
+export interface PieceComment {
+  what?: string;
+  why?: string;
+  next?: string;
 }
 
 // User feedback (replaces the removed deterministic/hardcoded comparison

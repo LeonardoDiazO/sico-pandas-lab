@@ -309,3 +309,100 @@
     }
   }
 }
+
+// «Comentar» (13-7)
+.icon-btn.has-comment {
+  border-color: var(--brand-soft-border);
+  background: var(--brand-soft);
+  color: var(--brand-dark);
+}
+
+.comment-mark {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--brand-soft);
+  color: var(--brand-dark);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.piece-comment {
+  display: grid;
+  gap: 6px;
+  max-height: 60%;
+  overflow: auto;
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  font-size: 12px;
+
+  label {
+    display: grid;
+    gap: 2px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  textarea {
+    font: inherit;
+    font-weight: 400;
+    resize: vertical;
+    padding: 4px 6px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+  }
+
+  .btn-plain {
+    justify-self: start;
+  }
+}
+
+.piece-comment-hint {
+  margin: 0;
+  color: var(--ink-muted);
+}
+
+.board-comments {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+
+  h4 {
+    margin: 0 0 8px;
+    font-size: 16px;
+  }
+
+  dl {
+    margin: 0;
+  }
+
+  dl > div {
+    display: flex;
+    gap: 6px;
+    margin: 2px 0;
+  }
+
+  dt {
+    flex: none;
+    font-weight: 600;
+  }
+
+  dd {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+
+.board-comment {
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: var(--ink);
+
+  h5 {
+    margin: 0 0 2px;
+    font-size: 14px;
+  }
+}

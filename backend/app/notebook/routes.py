@@ -1689,6 +1689,9 @@ MAX_BOARD_PIECES = 12
 BOARD_PIECE_KINDS = ("chart", "table", "kpi", "note", "compare")
 _MAX_PIECE_TITLE = 200
 _MAX_NOTE_TEXT = 4000
+# Comentario guiado de una pieza (13-7): «Qué pasó», «Por qué», «Qué se hará».
+_MAX_COMMENT_TEXT = 500
+_COMMENT_FIELDS = ("what", "why", "next")
 # Charts a piece may carry (the builder's list). The last three are drawn by
 # the server on screen and have no native Excel equivalent.
 BOARD_CHARTS = (
@@ -1714,6 +1717,29 @@ def _board_piece_cuadre(i):
     return f"_xl_c{i}"
 
 
+def _piece_comment(value):
+    """(ok, comment): the comment of a piece with only its fields that have
+    text, without spaces on the edges, each cut to _MAX_COMMENT_TEXT (None when nothing is left). Not a
+    dict, or a field that is not text -> (False, None). Never goes into the
+    pandas code: only into the Excel, as text."""
+    if value is None:
+        return True, None
+    if not isinstance(value, dict):
+        return False, None
+    clean = {}
+    for key in _COMMENT_FIELDS:
+        text = value.get(key)
+        if text is None:
+            continue
+        if not isinstance(text, str):
+            return False, None
+        # Half an emoji (a lone surrogate) would break the Excel file: dropped.
+        text = text.encode("utf-16", "surrogatepass").decode("utf-16", "ignore").strip()
+        if text:
+            clean[key] = text[:_MAX_COMMENT_TEXT].strip()
+    return True, (clean or None)
+
+
 def _valid_board_pieces(pieces, variable):
     """(pieces, None) with every piece normalized, or (None, message in
     plain Spanish). At most MAX_BOARD_PIECES; each analysis piece carries
@@ -1729,6 +1755,12 @@ def _valid_board_pieces(pieces, variable):
             return None, f"La pieza {number} del tablero no es válida."
         title = piece.get("title")
         title = title.strip()[:_MAX_PIECE_TITLE] if isinstance(title, str) else ""
+        # Las notas no llevan comentario: si llega uno, se ignora.
+        comment = None
+        if piece["kind"] != "note":
+            comment_ok, comment = _piece_comment(piece.get("comment"))
+            if not comment_ok:
+                return None, f"El comentario de la pieza {number} no es válido."
         if piece["kind"] == "note":
             text = piece.get("text")
             if text is not None and not isinstance(text, str):
@@ -1746,7 +1778,8 @@ def _valid_board_pieces(pieces, variable):
             problem = problem or _compare_columns_problem(variable, selection)
             if problem:
                 return None, f"Pieza «{title or number}»: {problem}"
-            clean.append({"kind": "compare", "title": title, "compare": selection, "date_columns": piece_dates})
+            clean.append({"kind": "compare", "title": title, "compare": selection, "date_columns": piece_dates,
+                          "comment": comment})
             continue
         rows = piece.get("groupColumns")
         if not _valid_columns_list(rows) or len(rows or []) != 1:
@@ -1806,6 +1839,7 @@ def _valid_board_pieces(pieces, variable):
             "values": values if piece["kind"] != "kpi" else None,
             # "Resaltar": only a table piece carries it.
             "format": table_format if piece["kind"] == "table" else None,
+            "comment": comment,
         })
     return clean, None
 
@@ -1898,8 +1932,10 @@ def _board_piece_blocks(pieces, frames, date_columns, money):
             blocks.append({"kind": "note", "title": piece["title"] or "Nota", "text": piece["text"]})
             continue
         if piece["kind"] == "compare":
-            blocks.append(_board_compare_block(piece, frames.get(_board_piece_frame(i)),
-                                               frames.get(_board_piece_cuadre(i)), money))
+            block = _board_compare_block(piece, frames.get(_board_piece_frame(i)),
+                                         frames.get(_board_piece_cuadre(i)), money)
+            block["comment"] = piece.get("comment")
+            blocks.append(block)
             continue
         frame = frames.get(_board_piece_frame(i))
         agg = "count" if piece["value_column"] is None else piece["agg"]
@@ -1918,6 +1954,7 @@ def _board_piece_blocks(pieces, frames, date_columns, money):
             "frame": frame,
             "cuadre": frames.get(_board_piece_cuadre(i)) if piece["kind"] != "kpi" else None,
             "format": piece.get("format"),
+            "comment": piece.get("comment"),
         }
         if piece.get("values"):
             block.update(_values_money_meta(piece["values"], agg, money))

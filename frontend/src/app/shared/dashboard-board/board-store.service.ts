@@ -4,8 +4,10 @@ import { BehaviorSubject } from 'rxjs';
 import { SessionService } from '../../core/session.service';
 import { getMoneyColumns } from '../money-format';
 import { sanitizeTableFormat, TableFormat } from '../table-format/table-format';
+import { PieceComment } from '../../models/api.models';
 import {
   BoardPiece,
+  cleanComment,
   BoardPin,
   BoardProfile,
   DEFAULT_SIZES,
@@ -34,6 +36,16 @@ function cleanFormat(piece: BoardPiece): BoardPiece {
   }
   const format = piece.kind === 'table' ? sanitizeTableFormat(s.format) : null;
   return { ...piece, selection: { ...s, format } };
+}
+
+/** Un comentario dañado se descarta; la pieza se conserva (13-7). Las notas no llevan. */
+function cleanPieceComment(piece: BoardPiece): BoardPiece {
+  if (piece.comment === undefined) {
+    return piece;
+  }
+  const { comment, ...rest } = piece;
+  const clean = piece.kind === 'note' ? undefined : cleanComment(comment);
+  return clean ? { ...rest, comment: clean } : rest;
 }
 
 let nextId = 0;
@@ -93,7 +105,7 @@ export class BoardStoreService {
         return null;
       }
       // «Resaltar» viejo o dañado: la pieza carga sin resaltado (13-3).
-      const pieces = parsed.pieces.map(cleanFormat);
+      const pieces = parsed.pieces.map(cleanFormat).map(cleanPieceComment);
       return { ...parsed, pieces, money: parsed.money ?? null, session: parsed.session ?? null };
     } catch {
       this.discard();
@@ -146,19 +158,46 @@ export class BoardStoreService {
     if (this.full) {
       return null;
     }
+    const piece = this.placed(pin, this.pieces);
+    this.set([...this.pieces, piece]);
+    return piece;
+  }
+
+  /** Room left on the board (MAX_BOARD_PIECES minus the pieces). */
+  get free(): number {
+    return Math.max(0, MAX_BOARD_PIECES - this.count);
+  }
+
+  /**
+   * «Tablero listo» (13-7): every pin or none. Never replaces a piece; when
+   * they don't all fit, nothing is added and null is returned.
+   */
+  addMany(pins: BoardPin[]): BoardPiece[] | null {
+    if (!pins.length || pins.length > this.free) {
+      return null;
+    }
+    const all = [...this.pieces];
+    const added: BoardPiece[] = [];
+    for (const pin of pins) {
+      const piece = this.placed(pin, all);
+      all.push(piece);
+      added.push(piece);
+    }
+    this.set(all);
+    return added;
+  }
+
+  private placed(pin: BoardPin, pieces: BoardPiece[]): BoardPiece {
     const size = DEFAULT_SIZES[pin.kind];
-    const spot = firstFreeSlot(this.pieces, size.w, size.h);
-    const piece: BoardPiece = {
+    return {
       id: newId(),
       kind: pin.kind,
       title: pin.title,
       defaultTitle: pin.title,
-      ...spot,
+      ...firstFreeSlot(pieces, size.w, size.h),
       ...size,
       selection: { ...pin.selection },
     };
-    this.set([...this.pieces, piece]);
-    return piece;
   }
 
   addNote(): BoardPiece | null {
@@ -178,8 +217,11 @@ export class BoardStoreService {
     return piece;
   }
 
-  update(id: string, patch: Partial<Pick<BoardPiece, 'title' | 'text'>> & { format?: TableFormat | null }): void {
-    const { format, ...rest } = patch;
+  update(
+    id: string,
+    patch: Partial<Pick<BoardPiece, 'title' | 'text'>> & { format?: TableFormat | null; comment?: PieceComment | null },
+  ): void {
+    const { format, comment, ...rest } = patch;
     this.set(
       this.pieces.map((p) => {
         if (p.id !== id) {
@@ -189,6 +231,15 @@ export class BoardStoreService {
         // «Resaltar» vive en la selección de una pieza tabla.
         if (format !== undefined && p.kind === 'table' && p.selection) {
           next.selection = { ...p.selection, format: sanitizeTableFormat(format) };
+        }
+        // Comentario (13-7): solo los campos con texto; vacío = sin comentario.
+        if (comment !== undefined && p.kind !== 'note') {
+          const clean = cleanComment(comment);
+          if (clean) {
+            next.comment = clean;
+          } else {
+            delete next.comment;
+          }
         }
         return next;
       }),

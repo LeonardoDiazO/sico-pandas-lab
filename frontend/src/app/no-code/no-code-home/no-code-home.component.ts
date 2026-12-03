@@ -27,14 +27,28 @@ import { ToastService } from '../../core/toast.service';
 import { NotebookService } from '../../notebook/services/notebook.service';
 import { ColumnClassificationComponent } from '../../shared/column-classification/column-classification.component';
 import { BoardStoreService, SavedBoard } from '../../shared/dashboard-board/board-store.service';
-import { BOARD_FULL_REASON, BoardPin, exportPiece, fileKeyOf, readingOrder } from '../../shared/dashboard-board/board.models';
+import {
+  BOARD_FULL_REASON,
+  BoardPiece,
+  BoardPin,
+  exportPiece,
+  fileKeyOf,
+  readingOrder,
+} from '../../shared/dashboard-board/board.models';
 import { boardFileLibs, DashboardBoardComponent } from '../../shared/dashboard-board/dashboard-board.component';
 import {
   FilteredRows,
   ManualFiltersComponent,
   validSavedFilters,
 } from '../../shared/manual-filters/manual-filters.component';
-import { parseMoneyValue, setComputedMoney, setMoneyColumns } from '../../shared/money-format';
+import { getMoneyColumns, parseMoneyValue, setComputedMoney, setMoneyColumns } from '../../shared/money-format';
+import {
+  isReportType,
+  REPORT_TYPE_LABELS,
+  ReportType,
+  ReportTypeChoice,
+  templatePins,
+} from '../../shared/report-templates/report-templates';
 import { CompareCutsComponent } from '../../shared/compare-cuts/compare-cuts.component';
 import {
   forgetComputed,
@@ -60,10 +74,16 @@ const ROLES: ColumnRole[] = ['dimension', 'metrica', 'fecha', 'identificador', '
 interface SavedRoles {
   fileKey: string;
   roles: { name: string; role: ColumnRole }[];
+  // «Tipo de reporte» elegido en el paso 2 (13-7); ausente = ninguno.
+  reportType?: ReportType;
 }
 
-function saveRoles(profile: ScreenProfile, classifications: ColumnClassification[]): void {
-  const saved: SavedRoles = { fileKey: fileKeyOf(profile), roles: classifications.map((c) => ({ name: c.name, role: c.role })) };
+function saveRoles(profile: ScreenProfile, classifications: ColumnClassification[], reportType: ReportTypeChoice = 'ninguno'): void {
+  const saved: SavedRoles = {
+    fileKey: fileKeyOf(profile),
+    roles: classifications.map((c) => ({ name: c.name, role: c.role })),
+    ...(reportType !== 'ninguno' ? { reportType } : {}),
+  };
   try {
     localStorage.setItem(ROLES_STORAGE_KEY, JSON.stringify(saved));
   } catch {
@@ -91,6 +111,28 @@ export function savedRoles(profile: ScreenProfile): ColumnClassification[] | nul
   } catch {
     return null;
   }
+}
+
+/** The report type saved with this file's roles; 'ninguno' when none, another file or not valid. */
+export function savedReportType(profile: ScreenProfile): ReportTypeChoice {
+  if (!savedRoles(profile)) {
+    return 'ninguno';
+  }
+  try {
+    const parsed = JSON.parse(localStorage.getItem(ROLES_STORAGE_KEY) ?? 'null') as SavedRoles;
+    return isReportType(parsed?.reportType) ? parsed.reportType : 'ninguno';
+  } catch {
+    return 'ninguno';
+  }
+}
+
+/** Same kind and same selection (the «Resaltar» of a table doesn't count): already on the board. */
+function pinKey(piece: Pick<BoardPiece, 'kind' | 'selection'>): string {
+  const { format: _format, ...selection } = (piece.selection ?? {}) as Record<string, unknown>;
+  const sorted = Object.keys(selection)
+    .sort()
+    .map((k) => [k, selection[k]]);
+  return `${piece.kind}|${JSON.stringify(sorted)}`;
 }
 
 function forgetRoles(): void {
@@ -281,6 +323,12 @@ export class NoCodeHomeComponent implements OnDestroy {
   // the 'dimension' columns; the profile alone cannot tell them from the
   // identifiers).
   stepRoles: ColumnClassification[] | null = null;
+  // «Tipo de reporte» (13-7): elegido en el paso 2, guardado con los roles.
+  reportType: ReportTypeChoice = 'ninguno';
+  // Why «Tablero listo» added nothing (no cabe / no se puede).
+  templateMessage: string | null = null;
+  // A type chosen in step 2 that the confirmed roles don't have yet.
+  templateNeedsConfirm = false;
   fileLabel: string | null = null;
   quality: DataQuality | null = null;
   sheetsUsed: string[] = [];
@@ -363,6 +411,7 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.excelProfile = { ...saved.profile };
     // Step 4 comes back with the roles confirmed before the reload.
     this.stepRoles = savedRoles(this.excelProfile);
+    this.reportType = savedReportType(this.excelProfile);
     this.fileLabel = `${saved.profile.rows.toLocaleString('es-CO')} filas · ${saved.profile.columns.length} columnas`;
     setMoneyColumns(saved.money);
     this.boardStore.resume(saved);
@@ -592,6 +641,65 @@ export class NoCodeHomeComponent implements OnDestroy {
 
   get pinBlockedReason(): string | null {
     return this.boardStore.full ? BOARD_FULL_REASON : null;
+  }
+
+  // --- «Tablero listo» (13-7) ----------------------------------------------
+
+  get readyBoardLabel(): string | null {
+    return this.reportType === 'ninguno' ? null : `Tablero listo: ${REPORT_TYPE_LABELS[this.reportType]}`;
+  }
+
+  /**
+   * Step 2's list changed. A type changes roles that are not confirmed yet:
+   * it is saved, with them, at the next confirmation. «Ninguno» changes
+   * nothing to apply, so it is saved right away with the confirmed roles.
+   */
+  onReportTypeChange(choice: ReportTypeChoice): void {
+    this.reportType = choice;
+    this.templateMessage = null;
+    this.templateNeedsConfirm = choice !== 'ninguno';
+    if (choice === 'ninguno' && this.excelProfile && this.stepRoles) {
+      saveRoles(this.excelProfile, this.stepRoles, choice);
+    }
+  }
+
+  /**
+   * Fixes the template's pieces, built with the roles confirmed right now.
+   * All or nothing: never replaces a piece already on the board.
+   */
+  addTemplateBoard(): void {
+    const type = this.reportType;
+    if (type === 'ninguno') {
+      return;
+    }
+    const label = REPORT_TYPE_LABELS[type];
+    const profile = this.effectiveProfile;
+    if (!this.stepRoles || !profile || this.templateNeedsConfirm) {
+      this.templateMessage = 'Confirma las columnas en el paso 2 (Generar tablero) para usar la plantilla.';
+      return;
+    }
+    const all = templatePins(type, profile, this.stepRoles, getMoneyColumns() ?? []);
+    if (!all.length) {
+      this.templateMessage = `Con estas columnas no se puede armar la plantilla de ${label}.`;
+      return;
+    }
+    // Pieces of the template already on the board are not repeated.
+    const onBoard = new Set(this.boardStore.pieces.map(pinKey));
+    const pins = all.filter((p) => !onBoard.has(pinKey(p)));
+    if (!pins.length) {
+      this.templateMessage = `Las piezas de la plantilla de ${label} ya están en el tablero.`;
+      return;
+    }
+    const free = this.boardStore.free;
+    if (pins.length > free) {
+      const room = free === 1 ? 'Cabe 1 pieza' : `Caben ${free} piezas`;
+      this.templateMessage = `${room}; la plantilla trae ${pins.length}. Quita algunas.`;
+      return;
+    }
+    this.boardStore.addMany(pins);
+    this.templateMessage = null;
+    const added = pins.length === 1 ? 'Se agregó 1 pieza' : `Se agregaron ${pins.length} piezas`;
+    this.toast.show(`${added} de la plantilla de ${label}.`, true);
   }
 
   onPin(pin: BoardPin): void {
@@ -939,6 +1047,9 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.excelProfile = null;
     this.effectiveProfile = null;
     this.stepRoles = null;
+    this.reportType = 'ninguno';
+    this.templateMessage = null;
+    this.templateNeedsConfirm = false;
     this.mainFileLabel = null;
     forgetRoles();
     forgetFilters();
@@ -1070,6 +1181,10 @@ export class NoCodeHomeComponent implements OnDestroy {
     // The same file opened again (board kept) keeps its confirmed roles and
     // its filters; another file forgets the previous one's filters.
     this.stepRoles = first ? savedRoles(this.excelProfile) : null;
+    // Another file forgets the report type chosen for the previous one.
+    this.reportType = first ? savedReportType(this.excelProfile) : 'ninguno';
+    this.templateMessage = null;
+    this.templateNeedsConfirm = false;
     // `first`: la pantalla se abre con un archivo ya subido (p. ej. volver
     // desde otra pantalla): si es el mismo de antes (misma llave) reaplica sus
     // calculadas. Un archivo subido aquí, aunque sea el mismo, empieza sin ellas.
@@ -1092,6 +1207,7 @@ export class NoCodeHomeComponent implements OnDestroy {
   }
 
   onClassificationConfirmed(classifications: ColumnClassification[]): void {
+    this.templateNeedsConfirm = false;
     this.applyRoles(classifications);
     this.runAnalysis(classifications, []);
   }
@@ -1102,7 +1218,7 @@ export class NoCodeHomeComponent implements OnDestroy {
     if (!this.excelProfile) {
       return;
     }
-    saveRoles(this.excelProfile, classifications);
+    saveRoles(this.excelProfile, classifications, this.reportType);
     this.stepRoles = classifications;
     if (this.computedPending) {
       return; // el perfil se arma cuando terminen de reaplicarse las calculadas

@@ -61,6 +61,37 @@ La sugerencia ya resuelve los casos más comunes:
 
 Revisa y corrige lo que haga falta. Cuando todo esté bien, pulsa **Generar tablero**.
 
+### Tipo de reporte
+
+Es **opcional**. Funciona con cualquier archivo: se fija en las palabras de los
+nombres de las columnas y en si son números, nunca en un archivo concreto.
+
+- Si las columnas lo sugieren, aparece un aviso: «Parece un reporte de cartera
+  por edades (por Corriente, 1 - 30, 31 - 60…)». Pulsa **Usar plantilla** o
+  **No, gracias**. Nunca se aplica solo.
+- También puedes elegirlo en la lista **Tipo de reporte**: *Cartera por edades*,
+  *Ventas*, *Gastos* o *Ninguno*.
+- Cuándo se sugiere: **cartera** si hay dos o más columnas de rangos de edad
+  (*Corriente*, *1 - 30*, *Más de 90*…), sin importar el rol que tengan; **ventas**
+  si una columna de números marcada como *Métrica* se llama venta, facturado,
+  facturación o ingreso; **gastos** si se llama gasto, egreso, costo o compra. Si
+  encajan varios, se sugiere cartera, luego ventas y luego gastos.
+- Al usarla, solo cambian roles: los rangos de edad (en cartera) y la columna que
+  más parece el valor del reporte pasan a *Métrica · Sumar*. Esa columna es la que
+  trae la palabra del tipo (saldo; venta…; gasto…), mejor si además dice total,
+  neto o valor, y nunca una de cantidades, unidades, días o porcentajes. Las columnas de texto con descripción, nombre o
+  razón social pasan a *Dimensión* (es el nombre que se lee, no el código). Esas
+  filas quedan marcadas como cambiadas; revísalas y pulsa **Generar tablero**
+  como siempre. **Es dinero** no cambia.
+- Si cambias de tipo, la nueva plantilla parte de los roles que había antes de
+  elegir cualquier tipo; con *Ninguno* vuelven esos roles. **Volver a la
+  sugerencia** quita la plantilla y deja la sugerencia original.
+- Si eliges o cambias el tipo después de generar, pulsa otra vez **Generar
+  tablero** antes de usar **Tablero listo**: la plantilla se arma con los roles
+  confirmados.
+- Al recargar la página, el tipo vuelve a quedar elegido y sus roles se aplican
+  de nuevo sobre la sugerencia.
+
 ## Paso 3 — Explora el tablero
 
 Arriba verás los indicadores (filas analizadas y el total neto de cada métrica que
@@ -199,6 +230,36 @@ cuando hay un solo valor). En la pestaña **Mi tablero**:
 
 El tablero queda guardado en tu navegador (no en el servidor). En otro navegador o
 equipo empezarás de cero.
+
+#### Tablero listo y comentarios
+
+Todo esto es **opcional** y sirve con cualquier archivo.
+
+- **Tablero listo: {tipo}** aparece en la barra de *Mi tablero* cuando elegiste
+  un tipo de reporte en el paso 2. Agrega las piezas de la plantilla con las
+  columnas de tu archivo y con los roles que confirmaste (si cambiaste uno a mano,
+  se usa el tuyo):
+  - *Cartera por edades*: el total del saldo, la tabla «Edades por {cliente}»
+    con los rangos (hasta 6), los 10 primeros por cliente y un Pareto por otra
+    agrupación;
+  - *Ventas*: el total, los 10 primeros, un Pareto y la línea por mes si hay fecha;
+  - *Gastos*: el total, un Pareto, la línea por mes si hay fecha y una tabla.
+  Nunca quita piezas que ya tienes, y si una pieza de la plantilla ya está en el
+  tablero no la repite. Si no caben todas (máximo 12), no agrega
+  ninguna y te dice cuántas caben. Si a tu archivo le falta una columna, esa pieza
+  se omite; si no queda ninguna, te lo dice. Las piezas se recalculan con los
+  filtros como cualquier otra.
+- **Comentar**, en cada gráfica, tabla, cifra o comparación, abre tres campos:
+  **Qué pasó**, **Por qué** y **Qué se hará** (hasta 500 caracteres cada uno;
+  ninguno es obligatorio y nada se rellena solo). La pieza muestra **Con comentario**.
+  Las notas no llevan comentario.
+- En **Presentar**, el **PDF** y la **Imagen**, los comentarios salen en una
+  sección **Comentarios** debajo del tablero, con el título de cada pieza y en
+  orden de lectura, para que nada quede recortado. En el **Excel**, debajo de cada
+  pieza van las líneas «Qué pasó: …», «Por qué: …» y «Qué se hará: …» (solo las
+  que tienen texto).
+- Al recargar la página vuelven las piezas, sus comentarios y el tipo de reporte
+  elegido. Si subes otro archivo, el tipo se olvida.
 
 ### Ver las filas de una cifra
 

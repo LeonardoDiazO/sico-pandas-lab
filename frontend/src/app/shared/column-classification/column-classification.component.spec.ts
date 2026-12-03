@@ -1,4 +1,4 @@
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 
 import { getMoneyColumns, looksLikeMoney, setMoneyColumns } from '../money-format';
 
@@ -154,5 +154,156 @@ describe('ColumnClassificationComponent aging buckets and examples', () => {
     const c = make([{ name: 'Zona', type: 'categorica', sampleValues: ['COSTA NORTE', 'CARIBE', ' ', 'CENTRO', 'SUR'] }]);
     expect(c.examples('Zona')).toBe('COSTA NORTE · CARIBE · CENTRO');
     expect(c.examples('Otra')).toBeNull();
+  });
+});
+
+describe('ColumnClassificationComponent «Tipo de reporte» (13-7)', () => {
+  afterEach(() => setMoneyColumns(null));
+
+  // Columnas como las de una cartera por edades (perfil de cxc_rptvzd_ADMON.xls).
+  const carteraColumns = [
+    { name: 'Razon Social', type: 'categorica' as const, uniqueRatio: 0.19 },
+    { name: 'Representante legal', type: 'categorica' as const, uniqueRatio: 0.19 },
+    { name: 'Corriente', type: 'numerica' as const, uniqueRatio: 0.002 },
+    { name: '1 - 30', type: 'numerica' as const, uniqueRatio: 0.07 },
+    { name: '31 - 60', type: 'numerica' as const, uniqueRatio: 0.05 },
+    { name: 'Saldo', type: 'numerica' as const, uniqueRatio: 0.5 },
+  ];
+
+  function make(
+    columns: { name: string; type: 'categorica' | 'numerica' | 'fecha'; uniqueRatio?: number }[],
+    roles: { name: string; role: string }[],
+  ) {
+    const notebook = {
+      classifyColumns: () =>
+        of({ success: true, status: 200, message: 'ok', data: { usedAssistant: false, classifications: roles } }),
+    } as unknown as NotebookService;
+    const component = new ColumnClassificationComponent(notebook);
+    component.profile = { variable: 'df', columns };
+    const emitted: string[] = [];
+    component.reportTypeChange.subscribe((t) => emitted.push(t));
+    component.fetchSuggestion();
+    return { component, emitted };
+  }
+
+  it('offers the detected type, applies its roles only when accepted and marks them as changed', () => {
+    const { component, emitted } = make(carteraColumns, [
+      { name: 'Razon Social', role: 'dimension' },
+      { name: 'Representante legal', role: 'dimension' },
+      { name: 'Corriente', role: 'descartar' },
+      { name: '1 - 30', role: 'metrica' },
+      { name: '31 - 60', role: 'metrica' },
+      { name: 'Saldo', role: 'identificador' },
+    ]);
+
+    expect(component.offerText).toBe('Parece un reporte de cartera por edades (por Corriente, 1 - 30, 31 - 60).');
+    // Offered, never applied by itself.
+    expect(component.classifications.find((c) => c.name === 'Saldo')?.role).toBe('identificador');
+
+    component.useDetected();
+
+    expect(emitted).toEqual(['cartera']);
+    expect(component.reportType).toBe('cartera');
+    expect(component.offerText).toBeNull();
+    expect(component.classifications.find((c) => c.name === 'Corriente')).toEqual({ name: 'Corriente', role: 'metrica', agg: 'sum' });
+    expect(component.classifications.find((c) => c.name === 'Saldo')?.role).toBe('metrica');
+    expect(component.isChanged('Saldo')).toBeTrue();
+    expect(component.isChanged('Razon Social')).toBeFalse();
+  });
+
+  it('«No, gracias» hides the offer and changes nothing', () => {
+    const { component, emitted } = make(carteraColumns, carteraColumns.map((c) => ({ name: c.name, role: 'dimension' })));
+    component.dismissOffer();
+    expect(component.offerText).toBeNull();
+    expect(component.reportType).toBe('ninguno');
+    expect(emitted).toEqual([]);
+    expect(component.modifiedFromSuggestion).toBeFalse();
+  });
+
+  it('shows no offer when nothing fits and the list stays at «Ninguno»', () => {
+    const { component } = make(
+      [
+        { name: 'A', type: 'categorica', uniqueRatio: 0.1 },
+        { name: 'B', type: 'categorica', uniqueRatio: 0.2 },
+        { name: 'Medida 1', type: 'numerica', uniqueRatio: 0.5 },
+      ],
+      [
+        { name: 'A', role: 'dimension' },
+        { name: 'B', role: 'dimension' },
+        { name: 'Medida 1', role: 'metrica' },
+      ],
+    );
+    expect(component.detected).toBeNull();
+    expect(component.offerText).toBeNull();
+    expect(component.reportType).toBe('ninguno');
+    expect(component.modifiedFromSuggestion).toBeFalse();
+  });
+
+  it('«Volver a la sugerencia» leaves the template', () => {
+    const { component, emitted } = make(carteraColumns, carteraColumns.map((c) => ({ name: c.name, role: 'dimension' })));
+    component.chooseReportType('cartera');
+    expect(component.modifiedFromSuggestion).toBeTrue();
+
+    component.resetToSuggestion();
+
+    expect(component.reportType).toBe('ninguno');
+    expect(component.modifiedFromSuggestion).toBeFalse();
+    expect(emitted).toEqual(['cartera', 'ninguno']);
+  });
+
+  it('brings back the type chosen before a reload, with its roles and without announcing it again', () => {
+    const notebook = {
+      classifyColumns: () =>
+        of({
+          success: true,
+          status: 200,
+          message: 'ok',
+          data: { usedAssistant: false, classifications: carteraColumns.map((c) => ({ name: c.name, role: 'dimension' })) },
+        }),
+    } as unknown as NotebookService;
+    const component = new ColumnClassificationComponent(notebook);
+    component.profile = { variable: 'df', columns: carteraColumns };
+    component.reportTypeToRestore = 'cartera';
+    const emitted: string[] = [];
+    component.reportTypeChange.subscribe((t) => emitted.push(t));
+    component.fetchSuggestion();
+
+    expect(component.reportType).toBe('cartera');
+    expect(component.classifications.find((c) => c.name === 'Saldo')?.role).toBe('metrica');
+    expect(emitted).toEqual([]);
+  });
+
+  it('switching type starts from the roles before any type, and «Ninguno» puts them back', () => {
+    const columns = [...carteraColumns, { name: 'Venta Neta', type: 'numerica' as const, uniqueRatio: 0.6 }];
+    const { component, emitted } = make(
+      columns,
+      columns.map((c) => ({ name: c.name, role: c.name === 'Venta Neta' ? 'metrica' : 'identificador' })),
+    );
+    component.setRole('Representante legal', 'descartar'); // a change by hand before any type
+    component.chooseReportType('cartera');
+    expect(component.classifications.find((c) => c.name === 'Corriente')?.role).toBe('metrica');
+
+    component.chooseReportType('ventas');
+    // Cartera's buckets and Saldo go back to what they were.
+    expect(component.classifications.find((c) => c.name === 'Corriente')?.role).toBe('identificador');
+    expect(component.classifications.find((c) => c.name === 'Saldo')?.role).toBe('identificador');
+    expect(component.classifications.find((c) => c.name === 'Venta Neta')?.role).toBe('metrica');
+
+    component.chooseReportType('ninguno');
+    expect(component.classifications.find((c) => c.name === 'Venta Neta')?.role).toBe('metrica');
+    expect(component.classifications.find((c) => c.name === 'Corriente')?.role).toBe('identificador');
+    expect(component.classifications.find((c) => c.name === 'Representante legal')?.role).toBe('descartar');
+    expect(component.isChanged('Corriente')).toBeFalse();
+    expect(emitted).toEqual(['cartera', 'ventas', 'ninguno']);
+  });
+
+  it('when the suggestion fails, the list keeps the type kept in «Mi tablero»', () => {
+    const notebook = { classifyColumns: () => throwError(() => new Error('x')) } as unknown as NotebookService;
+    const component = new ColumnClassificationComponent(notebook);
+    component.profile = { variable: 'df', columns: carteraColumns };
+    component.reportTypeToRestore = 'cartera';
+    component.fetchSuggestion();
+    expect(component.errorMessage).toBeTruthy();
+    expect(component.reportType).toBe('cartera');
   });
 });

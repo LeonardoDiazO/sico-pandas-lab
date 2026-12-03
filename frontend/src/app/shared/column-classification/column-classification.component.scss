@@ -88,6 +88,57 @@
   cursor: pointer;
 }
 
+.template-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 1rem;
+  margin: 0.6rem 0 0;
+  padding: 0.55rem 0.8rem;
+  border: 1px solid var(--brand-soft-border);
+  border-radius: var(--radius-sm);
+  background: var(--brand-soft);
+
+  p {
+    margin: 0;
+    font-size: 0.85rem;
+    color: var(--ink);
+  }
+}
+
+.template-offer-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+
+.report-type {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.6rem;
+  margin: 0.6rem 0 0;
+  font-size: 0.82rem;
+
+  label {
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  select {
+    font: inherit;
+    padding: 0.25rem 0.4rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+  }
+}
+
+.report-type-hint {
+  color: var(--ink-muted);
+}
+
 .roles-help {
   margin: 0.6rem 0 0.9rem;
   font-size: 0.8rem;

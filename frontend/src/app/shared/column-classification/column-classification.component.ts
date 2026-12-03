@@ -4,6 +4,15 @@ import { Subscription } from 'rxjs';
 import { Aggregation, ColumnClassification, ColumnRole, ExcelProfileColumn } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
 import { looksLikeAgingBucket, looksLikeMoneyByName, setMoneyColumns } from '../money-format';
+import {
+  detectReportType,
+  evidenceText,
+  REPORT_TYPE_LABELS,
+  REPORT_TYPES,
+  ReportDetection,
+  ReportTypeChoice,
+  templateRoles,
+} from '../report-templates/report-templates';
 
 export interface ProfileState {
   variable: string;
@@ -73,12 +82,23 @@ export class ColumnClassificationComponent implements OnChanges, OnDestroy {
   @Input() profile: ProfileState | null = null;
   // True while the dashboard for the last confirmation is being generated.
   @Input() busy = false;
+  // The report type chosen before (a reload): selected again, with its roles.
+  @Input() reportTypeToRestore: ReportTypeChoice | null = null;
   @Output() confirmed = new EventEmitter<ColumnClassification[]>();
+  // «Tipo de reporte» (13-7): 'ninguno' = sin plantilla, todo como siempre.
+  @Output() reportTypeChange = new EventEmitter<ReportTypeChoice>();
 
   readonly roleLabels = ROLE_LABELS;
   readonly roleOptions: ColumnRole[] = ['dimension', 'metrica', 'fecha', 'identificador', 'descartar'];
   readonly aggOptions: Aggregation[] = ['sum', 'mean', 'count'];
   readonly aggLabels = AGG_LABELS;
+  readonly reportTypeOptions: ReportTypeChoice[] = ['ninguno', ...REPORT_TYPES];
+  readonly reportTypeLabels = REPORT_TYPE_LABELS;
+
+  // What the columns look like (fixed rules, never applied by itself).
+  detected: ReportDetection | null = null;
+  reportType: ReportTypeChoice = 'ninguno';
+  offerDismissed = false;
 
   loading = false;
   usedAssistant = false;
@@ -92,6 +112,9 @@ export class ColumnClassificationComponent implements OnChanges, OnDestroy {
   money: Record<string, boolean> = {};
   private suggestedMoney: Record<string, boolean> = {};
   private confirmedSnapshot: string | null = null;
+  // The roles just before a type was chosen: switching type or «Ninguno»
+  // starts again from them, so one template never piles onto another.
+  private beforeTemplate: ColumnClassification[] | null = null;
   private sub?: Subscription;
 
   constructor(private notebook: NotebookService) {}
@@ -113,6 +136,10 @@ export class ColumnClassificationComponent implements OnChanges, OnDestroy {
     this.errorMessage = null;
     this.classifications = [];
     this.confirmedSnapshot = null;
+    this.detected = null;
+    this.reportType = 'ninguno';
+    this.beforeTemplate = null;
+    this.offerDismissed = false;
     this.sub = this.notebook.classifyColumns().subscribe({
       next: (res) => {
         this.loading = false;
@@ -125,9 +152,16 @@ export class ColumnClassificationComponent implements OnChanges, OnDestroy {
         this.money = { ...this.suggestedMoney };
         this.publishMoney();
         this.usedAssistant = res.data.usedAssistant;
+        this.detected = detectReportType(this.profile?.columns ?? [], this.suggested);
+        const restore = this.reportTypeToRestore;
+        if (restore && restore !== 'ninguno') {
+          this.applyReportType(restore);
+        }
       },
       error: () => {
         this.loading = false;
+        // The list keeps showing the type still kept in «Mi tablero».
+        this.reportType = this.reportTypeToRestore ?? 'ninguno';
         this.errorMessage = 'No se pudo sugerir la clasificación de columnas.';
       },
     });
@@ -246,6 +280,57 @@ export class ColumnClassificationComponent implements OnChanges, OnDestroy {
     this.classifications = this.suggested.map((c) => ({ ...c }));
     this.money = { ...this.suggestedMoney };
     this.publishMoney();
+    // Back to the suggestion also leaves the template.
+    this.beforeTemplate = null;
+    if (this.reportType !== 'ninguno') {
+      this.reportType = 'ninguno';
+      this.reportTypeChange.emit('ninguno');
+    }
+  }
+
+  // --- Tipo de reporte (13-7) ---------------------------------------------
+
+  /** «Parece un reporte de cartera por edades (por Corriente, 1 - 30, 31 - 60…)». */
+  get offerText(): string | null {
+    const d = this.detected;
+    if (!d || this.offerDismissed || this.reportType !== 'ninguno') {
+      return null;
+    }
+    return `Parece un reporte de ${REPORT_TYPE_LABELS[d.type].toLowerCase()} (por ${evidenceText(d.evidence)}).`;
+  }
+
+  useDetected(): void {
+    if (this.detected) {
+      this.chooseReportType(this.detected.type);
+    }
+  }
+
+  dismissOffer(): void {
+    this.offerDismissed = true;
+  }
+
+  /**
+   * The list «Tipo de reporte»: a type applies its roles over the roles there
+   * were before any type; «Ninguno» puts those roles back.
+   */
+  chooseReportType(choice: ReportTypeChoice): void {
+    this.applyReportType(choice);
+    this.reportTypeChange.emit(choice);
+  }
+
+  private applyReportType(choice: ReportTypeChoice): void {
+    if (choice === this.reportType) {
+      return;
+    }
+    const base = this.beforeTemplate ?? this.classifications.map((c) => ({ ...c }));
+    this.reportType = choice;
+    if (choice === 'ninguno') {
+      this.classifications = base.map((c) => ({ ...c }));
+      this.beforeTemplate = null;
+      return;
+    }
+    this.beforeTemplate = base;
+    this.classifications = templateRoles(choice, this.profile?.columns ?? [], base.map((c) => ({ ...c })));
   }
 
   confirm(): void {

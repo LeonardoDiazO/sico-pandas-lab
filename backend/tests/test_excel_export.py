@@ -723,3 +723,39 @@ def test_board_table_with_extra_percent_column_and_a_message():
     # «—» where there is no base (group N is new), like the screen.
     assert ws[header + 2][0].value == "N" and ws[header + 2][4].value == "—"
     assert "Vuelve a subir el segundo archivo en Comparar cortes." in _rows(ws)
+
+
+# --- Comentario de cada pieza (historia 13-7) --------------------------------
+
+
+def test_board_comment_lines_go_under_each_block_only_with_text_and_as_text():
+    wb = _board([
+        _piece("kpi", "Saldo total", value=600.0, value_column="Saldo",
+               comment={"what": "Subió 10 %", "next": "=SUMA(A1)"}),
+        _piece("chart", "Pareto", _resumen(), "pareto", comment={"why": "Cliente nuevo"}),
+        {"kind": "note", "title": "Nota", "text": "Solo nota"},
+        _piece("table", "Sin comentario", _resumen(), "pareto"),
+    ])
+    ws = wb["Tablero"]
+    values = _rows(ws)
+    kpi = values.index("Saldo total")
+    assert values[kpi + 2:kpi + 4] == ["Qué pasó: Subió 10 %", "Qué se hará: =SUMA(A1)"]
+    assert "Por qué: " not in " ".join(str(v) for v in values[kpi:kpi + 4])
+    # Never read as a formula.
+    cell = ws.cell(row=kpi + 4, column=1)
+    assert cell.data_type == "s"
+    # The chart's comment goes after its padding: below the chart, never under it.
+    pareto = values.index("Pareto")
+    why = values.index("Por qué: Cliente nuevo")
+    assert why - pareto >= BOARD_CHART_ROWS
+    assert values.index("Nota") > why
+    assert not any(str(v).startswith(("Qué pasó", "Por qué", "Qué se hará")) for v in values[values.index("Nota"):])
+
+
+def test_board_comment_that_is_empty_or_not_a_dict_writes_nothing():
+    wb = _board([
+        _piece("kpi", "A", value=1.0, value_column="Saldo", comment={"what": "  ", "why": None}),
+        _piece("kpi", "B", value=2.0, value_column="Saldo", comment="texto"),
+    ])
+    values = _rows(wb["Tablero"])
+    assert not any(str(v).startswith(("Qué pasó", "Por qué", "Qué se hará")) for v in values)

@@ -80,3 +80,15 @@
 - source_spec: `epic-13-contadora/stories/13-6-columnas-calculadas-guiadas.md`
   summary: Las pruebas de columnas calculadas con los .xls reales (`test_real_cartera_subtract_divide_and_days`, `test_real_proveedor_percent_and_text_as_number`) se saltan sin `SICO_TEST_FILES`. Corrieron en la revisión (19 pasan), pero no corren en una corrida normal.
   evidence: Revisión 13-6. Es el mismo caso que 13-4 (hallazgo 15) y 13-5: los archivos son datos del cliente y no van al repo.
+
+- source_spec: `epic-13-contadora/stories/13-7-plantillas-por-tipo-de-reporte.md`
+  summary: Al recargar (o al cambiar el perfil, p. ej. con una columna calculada), el paso 2 vuelve a pedir la sugerencia y le aplica el tipo guardado; los cambios a mano confirmados antes no se ven en el paso 2, mientras el paso 4 usa los roles guardados. Mostrar en el paso 2 los roles confirmados (no la sugerencia) cuando existen.
+  evidence: Revisión 13-7, hallazgo 10 (blind). Ya pasaba antes de 13-7 sin plantilla (`fetchSuggestion` siempre parte de la sugerencia); «Tablero listo» usa `stepRoles`, así que las piezas salen con los roles confirmados.
+
+- source_spec: `epic-13-contadora/stories/13-7-plantillas-por-tipo-de-reporte.md`
+  summary: Una prueba con plantilla renderizada (TestBed + host) del camino paso 2 → «Tablero listo»: elegir el tipo en la lista hace aparecer el botón, y el tipo guardado vuelve al hijo por `[reportTypeToRestore]` tras recargar.
+  evidence: Revisión 13-7, verification gap 2. Hoy los specs llaman a `onReportTypeChange`/`fetchSuggestion` directamente; ningún spec de estos componentes renderiza plantilla y no hay e2e.
+
+- source_spec: `epic-13-contadora/stories/13-7-plantillas-por-tipo-de-reporte.md`
+  summary: En el Excel, un comentario largo (hasta 500 caracteres) va en la columna A con ajuste de texto pero sin alto de fila ni celdas combinadas; puede verse cortado hasta que se agranda la fila.
+  evidence: Revisión 13-7, hallazgo 14 (blind, parte de formato). `_board_comment` en `excel_export.py`; el texto completo sí está en la celda.
