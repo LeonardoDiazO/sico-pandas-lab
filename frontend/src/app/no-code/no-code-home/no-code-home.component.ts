@@ -1,4 +1,4 @@
-import { Component, ElementRef, HostListener, OnDestroy, ViewChild } from '@angular/core';
+import { AfterViewChecked, Component, ElementRef, HostListener, OnDestroy, ViewChild } from '@angular/core';
 
 export type WizardStep = 1 | 2 | 3 | 4;
 
@@ -299,7 +299,7 @@ export function blankShare(ratio: number): string {
   templateUrl: './no-code-home.component.html',
   styleUrl: './no-code-home.component.scss',
 })
-export class NoCodeHomeComponent implements OnDestroy {
+export class NoCodeHomeComponent implements OnDestroy, AfterViewChecked {
   @ViewChild('wizardTop') private wizardTop?: ElementRef<HTMLElement>;
   @ViewChild(ColumnClassificationComponent) private classification?: ColumnClassificationComponent;
   @ViewChild(ManualBuilderComponent) private builder?: ManualBuilderComponent;
@@ -588,6 +588,21 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.computedError = null;
     this.computedRestoreFailed = false;
     this.computedNotes = [];
+  }
+
+  /**
+   * What the PDF/Imagen buttons show. The board changes its pending count
+   * while it is being checked (a piece starts loading), after this
+   * component's bindings were read: the template takes the reason one tick
+   * later instead of reading the getter (NG0100 in development).
+   */
+  boardCaptureShown: string | null = null;
+
+  ngAfterViewChecked(): void {
+    const reason = this.boardCaptureBlockedReason;
+    if (reason !== this.boardCaptureShown) {
+      Promise.resolve().then(() => (this.boardCaptureShown = this.boardCaptureBlockedReason));
+    }
   }
 
   ngOnDestroy(): void {
@@ -1265,6 +1280,7 @@ export class NoCodeHomeComponent implements OnDestroy {
         columnsBy: selection?.columnsBy ?? null,
         showPercent: selection?.showPercent ?? true,
         topN: selection?.topN ?? null,
+        ...(selection?.restRow === false ? { restRow: false } : {}),
         dateColumns: selection?.dateColumns ?? [],
         ...(selection?.values ? { values: selection.values } : {}),
         // «Resaltar» de la tabla: formato condicional nativo en el Excel.

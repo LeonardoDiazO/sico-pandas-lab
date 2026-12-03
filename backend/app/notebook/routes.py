@@ -60,6 +60,7 @@ from app.notebook.table_builder import (
     _filter_lines,
     _pareto_marker_lines,
     _top_n_lines,
+    cuadre_hidden_rest_lines,
     build_column_range_code,
     build_column_values_code,
     build_detail_rows_code,
@@ -654,6 +655,7 @@ def summary_table():
     agg = payload.get("agg") or "sum"
     # Manual builder (paso 4): "Top N + Otros" and whether the % columns show.
     top_ok, top_n = _top_n_value(payload)
+    rest_ok, rest_row = _rest_row_value(payload)
     show_percent = payload.get("showPercent") is not False
     # Several values side by side (`values`): the same table as /pivot-table.
     values_problem, values = _values_list(payload)
@@ -676,6 +678,8 @@ def summary_table():
         return api_response(message="Los filtros no son válidos.", success=False, status=400)
     if not top_ok:
         return api_response(message="El número de grupos a mostrar no es válido.", success=False, status=400)
+    if not rest_ok:
+        return api_response(message=_INVALID_REST_ROW_MESSAGE, success=False, status=400)
     money_ok, money = _money_list(payload)
     if not money_ok:
         return api_response(message=_INVALID_MONEY_MESSAGE, success=False, status=400)
@@ -695,6 +699,7 @@ def summary_table():
                 top_rows=min(top_n or PIVOT_MAX_ROWS, PIVOT_MAX_ROWS),
                 show_percent=False,
                 values=values,
+                rest_row=rest_row,
             )
             result = _manager().execute(_session_id(), code)
             notices = _pop_notices(result)
@@ -725,6 +730,7 @@ def summary_table():
                 top_n=top_n,
                 show_percent=show_percent,
                 announce_top_n=True,
+                rest_row=rest_row,
             )
     result = _manager().execute(_session_id(), prefix + code)
     notices = _pop_notices(result)
@@ -760,6 +766,18 @@ def _top_n_value(payload):
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= _MAX_TOP_N:
         return False, None
     return True, value
+
+
+def _rest_row_value(payload):
+    """(ok, bool): optional `restRow` - False leaves the groups past `topN`
+    out instead of folding them into "Otros" (default True)."""
+    value = payload.get("restRow", True)
+    if not isinstance(value, bool):
+        return False, True
+    return True, value
+
+
+_INVALID_REST_ROW_MESSAGE = "La opción «Juntar el resto en Otros» no es válida."
 
 
 TABLE_FORMAT_KINDS = ("bars", "traffic", "scale")
@@ -928,6 +946,7 @@ def pivot_table_route():
         filters = []
     show_percent = payload.get("showPercent") is not False
     top_ok, top_n = _top_n_value(payload)
+    rest_ok, rest_row = _rest_row_value(payload)
     values_problem, values = _values_list(payload, columns_by)
     if values:
         value_column = values[0]
@@ -954,6 +973,8 @@ def pivot_table_route():
         return api_response(message="Los filtros no son válidos.", success=False, status=400)
     if not top_ok:
         return api_response(message="El número de filas a mostrar no es válido.", success=False, status=400)
+    if not rest_ok:
+        return api_response(message=_INVALID_REST_ROW_MESSAGE, success=False, status=400)
     money_ok, money = _money_list(payload)
     if not money_ok:
         return api_response(message=_INVALID_MONEY_MESSAGE, success=False, status=400)
@@ -979,6 +1000,7 @@ def pivot_table_route():
             show_percent=show_percent,
             date_columns=date_columns,
             values=values,
+            rest_row=rest_row,
         )
     result = _manager().execute(_session_id(), code)
     cuadre = _pop_cuadre(result)
@@ -1573,6 +1595,7 @@ def _export_code(
     date_columns=(),
     count_rows=False,
     values=None,
+    rest_row=True,
 ):
     """Worker code that leaves the export's numeric DataFrames in the
     namespace (the _EXPORT_OBJECTS names) - read back and deleted with
@@ -1612,12 +1635,13 @@ def _export_code(
             show_percent=show_percent,
             date_columns=date_columns,
             values=values,
+            rest_row=rest_row,
         )
         lines += ["_xl_pivot = _pv.reset_index()"]
         if not values:
             lines += ["_xl_cuadre = _cuadre"]
     elif group_columns and value_column:
-        lines += _summary_export_lines(source, group_columns, value_column, agg, top_n, count_rows)
+        lines += _summary_export_lines(source, group_columns, value_column, agg, top_n, count_rows, rest_row=rest_row)
     if sort_column:
         # Same numeric basis as the on-screen sort: text cells become NaN
         # and go last instead of breaking the sort/sum.
@@ -1641,7 +1665,7 @@ def _export_code(
     return "\n".join(lines)
 
 
-def _summary_export_lines(source, group_columns, value_column, agg, top_n, count_rows, announce=True):
+def _summary_export_lines(source, group_columns, value_column, agg, top_n, count_rows, announce=True, rest_row=True):
     """Lines that leave `_xl_resumen` (label, value, '% del total',
     '% acumulado', '80/20' - percentages 0-100), `_xl_overall` and
     `_xl_fuera`: the grouped summary ranked exactly like the on-screen one
@@ -1665,6 +1689,8 @@ def _summary_export_lines(source, group_columns, value_column, agg, top_n, count
         source == "_filtrado",
         _looks_like_money(value_column) and agg != "count",
     )
+    if not rest_row:
+        lines += cuadre_hidden_rest_lines()
     lines += ["_xl_cuadre = _cuadre"]
     lines += [
         f"_xl_overall = float(_t.mean()) if {agg == 'mean'!r} and len(_t) else float(_t.sum())",
@@ -1673,7 +1699,7 @@ def _summary_export_lines(source, group_columns, value_column, agg, top_n, count
         f"'Motivo': ['sin valor en la columna' if _fuera_vacio[_k] else {motivo!r} for _k in _fuera.index]}})",
     ]
     # Same "Top N + Otros" folding as the screen, after the totals.
-    lines += _top_n_lines(top_n, agg, announce=" - ".join(group_columns) if announce else None)
+    lines += _top_n_lines(top_n, agg, announce=" - ".join(group_columns) if announce else None, rest_row=rest_row)
     lines += [
         f"_xl_resumen = pd.DataFrame({{{value_column!r}: _t, '% del total': _pct, "
         "'% acumulado': _acum, '80/20': _marca})",
@@ -1801,6 +1827,9 @@ def _valid_board_pieces(pieces, variable):
         top_ok, top_n = _top_n_value(piece)
         if not top_ok:
             return None, f"El número de filas a mostrar de la pieza {number} no es válido."
+        rest_ok, rest_row = _rest_row_value(piece)
+        if not rest_ok:
+            return None, f"La opción «Juntar el resto en Otros» de la pieza {number} no es válida."
         format_ok, table_format = _table_format(piece.get("format"))
         if not format_ok:
             return None, f"El formato de la tabla de la pieza {number} no es válido."
@@ -1831,6 +1860,7 @@ def _valid_board_pieces(pieces, variable):
             # A group figure looks its group up among ALL groups (never
             # folded into "Otros"), like the screen does.
             "top_n": None if piece["kind"] == "kpi" and group is not None else top_n,
+            "rest_row": rest_row or piece["kind"] == "kpi",
             "chart": chart,
             "group": group,
             # The dates the screen used for this piece (None: the request's).
@@ -1899,13 +1929,15 @@ def _board_code(variable, filters, pieces, date_columns):
                 show_percent=False if total_figure else piece["show_percent"],
                 date_columns=dates,
                 values=piece.get("values"),
+                rest_row=True if total_figure else piece.get("rest_row", True),
             )
             body.append(f"{_board_piece_frame(i)} = _pv.reset_index()")
             body.append(f"{_board_piece_cuadre(i)} = None if {total_figure or bool(piece.get('values'))!r} else _cuadre")
         else:
             value_column = COUNT_COLUMN if count_rows else piece["value_column"]
             body += _summary_export_lines(
-                source, [piece["rows"]], value_column, piece["agg"], piece["top_n"], count_rows, announce=False
+                source, [piece["rows"]], value_column, piece["agg"], piece["top_n"], count_rows, announce=False,
+                rest_row=piece.get("rest_row", True),
             )
             body.append(f"{_board_piece_frame(i)} = _xl_resumen")
             body.append(f"{_board_piece_cuadre(i)} = None if {total_figure!r} else _xl_cuadre")
@@ -2144,6 +2176,7 @@ def export_excel():
     columns_by = payload.get("columnsBy") or None
     show_percent = payload.get("showPercent") is not False
     top_ok, top_n = _top_n_value(payload)
+    rest_ok, rest_row = _rest_row_value(payload)
     values_problem, values = _values_list(payload, columns_by)
     if values:
         value_column = values[0]
@@ -2169,6 +2202,8 @@ def export_excel():
         return api_response(message="La forma de resumir no es válida.", success=False, status=400)
     if not top_ok:
         return api_response(message="El número de grupos a mostrar no es válido.", success=False, status=400)
+    if not rest_ok:
+        return api_response(message=_INVALID_REST_ROW_MESSAGE, success=False, status=400)
     money_ok, money = _money_list(payload)
     if not money_ok:
         return api_response(message=_INVALID_MONEY_MESSAGE, success=False, status=400)
@@ -2213,6 +2248,7 @@ def export_excel():
             date_columns=date_columns,
             count_rows=count_rows,
             values=values,
+            rest_row=rest_row,
         )
     try:
         result, frames = _manager().run_and_collect(_session_id(), code, _EXPORT_OBJECTS + _EXPORT_SCRATCH)

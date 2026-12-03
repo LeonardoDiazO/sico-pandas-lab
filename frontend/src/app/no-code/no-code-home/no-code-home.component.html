@@ -319,7 +319,7 @@
               type="button"
               class="btn-export"
               (click)="downloadBoardFile('pdf')"
-              [disabled]="!!boardExporting || !!boardCaptureBlockedReason"
+              [disabled]="!!boardExporting || !!boardCaptureShown"
             >
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14" /></svg>
               {{ boardExporting === 'pdf' ? 'Preparando…' : 'PDF' }}
@@ -328,7 +328,7 @@
               type="button"
               class="btn-export"
               (click)="downloadBoardFile('imagen')"
-              [disabled]="!!boardExporting || !!boardCaptureBlockedReason"
+              [disabled]="!!boardExporting || !!boardCaptureShown"
             >
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14" /></svg>
               {{ boardExporting === 'imagen' ? 'Preparando…' : 'Imagen' }}
@@ -371,8 +371,8 @@
             } @else if (openingBoard) {
               <span class="export-reason" role="status">Abriendo el tablero…</span>
             }
-            @if (boardCaptureBlockedReason && boardStore.count > 0) {
-              <span class="export-reason" role="status">{{ boardCaptureBlockedReason }}</span>
+            @if (boardCaptureShown && boardStore.count > 0) {
+              <span class="export-reason" role="status">{{ boardCaptureShown }}</span>
             } @else if (boardExportError && !boardExporting) {
               <span class="export-reason" role="alert">{{ boardExportError }}</span>
             }

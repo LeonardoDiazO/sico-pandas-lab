@@ -238,12 +238,37 @@ describe('ManualBuilderComponent', () => {
     expect(c.exportSelection).toBeNull();
   });
 
-  it('"Todos" goes back to 20 when the form becomes a cross table', () => {
+  it('"Todos" stays chosen for a cross table (the backend shows up to 100 rows)', () => {
     c.rowsBy = 'Vendedor';
     c.topN = null;
     c.columnsBy = 'Zona';
     c.onShapeChange();
-    expect(c.topN as number | null).toBe(20);
+    expect(c.topN).toBeNull();
+    c.build();
+    const req = http.expectOne((r) => r.url.endsWith('/pivot-table'));
+    expect(req.request.body.topN).toBeNull();
+    expect(req.request.body.restRow).toBeUndefined();
+  });
+
+  it('«Juntar el resto en Otros» unchecked sends restRow false to the table, the board and the Excel', () => {
+    c.rowsBy = 'Vendedor';
+    c.topN = 50;
+    c.restRow = false;
+    c.build();
+    const req = http.expectOne((r) => r.url.endsWith('/summary-table'));
+    expect(req.request.body).toEqual(jasmine.objectContaining({ topN: 50, restRow: false }));
+    req.flush(ok({ valueColumn: 'Saldo', result_records: [{ Vendedor: 'Ana', Saldo: '$ 300', '% del total': 100, '% acumulado': 100, '80/20': '✓' }] }));
+    expect(c.exportSelection).toEqual(jasmine.objectContaining({ topN: 50, restRow: false }));
+    expect(c.pinSelection).toEqual(jasmine.objectContaining({ restRow: false }));
+  });
+
+  it('with «Todos» there is no rest to leave out: restRow is not sent', () => {
+    c.rowsBy = 'Vendedor';
+    c.topN = null;
+    c.restRow = false;
+    c.build();
+    const req = http.expectOne((r) => r.url.endsWith('/summary-table'));
+    expect(req.request.body.restRow).toBeUndefined();
   });
 
   it('choosing a value always goes back from counting to adding up', () => {

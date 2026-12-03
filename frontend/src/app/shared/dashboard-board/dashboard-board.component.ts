@@ -429,6 +429,7 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
         filters: this.filters ?? [],
         showPercent: total ? false : s.showPercent,
         topN: total ? KPI_TOP : s.topN,
+        ...(!total && s.restRow === false ? { restRow: false } : {}),
         dateColumns: s.dateColumns,
         ...(total || !s.values || s.values.length < 2 ? {} : { values: s.values }),
       });
@@ -438,6 +439,7 @@ export class DashboardBoardComponent implements OnChanges, AfterViewInit, OnDest
     return this.notebook.summaryTable(variable, [s.rows], s.valueColumn, false, this.filters ?? [], s.agg, {
       topN,
       showPercent: kind === 'kpi' ? true : s.showPercent,
+      ...(kind !== 'kpi' && s.restRow === false ? { restRow: false } : {}),
     });
   }
 

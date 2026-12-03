@@ -103,13 +103,18 @@
         @if (multiValue) {
           <span class="field-hint">Con varios valores no hay % del total.</span>
         }
-        <select name="topN" [(ngModel)]="topN" aria-label="Cuántas filas mostrar antes de juntar el resto en Otros">
+        <select name="topN" [(ngModel)]="topN" aria-label="Cuántas filas mostrar">
           @for (opt of topNOptions; track opt.label) {
-            @if (opt.value !== null || !formIsPivot) {
-              <option [ngValue]="opt.value">{{ opt.label }}{{ opt.value ? ' + Otros' : '' }}</option>
-            }
+            <option [ngValue]="opt.value">{{ opt.label }}</option>
           }
         </select>
+        <label class="check">
+          <input type="checkbox" name="restRow" [(ngModel)]="restRow" [disabled]="topN === null" />
+          Juntar el resto en «Otros»
+        </label>
+        @if (topN !== null && !restRow) {
+          <span class="field-hint">El resto no sale en la tabla ni en la gráfica; el cuadre dice cuánto suma.</span>
+        }
       </fieldset>
 
       <details class="mb-chart" [open]="chart !== 'auto'">

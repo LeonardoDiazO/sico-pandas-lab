@@ -184,9 +184,17 @@ mismo archivo. Si subes otro archivo, se borran.
 | Columnas por (opcional) | Una segunda columna para cruzar (ej.: Subzona) |
 | Valor | La métrica (ej.: Saldo); «Ninguno» cuenta filas |
 | Cómo | Sumar, Promediar o Contar filas |
-| Mostrar | % del total y % acumulado; cuántas filas antes de agrupar en «Otros» |
+| Mostrar | % del total y % acumulado; cuántas filas ver (5, 10, 20, 50, 100 o Todos) y si el resto se junta en «Otros» |
 
 Pulsa **Armar análisis**.
+
+**Cuántas filas ver.** Con «Los 20 primeros» y **Juntar el resto en «Otros»**
+marcado, la fila 21 es «Otros (k)» con lo que suman los demás. Desmarcado, la
+tabla y la gráfica muestran solo esas 20 filas, sin «Otros»; un aviso dice
+cuántas no salen y la línea de cuadre las cuenta como «Sin mostrar (k)», así el
+total del archivo sigue cuadrando. Con **Todos** no se junta nada. La tabla
+cruzada muestra como máximo 100 filas (también con «Todos»); si hay más, lo
+dice.
 
 En una **tabla cruzada** (con «Columnas por»), los porcentajes se calculan solo
 sobre las filas con total mayor que cero. Las filas con neto cero o negativo y las

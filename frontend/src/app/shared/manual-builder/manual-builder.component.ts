@@ -62,6 +62,8 @@ export const TOP_N_OPTIONS: { value: number | null; label: string }[] = [
   { value: 5, label: 'Los 5 primeros' },
   { value: 10, label: 'Los 10 primeros' },
   { value: 20, label: 'Los 20 primeros' },
+  { value: 50, label: 'Los 50 primeros' },
+  { value: 100, label: 'Los 100 primeros' },
   { value: null, label: 'Todos' },
 ];
 
@@ -86,6 +88,8 @@ export interface BuilderParams {
   agg: Aggregation;
   showPercent: boolean;
   topN: number | null;
+  // false: the groups past topN are left out (no "Otros" row).
+  restRow: boolean;
   // 2 to MAX_VALUES values side by side (never with columnsBy), else null.
   values: string[] | null;
 }
@@ -98,6 +102,7 @@ export interface BuilderSelection {
   agg: Aggregation;
   showPercent: boolean;
   topN: number | null;
+  restRow: boolean;
   dateColumns: string[];
   values: string[] | null;
   // «Resaltar» de la tabla (13-3), listo para el Excel (null = sin resaltar
@@ -150,6 +155,8 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
   agg: Aggregation = 'sum';
   showPercent = true;
   topN: number | null = DEFAULT_TOP_N;
+  // «Juntar el resto en Otros»: unchecked shows only the first topN.
+  restRow = true;
   chart: BuilderChart = 'auto';
   scatterX: string | null = null;
   // «Resaltar» de la tabla en pantalla (13-3): no pide «Armar análisis» de
@@ -285,6 +292,7 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
       // Several values show no percentages (they are not parts of one total).
       showPercent: values ? false : this.showPercent,
       topN: this.topN,
+      restRow: this.topN === null ? true : this.restRow,
       values,
     };
   }
@@ -387,13 +395,9 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
     this.agg = this.valueColumn ? (this.agg === 'count' ? 'sum' : this.agg) : 'count';
   }
 
-  // "Todos" is not offered for a cross table / rows by month (at most 20
-  // rows there): go back to the default instead of keeping a hidden choice.
-  onShapeChange(): void {
-    if (this.formIsPivot && this.topN === null) {
-      this.topN = DEFAULT_TOP_N;
-    }
-  }
+  // A cross table / rows by month shows at most 100 rows, "Todos" included
+  // (the backend says so when there are more): nothing to reset here.
+  onShapeChange(): void {}
 
   /**
    * Histogram, heat map and dispersion are drawn by the backend over every
@@ -569,6 +573,7 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
         filters: this.filters ?? [],
         showPercent: p.showPercent,
         topN: p.topN,
+        ...(p.restRow ? {} : { restRow: false }),
         dateColumns: this.dateColumns,
         ...(p.values ? { values: p.values } : {}),
       });
@@ -576,6 +581,7 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
     return this.notebook.summaryTable(variable, [p.rows], p.valueColumn, false, this.filters ?? [], p.agg, {
       topN: p.topN,
       showPercent: p.showPercent,
+      ...(p.restRow ? {} : { restRow: false }),
     });
   }
 
@@ -852,6 +858,7 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
       agg: p.agg,
       showPercent: p.showPercent,
       topN: p.topN,
+      ...(p.restRow ? {} : { restRow: false }),
       dateColumns: this.dateColumns,
       chart,
       scatterX: this.scatterX,
@@ -897,6 +904,7 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
       agg: p.agg,
       showPercent: p.showPercent,
       topN: p.topN,
+      restRow: p.restRow,
       dateColumns: this.dateColumns,
       values: p.values,
       format: normalizeTableFormat(this.tableFormat),

@@ -38,7 +38,7 @@ NOTICE_PREFIX = "AVISO: "
 
 # Manual builder (paso 4) - cross table limits: rows/columns past these go
 # to one "Otros (k)" row/column, with a notice.
-PIVOT_MAX_ROWS = 20
+PIVOT_MAX_ROWS = 100
 PIVOT_MAX_COLS = 12
 # Name of the totals row/column of the cross table (Excel's own wording).
 MARGIN_LABEL = "Total general"
@@ -698,7 +698,7 @@ CUADRE_PART_ORDER = ("mostrados", "neto", "otros", "vacio")
 # Helpers the cuadre leaves in the session (removed by every builder).
 CUADRE_SCRATCH = (
     "_cuadre", "_cu_armar", "_cu_json", "_cu_math", "_cu_clave", "_cu_clase", "_cu_num", "_cu_sin",
-    "_cu_otros", "_cu_vacio", "_cu_neto", "_cu_otro", "_cu_otro_n", "_cu_etq",
+    "_cu_otros", "_cu_vacio", "_cu_neto", "_cu_otro", "_cu_otro_n", "_cu_etq", "_cu_p",
 )
 # _cu_armar(clase, clave, num, etiquetas, grupos, dinero, decimales, sin, meta):
 # one part per class with rows (in CUADRE_PART_ORDER), its rows and exact
@@ -853,12 +853,22 @@ def pop_cuadre_line(stdout):
     return (cuadre if isinstance(cuadre, dict) else None), "\n".join(rest)
 
 
+def cuadre_hidden_rest_lines():
+    """With «Juntar el resto en Otros» off there is no "Otros" row: the
+    cuadre's "otros" part is renamed «Sin mostrar (k)»."""
+    return [
+        "for _cu_p in _cuadre.get('partes', []):",
+        "    if _cu_p.get('tipo') == 'otros':",
+        "        _cu_p['etiqueta'] = 'Sin mostrar (' + str(_cu_p.get('grupos')) + ')'",
+    ]
+
+
 def cuadre_print_line():
     """Prints `_cuadre` as one CUADRE_PREFIX line (JSON, no NaN)."""
     return f"print({CUADRE_PREFIX!r} + _cu_json.dumps(_cuadre, ensure_ascii=False))"
 
 
-def _top_n_lines(top_n, agg="sum", announce=None):
+def _top_n_lines(top_n, agg="sum", announce=None, rest_row=True):
     """Folds every group past the first `top_n` into one "Otros (k)" row -
     AFTER _pareto_marker_lines computed '% del total'/'% acumulado' and the
     80/20 sentence over ALL groups, so those numbers never change; only the
@@ -868,9 +878,31 @@ def _top_n_lines(top_n, agg="sum", announce=None):
     `announce` (a dimension label, optional): also prints the plain-language
     NOTICE_PREFIX line saying how many groups there were and that the rest
     went to "Otros" - the manual builder shows it; the automatic catalog
-    leaves it off (its stdout feeds the block's insight)."""
+    leaves it off (its stdout feeds the block's insight).
+
+    rest_row=False (paso 4, «Juntar el resto en Otros» unchecked): the groups
+    past `top_n` are left out instead of folded - no "Otros" row; the notice
+    says how many are not shown (the cuadre line still carries their total)."""
     if not top_n:
         return []
+    n = int(top_n)
+    if not rest_row:
+        notice = []
+        if announce:
+            most = "filas" if agg == "count" else "valor"
+            notice = [
+                f"    print({NOTICE_PREFIX!r} + 'Hay ' + str(len(_t)) + ' valores de ' + {str(announce)!r} + "
+                f"'; muestro los {n} con más {most}. Los otros ' + str(len(_t) - {n}) + "
+                "' no salen en la tabla ni en la gráfica (sí en el cuadre y en la hoja Datos del Excel).')",
+            ]
+        return [
+            f"if len(_t) > {n}:",
+            *notice,
+            "    _nombre_eje = _t.index.name",
+            f"    _t, _pct, _acum, _marca = _t.iloc[:{n}], _pct.iloc[:{n}], _acum.iloc[:{n}], _marca.iloc[:{n}]",
+            "    for _serie in (_t, _pct, _acum, _marca):",
+            "        _serie.index.name = _nombre_eje",
+        ]
     rest = "mean()" if agg == "mean" else "sum()"
     notice = []
     if announce:
@@ -963,6 +995,7 @@ def build_summary_code(
     negatives="separate",
     show_percent=True,
     announce_top_n=False,
+    rest_row=True,
 ):
     """Group by column(s), sum a value column, and compute each group's
     share of the total plus a running cumulative share (sorted descending)
@@ -1024,12 +1057,12 @@ def build_summary_code(
     if negatives == "separate":
         cuadre = _cuadre_summary_lines(
             source, grouping, value_column, agg, top_n, composite, bool(filters), is_money
-        ) + [cuadre_print_line()]
+        ) + ([] if rest_row else cuadre_hidden_rest_lines()) + [cuadre_print_line()]
     lines = (
         filter_lines
         + _pareto_marker_lines(source, grouping, value_column, agg=agg, negatives=negatives)
         + cuadre
-        + _top_n_lines(top_n, agg, announce=announce)
+        + _top_n_lines(top_n, agg, announce=announce, rest_row=rest_row)
         + _pareto_chart_lines(value_column, money=is_money)
         + DISPLAY_HELPER_LINES
         + [
@@ -1159,7 +1192,7 @@ PIVOT_SCRATCH = (
     "_pv", "_pv_val", "_pv_f", "_pv_c", "_orden_f", "_orden_c", "_reales", "_sin", "_viejos",
     "_etq", "_otros", "_gran", "_cuerpo", "_vista", "_c", "_clave", "_norm", "_sin_tz",
     "_a_fecha", "_a_fecha_crudo", "_filtrado", "_f_num", "_f_fecha", "_sin_fecha",
-    "_tot_f", "_fuera_f", "_base", "_ok", "_neg", "_g_ok", "_g_clave", "_g_blanco",
+    "_tot_f", "_fuera_f", "_base", "_ok", "_neg", "_g_ok", "_g_clave", "_g_blanco", "_pv_otro",
 ) + CUADRE_SCRATCH
 # Blank keys become "(vacío)" (like the summary); a key equal to one of
 # `_res` gets DATA_SUFFIX so it never collides with the table's own labels.
@@ -1294,6 +1327,7 @@ def pivot_lines(
     show_percent=True,
     date_columns=(),
     values=None,
+    rest_row=True,
 ):
     """Lines that leave `_pv`, the NUMERIC cross table of the (already
     filtered) `source`: one row per `rows` key, one column per `columns` key
@@ -1311,6 +1345,10 @@ def pivot_lines(
     `values` (2 or more columns, never with `columns`): one column per value
     instead - see _multi_value_lines. Rows are ranked by the sum of all the
     values; no percentages.
+
+    `rest_row` False: the folded row ("Otros (k)" / "Antes de ...") is
+    dropped at the end, after the totals, percentages and cuadre - so
+    "Total general" stays the total of every filtered row.
     """
     values = list(values or [])
     multi = len(values) > 1
@@ -1341,6 +1379,12 @@ def pivot_lines(
     lines += _axis_lines(
         "_pv_f", source, rows, rows_are_dates, top_rows, agg, "_orden_f", count_name=None if multi else "_cu_otro_n"
     )
+    # The folded row key, captured before "Columnas por" reuses the helper
+    # names (dropped at the end when rest_row is False).
+    if rows_are_dates:
+        lines.append(f"_pv_otro = _orden_f[0] if len(_reales) > {int(top_rows)} else None")
+    else:
+        lines.append(f"_pv_otro = _orden_f[-1] if len(_orden_f) > {int(top_rows)} else None")
     if not multi:
         # The folded key of "Filas por" (before "Columnas por" reuses the
         # same helper names): the cuadre's "otros" part.
@@ -1386,6 +1430,16 @@ def pivot_lines(
         # _filter_lines names the narrowed rows "_filtrado" (only with filters).
         filtered = source == "_filtrado"
         lines += _cuadre_pivot_lines(source, value, agg, rows_are_dates, percent, row_label, filtered, money)
+        if not rest_row:
+            lines += cuadre_hidden_rest_lines()
+    if not rest_row:
+        what = "meses" if rows_are_dates else "valores"
+        lines += [
+            "if _pv_otro is not None and _pv_otro in _pv.index:",
+            "    _pv = _pv.drop(index=_pv_otro)",
+            f"    print({NOTICE_PREFIX!r} + 'La fila ' + str(_pv_otro) + ' no se muestra (Juntar el resto en "
+            f"«Otros» está desmarcado): esos {what} no salen en la tabla, pero sí cuentan en Total general.')",
+        ]
     return lines
 
 
@@ -1401,6 +1455,7 @@ def build_pivot_code(
     show_percent=True,
     date_columns=(),
     values=None,
+    rest_row=True,
 ):
     """Manual builder cross table ("Filas por" x "Columnas por"), run in the
     worker like every other no-code table: filters first, then pivot_lines()
@@ -1414,7 +1469,8 @@ def build_pivot_code(
     values = list(values or [])
     multi = len(values) > 1
     lines = filter_lines + pivot_lines(
-        source, rows, columns, value, agg, top_rows, top_cols, show_percent, date_columns, values=values
+        source, rows, columns, value, agg, top_rows, top_cols, show_percent, date_columns, values=values,
+        rest_row=rest_row,
     )
     if not multi:
         lines.append(cuadre_print_line())

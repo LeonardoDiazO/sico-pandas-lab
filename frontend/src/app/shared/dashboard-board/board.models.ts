@@ -21,6 +21,8 @@ export interface PieceSelection {
   agg: Aggregation;
   showPercent: boolean;
   topN: number | null;
+  // false: «Juntar el resto en Otros» unchecked (absent = true).
+  restRow?: boolean;
   dateColumns: string[];
   chart: PieceChart;
   scatterX: string | null;
@@ -177,6 +179,7 @@ export function exportPiece(piece: BoardPiece): BoardExportPiece {
     agg: s.agg,
     showPercent: s.showPercent,
     topN: s.topN,
+    ...(s.restRow === false ? { restRow: false } : {}),
     chart: s.chart,
     group: piece.kind === 'kpi' ? (s.group ?? null) : null,
     // The dates this piece used on screen: the Excel takes the same route.
@@ -248,6 +251,7 @@ export function isBoardPiece(v: unknown): v is BoardPiece {
     AGGS.includes(s.agg) &&
     typeof s.showPercent === 'boolean' &&
     (s.topN === null || isNum(s.topN)) &&
+    (s.restRow === undefined || typeof s.restRow === 'boolean') &&
     Array.isArray(s.dateColumns) &&
     s.dateColumns.every(isStr) &&
     CHARTS.includes(s.chart) &&

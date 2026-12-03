@@ -1223,7 +1223,7 @@ def _pivot(df, rows, columns=None, value=None, agg="sum", money=None, filters=No
 
 def test_pivot_cross_table_totals_and_otros():
     df = _cartera()
-    result, ns = _pivot(df, ["Vendedor"], "Zona", "Saldo", "sum", money=["Saldo"])
+    result, ns = _pivot(df, ["Vendedor"], "Zona", "Saldo", "sum", money=["Saldo"], top_rows=20)
     pv = ns["_pv"]
     # 20 rows + "Otros (5)" + totals; 12 columns + "Otros (3)" + totals + % columns
     assert list(pv.index[-2:]) == ["Otros (5)", MARGIN_LABEL]
@@ -1260,7 +1260,7 @@ def test_pivot_count_without_value_counts_rows():
 
 def test_pivot_date_rows_group_by_month_in_time_order():
     df = _cartera(200)  # ~33 months
-    result, ns = _pivot(df, ["Fecha"], None, "Saldo", "sum", date_columns=["Fecha"])
+    result, ns = _pivot(df, ["Fecha"], None, "Saldo", "sum", date_columns=["Fecha"], top_rows=20)
     pv = ns["_pv"]
     labels = list(pv.index)
     assert labels[0].startswith("Antes de ")
@@ -1574,7 +1574,7 @@ def test_group_filter_rows_and_sum_match_the_pivot_cell_with_other_filters():
 
 def test_group_filter_rest_opens_everything_not_shown():
     df = _cartera(60)
-    _result, ns = _pivot(df, ["Vendedor"], None, "Saldo", "sum")
+    _result, ns = _pivot(df, ["Vendedor"], None, "Saldo", "sum", top_rows=20)
     pv = ns["_pv"]
     shown = [k for k in pv.index if k not in (MARGIN_LABEL,) and not k.startswith("Otros (")]
     otros = next(k for k in pv.index if k.startswith("Otros ("))
@@ -1885,3 +1885,56 @@ def test_cuadre_con_los_archivos_reales(archivo, dimension, metrica, top_n, tota
     _assert_cierra(cuadre, len(df))
     if top_n:
         assert "otros" in _partes(cuadre)
+
+
+# --- «Juntar el resto en Otros» desmarcado (rest_row=False) ----------------
+
+
+def test_summary_without_rest_row_shows_only_the_first_n():
+    df = _cartera(60)
+    code = build_summary_code("df", ["Vendedor"], "Saldo", top_n=20, announce_top_n=True, rest_row=False)
+    result, ns = _run_cell(code, df)
+    records = result["result_records"]
+    assert len(records) == 20
+    assert not any(str(r["Vendedor"]).startswith("Otros") for r in records)
+    assert "Los otros 5 no salen en la tabla" in result["stdout"]
+    # The cuadre still accounts for every row, naming the hidden part.
+    cuadre = _cuadre_de(code, df)
+    _assert_cierra(cuadre, len(df))
+    assert _partes(cuadre)["otros"]["etiqueta"] == "Sin mostrar (5)"
+
+
+def test_summary_rest_row_default_still_folds_into_otros():
+    df = _cartera(60)
+    result, _ = _run_cell(build_summary_code("df", ["Vendedor"], "Saldo", top_n=20), df)
+    assert result["result_records"][-1]["Vendedor"].startswith("Otros (")
+
+
+def test_pivot_without_rest_row_drops_otros_but_keeps_the_grand_total():
+    df = _cartera()
+    result, ns = _pivot(df, ["Vendedor"], "Zona", "Saldo", "sum", money=["Saldo"], top_rows=20, rest_row=False)
+    pv = ns["_pv"]
+    assert not any(str(k).startswith("Otros") for k in pv.index)
+    assert len(pv.index) == 21 and pv.index[-1] == MARGIN_LABEL
+    # «Total general» is still every filtered row (the hidden ones count).
+    assert pv.loc[MARGIN_LABEL, MARGIN_LABEL] == df["Saldo"].sum()
+    assert "no se muestra" in result["stdout"]
+
+
+def test_pivot_dates_without_rest_row_drops_antes_de():
+    df = _pd.DataFrame({
+        "Fecha x": [f"2026-{m:02d}-15" for m in range(1, 13)],
+        "Saldo": [float(m) for m in range(1, 13)],
+    })
+    result, ns = _pivot(df, ["Fecha x"], None, "Saldo", top_rows=6, date_columns=["Fecha x"], rest_row=False)
+    pv = ns["_pv"]
+    assert not any(str(k).startswith("Antes de") for k in pv.index)
+    assert list(pv.index[:-1]) == [f"2026-{m:02d}" for m in range(7, 13)]
+    assert pv.loc[MARGIN_LABEL, MARGIN_LABEL] == df["Saldo"].sum()
+
+
+def test_pivot_shows_up_to_100_rows_by_default():
+    df = _pd.DataFrame({"Cliente": [f"C{i:03d}" for i in range(120)], "Saldo": [float(200 - i) for i in range(120)]})
+    _result, ns = _pivot(df, ["Cliente"], None, "Saldo")
+    pv = ns["_pv"]
+    assert len(pv.index) == 102 and pv.index[-2] == "Otros (20)"

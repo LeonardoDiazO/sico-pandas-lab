@@ -125,7 +125,7 @@ export class NotebookService {
     detail = false,
     filters: ManualFilter[] = [],
     agg: Aggregation = 'sum',
-    options: { topN?: number | null; showPercent?: boolean } = {},
+    options: { topN?: number | null; showPercent?: boolean; restRow?: boolean } = {},
   ): Observable<ApiResponse<TableResult>> {
     return this.http.post<ApiResponse<TableResult>>(`${this.base}/api/notebook/summary-table`, {
       variable,

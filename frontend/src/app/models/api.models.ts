@@ -336,6 +336,8 @@ export interface BuilderRequest {
   filters: ManualFilter[];
   showPercent: boolean;
   topN: number | null;
+  // false: the rows past topN are left out instead of joined in "Otros".
+  restRow?: boolean;
   dateColumns: string[];
   // 2 to 6 values side by side (never with columnsBy).
   values?: string[] | null;
@@ -428,6 +430,7 @@ export interface ExcelExportRequest {
   columnsBy?: string | null;
   showPercent?: boolean;
   topN?: number | null;
+  restRow?: boolean;
   dateColumns?: string[];
   // Several values side by side (one column each).
   values?: string[] | null;
@@ -593,6 +596,7 @@ export interface BoardExportPiece {
   agg?: Aggregation;
   showPercent?: boolean;
   topN?: number | null;
+  restRow?: boolean;
   chart?: string | null;
   // kpi: the group whose figure it shows; null = the total.
   group?: string | null;

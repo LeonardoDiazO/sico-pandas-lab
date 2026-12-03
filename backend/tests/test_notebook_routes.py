@@ -1352,6 +1352,7 @@ def test_pivot_table_cross_with_otros_notice_and_money(client):
             "columnsBy": "Zona",
             "valueColumn": "Saldo",
             "agg": "sum",
+            "topN": 20,
             "moneyColumns": ["Saldo"],
         },
     ).get_json()
@@ -1426,6 +1427,41 @@ def test_summary_table_top_n_count_rows_and_hidden_percent(client):
         "/api/notebook/summary-table",
         json={"variable": "df", "columns": ["Zona"], "valueColumn": "Saldo", "topN": "20"},
     ).status_code == 400
+
+
+def test_summary_and_pivot_without_rest_row_leave_out_otros(client):
+    _upload_cartera(client)
+    summary = client.post(
+        "/api/notebook/summary-table",
+        json={"variable": "df", "columns": ["Nombre vendedor"], "agg": "count", "topN": 20, "restRow": False},
+    ).get_json()["data"]
+    names = [r["Nombre vendedor"] for r in summary["result_records"]]
+    assert len(names) == 20 and not any(n.startswith("Otros") for n in names)
+    assert "Los otros 5 no salen" in summary["notices"][0]
+    otros = [p for p in summary["cuadre"]["partes"] if p["tipo"] == "otros"]
+    assert otros and otros[0]["etiqueta"] == "Sin mostrar (5)"
+    pivot = client.post(
+        "/api/notebook/pivot-table",
+        json={"variable": "df", "rows": ["Nombre vendedor"], "columnsBy": "Zona", "valueColumn": "Saldo",
+              "topN": 10, "restRow": False},
+    ).get_json()["data"]
+    rows = [r["Nombre vendedor"] for r in pivot["result_records"]]
+    assert not any(str(r).startswith("Otros") for r in rows) and rows[-1] == "Total general"
+    bad = client.post(
+        "/api/notebook/summary-table",
+        json={"variable": "df", "columns": ["Zona"], "valueColumn": "Saldo", "topN": 5, "restRow": "no"},
+    )
+    assert bad.status_code == 400 and "Juntar el resto" in bad.get_json()["message"]
+
+
+def test_pivot_todos_shows_every_row_up_to_100(client):
+    _upload_cartera(client)
+    data = client.post(
+        "/api/notebook/pivot-table",
+        json={"variable": "df", "rows": ["Nombre vendedor"], "columnsBy": "Zona", "valueColumn": "Saldo", "topN": None},
+    ).get_json()["data"]
+    rows = [r["Nombre vendedor"] for r in data["result_records"]]
+    assert not any(str(r).startswith("Otros") for r in rows)
 
 
 def test_export_excel_cross_table_matches_screen(client):
@@ -1556,9 +1592,9 @@ def test_pivot_table_says_when_top_n_was_capped_and_explains_itself(client):
     _upload_cartera(client)
     data = client.post(
         "/api/notebook/pivot-table",
-        json={"variable": "df", "rows": ["Nombre vendedor"], "valueColumn": "Saldo", "topN": 50},
+        json={"variable": "df", "rows": ["Nombre vendedor"], "valueColumn": "Saldo", "topN": 150},
     ).get_json()["data"]
-    assert "como máximo 20 filas" in data["notices"][0]
+    assert "como máximo 100 filas" in data["notices"][0]
     assert "Nombre vendedor" in data["explanation"]
 
 
