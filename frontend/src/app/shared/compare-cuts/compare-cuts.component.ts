@@ -191,6 +191,32 @@ export class CompareCutsComponent implements OnChanges, OnDestroy {
     }
   }
 
+  /**
+   * Las calculadas (13-6) se aplicaron también al segundo archivo: ahora
+   * existen allí exactamente `created`. Solo se quitan las que se le habían
+   * creado antes: una columna propia del archivo con el mismo nombre que una
+   * calculada sigue en la lista.
+   */
+  computedApplied(created: string[], notes: string[]): void {
+    if (!this.second) {
+      return;
+    }
+    const before = new Set(this.second.computedCreated ?? []);
+    const own = this.second.columns.filter((c) => !before.has(c));
+    this.second = {
+      ...this.second,
+      columns: [...own, ...created.filter((c) => !own.includes(c))],
+      computedCreated: [...created],
+      computedNotes: notes,
+    };
+  }
+
+  /** La comparación elegida o mostrada usa esta columna (bloquea borrarla o renombrarla, 13-6). */
+  usesColumn(name: string): boolean {
+    const s = this.shown;
+    return [this.dimension, this.valueColumn, this.dateColumn, s?.dimension, s?.valueColumn, s?.dateColumn].includes(name);
+  }
+
   ngOnDestroy(): void {
     this.sub?.unsubscribe();
     this.uploadSub?.unsubscribe();

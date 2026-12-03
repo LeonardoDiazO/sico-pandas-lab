@@ -20,6 +20,9 @@ import {
   ExplainChangeRequest,
   ExplainChangeResult,
   ComparisonFileResult,
+  ComputedApplyResult,
+  ComputedColumnDef,
+  ComputedPreviewResult,
   DetailRowsResult,
   ExcelExportRequest,
   FilteredCount,
@@ -167,6 +170,34 @@ export class NotebookService {
 
   // "Ver las filas" of a figure: the filters plus its group filters; the
   // sum of `valueColumn` and the first 100 rows.
+  /** Vista previa (10 filas) de `columns[index]` sin cambiar nada en la sesión. */
+  previewComputedColumn(
+    variable: string,
+    columns: ComputedColumnDef[],
+    index: number,
+    today: string,
+  ): Observable<ApiResponse<ComputedPreviewResult>> {
+    return this.http.post<ApiResponse<ComputedPreviewResult>>(`${this.base}/api/notebook/computed-columns/preview`, {
+      variable,
+      columns,
+      index,
+      today,
+    });
+  }
+
+  /** Deja en la sesión exactamente estas calculadas (lista completa, todo o nada). */
+  applyComputedColumns(
+    variable: string,
+    columns: ComputedColumnDef[],
+    today: string,
+  ): Observable<ApiResponse<ComputedApplyResult>> {
+    return this.http.post<ApiResponse<ComputedApplyResult>>(`${this.base}/api/notebook/computed-columns`, {
+      variable,
+      columns,
+      today,
+    });
+  }
+
   detailRows(
     variable: string,
     filters: ManualFilter[],

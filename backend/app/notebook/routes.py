@@ -32,7 +32,7 @@ from app.notebook.chart_builder import (
     money_columns,
     needs_cardinality_check,
 )
-from app.notebook import change_explainer, compare_builder
+from app.notebook import change_explainer, compare_builder, computed_columns
 from app.notebook.excel_export import (
     MAX_DATA_ROWS,
     build_board_workbook,
@@ -1257,7 +1257,8 @@ def classify_columns_route():
 
     manager = _manager()
     used_slot = manager.check_and_increment_assistant_usage(_session_id())
-    result = classify_columns(profile["columns"])
+    # Las columnas calculadas (13-6) no salen en el paso 2.
+    result = classify_columns([c for c in profile["columns"] if not c.get("computed")])
     # Only a real LLM call should count against the session's assistant
     # budget - refund immediately if classify_columns() ended up on its
     # deterministic fallback (no API key, provider error, etc.), same
@@ -1300,7 +1301,8 @@ def auto_analysis_route():
 
     payload = request.get_json(silent=True) or {}
     classifications = payload.get("classifications")
-    known_names = {c["name"] for c in profile["columns"]}
+    # Ni en el paso 3: el tablero automático trabaja con las del archivo.
+    known_names = {c["name"] for c in profile["columns"] if not c.get("computed")}
     if not _valid_classifications_payload(classifications, known_names):
         return api_response(
             message="La clasificación de columnas no es válida.", success=False, status=400
@@ -2036,6 +2038,7 @@ def _export_board(variable, filters, pieces, money, explicit_money, date_columns
         f"Filas después de los filtros: {total_rows:,}".replace(",", "."),
         f"Filas del archivo: {int(profile['rows']):,}".replace(",", ".") if profile.get("rows") else None,
         f"Tablero con {len(pieces)} {'pieza' if len(pieces) == 1 else 'piezas'}, en el orden de lectura de la pantalla.",
+        *_computed_info_lines(variable),
         "Formato copiado de tu archivo." if (style or {}).get("has_format") else "Formato propio (tu archivo no traía encabezado con formato).",
         f"Generado el {datetime.datetime.now():%d/%m/%Y %H:%M}.",
     ]
@@ -2241,6 +2244,7 @@ def export_excel():
     info = [
         f"Filas después de los filtros: {total_rows:,}".replace(",", "."),
         f"Filas del archivo: {int(profile['rows']):,}".replace(",", ".") if profile.get("rows") else None,
+        *_computed_info_lines(variable),
     ]
     if pivot_meta:
         by = f" y {columns_by}" if columns_by else ""
@@ -2286,6 +2290,178 @@ def export_excel():
     )
 
 
+# --- Columnas calculadas (historia 13-6) ---------------------------------------
+
+
+def _computed_entries(profile):
+    """Las columnas calculadas que recuerda el perfil de la sesión."""
+    return [c for c in (profile or {}).get("columns") or [] if c.get("computed")]
+
+
+def _computed_info_lines(variable):
+    """Las líneas de la hoja Información del Excel: «Columna calculada «X» =
+    Saldo − Valor», una por calculada del archivo bajo `variable`."""
+    profile = _manager().get_known_profile(_session_id()) or {}
+    if profile.get("variable") != variable:
+        return []
+    return [f"Columna calculada «{c['name']}» = {c.get('formula', '')}" for c in _computed_entries(profile)]
+
+
+def _computed_today(payload):
+    """(ok, 'AAAA-MM-DD'): la fecha de «hoy» del navegador, o la del servidor."""
+    today = payload.get("today")
+    if today is None:
+        return True, datetime.date.today().isoformat()
+    if not computed_columns._valid_iso(today):
+        return False, None
+    return True, today
+
+
+def _computed_request(payload):
+    """(context, None) o (None, respuesta de error) para las dos rutas."""
+    variable = payload.get("variable")
+    if not isinstance(variable, str) or not variable.strip():
+        return None, api_response(message="Falta la variable del DataFrame.", success=False, status=400)
+    profile = _manager().get_known_profile(_session_id())
+    if not profile or profile.get("variable") != variable:
+        return None, api_response(
+            message="La sesión se reinició, vuelve a subir el archivo.", success=False, status=409
+        )
+    ok, today = _computed_today(payload)
+    if not ok:
+        return None, api_response(message="La fecha de hoy no es válida.", success=False, status=400)
+    base = [c for c in profile.get("columns") or [] if not c.get("computed")]
+    return {"variable": variable, "profile": profile, "base": base, "today": today}, None
+
+
+def _session_lost(result, variable):
+    """La sesión perdió la tabla (se reinició): el NameError es por la
+    variable del archivo, no por otra cosa del código."""
+    error = result.get("error") or {}
+    return bool(result.get("session_restarted")) or (
+        error.get("type") == "NameError" and f"'{variable}'" in str(error.get("message") or "")
+    )
+
+
+@notebook_bp.post("/computed-columns/preview")
+def computed_columns_preview():
+    """La vista previa del diálogo «Agregar columna calculada»: {variable,
+    columns: [definiciones], index?: la que se edita (por defecto la última),
+    today?}. Devuelve las primeras 10 filas ({a, b?, resultado}) y las notas
+    de celdas vacías de esa columna. No cambia nada en la sesión."""
+    payload = request.get_json(silent=True) or {}
+    context, problem = _computed_request(payload)
+    if problem:
+        return problem
+    raw = payload.get("columns")
+    if not isinstance(raw, list) or not raw:
+        return api_response(message="Falta la columna calculada.", success=False, status=400)
+    index = payload.get("index", len(raw) - 1)
+    if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(raw):
+        return api_response(message="La columna calculada no es válida.", success=False, status=400)
+    # Las calculadas posteriores no cuentan (pueden usar el nombre que se
+    # está cambiando) y la vista previa no las necesita.
+    raw = list(raw)[: index + 1]
+    # El nombre aún se está escribiendo: la vista previa no depende de él.
+    if isinstance(raw[index], dict):
+        taken = [c["name"] for c in context["base"]] + [
+            d.get("name") for i, d in enumerate(raw) if i != index and isinstance(d, dict)
+        ]
+        placeholder = "Vista previa"
+        n = 1
+        while computed_columns.name_problem(placeholder, [t for t in taken if isinstance(t, str)]):
+            n += 1
+            placeholder = f"Vista previa {n}"
+        raw[index] = {**raw[index], "name": placeholder}
+    try:
+        defs = computed_columns.normalize_definitions(raw, [c["name"] for c in context["base"]], context["today"])
+    except ValueError as exc:
+        return api_response(message=str(exc), success=False, status=400)
+    code = computed_columns.build_preview_code(context["variable"], defs, index, context["today"])
+    result = _manager().execute(_session_id(), code)
+    notes, _second, _created, _rest = computed_columns.split_markers(result.get("stdout"))
+    if result.get("error"):
+        if _session_lost(result, context["variable"]):
+            return api_response(message="La sesión se reinició, vuelve a subir el archivo.", success=False, status=409)
+        # El error de pandas no es para la pantalla (texto llano).
+        message = "No se pudo calcular la vista previa con estas columnas. Elige otras o inténtalo de nuevo."
+        return api_response(data={"records": [], "notes": [], "error": {"message": message}}, message=message)
+    return api_response(
+        data={
+            "records": result.get("result_records") or [],
+            "notes": computed_columns.preview_note_lines(notes, defs[index]["name"]),
+            "formula": computed_columns.describe_definition(defs[index], context["today"]),
+            "error": None,
+        },
+        message="Vista previa lista.",
+    )
+
+
+@notebook_bp.post("/computed-columns")
+def computed_columns_apply():
+    """Deja en la tabla de la sesión exactamente las calculadas enviadas
+    ({variable, columns: [definiciones], today?}): todo o nada e idempotente
+    (se envía siempre la lista completa; una lista vacía las quita todas).
+    Tras el éxito el perfil recordado es el del archivo + las calculadas, así
+    que sirven en filtros, tablas, tablero, «Ver las filas» y Excel. Si hay
+    segundo corte (13-4) se crean allí también, con aviso de las que no."""
+    payload = request.get_json(silent=True) or {}
+    context, problem = _computed_request(payload)
+    if problem:
+        return problem
+    try:
+        defs = computed_columns.normalize_definitions(
+            payload.get("columns"), [c["name"] for c in context["base"]], context["today"]
+        )
+    except ValueError as exc:
+        return api_response(message=str(exc), success=False, status=400)
+    previous = [c["name"] for c in _computed_entries(context["profile"])]
+    code = computed_columns.build_apply_code(context["variable"], defs, previous, context["today"])
+    result = _manager().execute(_session_id(), code)
+    notes, second_notes, second_created, _rest = computed_columns.split_markers(result.get("stdout"))
+    if result.get("error"):
+        if _session_lost(result, context["variable"]):
+            return api_response(message="La sesión se reinició, vuelve a subir el archivo.", success=False, status=409)
+        return api_response(
+            message="No se pudieron crear las columnas calculadas (no cambió nada). Revisa las fórmulas e inténtalo de nuevo.",
+            success=False,
+            status=422,
+        )
+    entries = [computed_columns.profile_entry(d, context["today"]) for d in defs]
+    for entry in entries:
+        entry["today"] = context["today"]
+    _manager().remember_profile(
+        _session_id(), context["variable"], context["base"] + entries, rows=context["profile"].get("rows")
+    )
+    return api_response(
+        data={
+            "columns": [{k: v for k, v in e.items() if k not in ("definition", "today")} for e in entries],
+            "notes": notes,
+            "second": None if second_created is None else {"created": second_created, "notes": second_notes},
+        },
+        message="Columnas calculadas listas." if defs else "Sin columnas calculadas.",
+    )
+
+
+def _apply_computed_to_second(profile):
+    """El segundo archivo recién cargado recibe las calculadas del principal.
+    Devuelve (creadas, avisos). Best-effort: nunca bloquea la carga."""
+    entries = _computed_entries(profile)
+    if not entries:
+        return [], []
+    defs = [e["definition"] for e in entries if e.get("definition")]
+    today = next((e.get("today") for e in entries if e.get("today")), datetime.date.today().isoformat())
+    code = computed_columns.build_second_code(defs, today)
+    try:
+        result = _manager().execute(_session_id(), code)
+    except Exception:  # noqa: BLE001
+        return [], []
+    _notes, second_notes, created, _rest = computed_columns.split_markers(result.get("stdout"))
+    if result.get("error"):
+        return [], ["No se pudieron crear las columnas calculadas en el segundo archivo."]
+    return created or [], second_notes
+
+
 # --- Comparar cortes (historia 13-4) -----------------------------------------
 
 
@@ -2310,7 +2486,9 @@ def comparison_file():
     if "file" not in request.files:
         return api_response(message="No se recibió ningún archivo.", success=False, status=400)
     profile = _manager().get_known_profile(_session_id())
-    main_columns = [c.get("name") for c in (profile or {}).get("columns") or []]
+    # Las calculadas (13-6) no están en el segundo archivo: se emparejan las
+    # del archivo y luego se calculan allí.
+    main_columns = [c.get("name") for c in (profile or {}).get("columns") or [] if not c.get("computed")]
     if not main_columns:
         return api_response(
             message="Primero sube el archivo principal en el paso 1.", success=False, status=400
@@ -2356,6 +2534,7 @@ def comparison_file():
         _manager().bind(_session_id(), compare_builder.SECOND_VARIABLE, df)
     except TimeoutError:
         return api_response(message="La sesión no respondió a tiempo. Intenta de nuevo.", success=False, status=504)
+    created, computed_notes = _apply_computed_to_second(profile)
     warning = (
         "Parece otro reporte: menos de la mitad de las columnas del primer archivo están en el segundo. "
         "Puedes comparar igual si están la columna y el valor que necesitas."
@@ -2364,7 +2543,9 @@ def comparison_file():
     )
     data = {
         "rows": int(df.shape[0]),
-        "columns": list(df.columns),
+        "columns": list(df.columns) + [c for c in created if c not in df.columns],
+        "computedNotes": computed_notes,
+        "computedCreated": created,
         "sheet": sheet_name,
         "usableSheets": len(usable),
         "emparejadas": matching["emparejadas"],

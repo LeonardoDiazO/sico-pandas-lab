@@ -16,6 +16,7 @@ import { DashboardBoardComponent } from './dashboard-board/dashboard-board.compo
 import { DataSourcePanelComponent } from './data-source-panel/data-source-panel.component';
 import { DetailRowsDialogComponent } from './detail-rows/detail-rows-dialog.component';
 import { ExplainChangeComponent } from './explain-change/explain-change.component';
+import { ComputedColumnsComponent } from './computed-columns/computed-columns.component';
 import { LoadedVariablesComponent } from './loaded-variables/loaded-variables.component';
 import { ManualBuilderComponent } from './manual-builder/manual-builder.component';
 import { ManualFiltersComponent } from './manual-filters/manual-filters.component';
@@ -46,6 +47,7 @@ import { TableFormatPickerComponent } from './table-format/table-format-picker.c
     TableFormatPickerComponent,
     CompareCutsComponent,
     ExplainChangeComponent,
+    ComputedColumnsComponent,
   ],
   imports: [CommonModule, FormsModule, MonacoEditorModule],
   exports: [
@@ -69,6 +71,7 @@ import { TableFormatPickerComponent } from './table-format/table-format-picker.c
     TableFormatPickerComponent,
     CompareCutsComponent,
     ExplainChangeComponent,
+    ComputedColumnsComponent,
     CommonModule,
     FormsModule,
   ],

@@ -1,0 +1,247 @@
+<section class="cc-panel" [attr.aria-labelledby]="uid + '-title'">
+  <div class="cc-head">
+    <div>
+      <h4 [id]="uid + '-title'">Columnas calculadas</h4>
+      <p class="cc-hint">Cifras que tu archivo no trae, hechas con sus columnas. Sirven en filtros, tablas, tablero y Excel.</p>
+    </div>
+    <div class="cc-add">
+      <button type="button" class="btn-secondary" (click)="openNew()" [disabled]="!!addBlockedReason || saving">
+        + Agregar columna calculada
+      </button>
+      @if (addBlockedReason && profile) {
+        <span class="cc-reason" role="status">{{ addBlockedReason }}</span>
+      }
+    </div>
+  </div>
+
+  @if (columns.length) {
+    <ul class="cc-list">
+      @for (def of columns; track trackDef($index, def); let i = $index) {
+        <li class="cc-item">
+          <span class="cc-formula"><strong>{{ def.name }}</strong> = {{ describe(def, today) }}</span>
+          <span class="cc-tags">
+            <span class="cc-tag">{{ roleText(def) }}</span>
+            @if (def.money) {
+              <span class="cc-tag">Dinero</span>
+            }
+          </span>
+          <span class="cc-actions">
+            <button type="button" class="btn-link" (click)="openEdit(i)" [disabled]="saving">Editar</button>
+            <button type="button" class="btn-link" (click)="remove(i)" [disabled]="saving">Borrar</button>
+          </span>
+        </li>
+      }
+    </ul>
+  }
+  @if (blocked) {
+    <p class="cc-error" role="alert">{{ blocked.text }}</p>
+  }
+  @if (saving && editing === null) {
+    <p class="cc-status" role="status"><span class="spinner" aria-hidden="true"></span> Actualizando las columnas…</p>
+  }
+  @if (saveError && editing === null) {
+    <p class="cc-error" role="alert">{{ saveError }}</p>
+  }
+  @if (notes.length) {
+    <ul class="cc-notes">
+      @for (note of notes; track note) {
+        <li>{{ note }}</li>
+      }
+    </ul>
+  }
+</section>
+
+<dialog
+  #dialogEl
+  class="cc-dialog"
+  (close)="onClosed()"
+  (click)="onDialogClick($event)"
+  [attr.aria-labelledby]="uid + '-dlg-title'"
+>
+  @if (editing !== null) {
+    <form class="dlg" (ngSubmit)="submit()">
+      <header class="dlg-head">
+        <h2 [id]="uid + '-dlg-title'">{{ editing < 0 ? 'Agregar columna calculada' : 'Editar columna calculada' }}</h2>
+        <button type="button" class="icon-btn" (click)="close()" title="Cerrar (Esc)" aria-label="Cerrar">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12" /></svg>
+        </button>
+      </header>
+
+      <div class="dlg-body">
+        <fieldset class="cc-field">
+          <legend>Fórmula</legend>
+          <div class="cc-ops" role="radiogroup">
+            @for (o of ops; track o) {
+              <label class="cc-op" [class.on]="op === o" [class.off]="!!opBlockedReason(o)">
+                <input
+                  type="radio"
+                  [name]="uid + '-op'"
+                  [value]="o"
+                  [checked]="op === o"
+                  [disabled]="!!opBlockedReason(o)"
+                  (change)="setOp(o)"
+                />
+                {{ opLabels[o] }}
+                @if (opBlockedReason(o)) {
+                  <small>{{ opBlockedReason(o) }}</small>
+                }
+              </label>
+            }
+          </div>
+        </fieldset>
+
+        <div class="cc-row">
+          <label class="cc-field">
+            <span>{{ aLabel }}</span>
+            <select [ngModel]="a" [ngModelOptions]="{ standalone: true }" (ngModelChange)="setA($event)">
+              @for (c of operandOptions; track c) {
+                <option [ngValue]="c">{{ c }}</option>
+              }
+            </select>
+          </label>
+          @if (op !== 'days') {
+            <label class="cc-field">
+              <span>{{ bLabel }}</span>
+              <select [ngModel]="b" [ngModelOptions]="{ standalone: true }" (ngModelChange)="setB($event)">
+                @for (c of bOptions; track c) {
+                  <option [ngValue]="c">{{ c }}</option>
+                }
+              </select>
+            </label>
+          } @else {
+            <fieldset class="cc-field">
+              <legend>Hasta</legend>
+              <label class="cc-inline">
+                <input type="radio" [name]="uid + '-until'" [checked]="untilKind === 'today'" (change)="setUntilKind('today')" />
+                Hoy ({{ todayText }})
+              </label>
+              <label class="cc-inline">
+                <input type="radio" [name]="uid + '-until'" [checked]="untilKind === 'date'" (change)="setUntilKind('date')" />
+                Una fecha que eliges
+              </label>
+              @if (untilKind === 'date') {
+                <input
+                  type="date"
+                  [ngModel]="untilDate"
+                  [ngModelOptions]="{ standalone: true }"
+                  (ngModelChange)="setUntilDate($event)"
+                  aria-label="Fecha de corte"
+                />
+              }
+              <label class="cc-inline" [class.off]="!untilColumnOptions.length">
+                <input
+                  type="radio"
+                  [name]="uid + '-until'"
+                  [checked]="untilKind === 'column'"
+                  [disabled]="!untilColumnOptions.length"
+                  (change)="setUntilKind('column')"
+                />
+                Otra columna de fecha
+              </label>
+              @if (untilKind === 'column') {
+                <select
+                  [ngModel]="untilColumn"
+                  [ngModelOptions]="{ standalone: true }"
+                  (ngModelChange)="setUntilColumn($event)"
+                  aria-label="Columna de fecha final"
+                >
+                  @for (c of untilColumnOptions; track c) {
+                    <option [ngValue]="c">{{ c }}</option>
+                  }
+                </select>
+              }
+              @if (untilKind === 'today') {
+                <small class="cc-help">«Hoy» es la fecha de este equipo: cambia si abres el análisis otro día. Las fechas futuras dan días negativos.</small>
+              }
+            </fieldset>
+          }
+        </div>
+
+        <section class="cc-preview" aria-live="polite" [attr.aria-busy]="previewLoading">
+          <h3>Vista previa <small>(primeras 10 filas)</small></h3>
+          @if (previewError) {
+            <div class="cc-error" role="alert">
+              <p>{{ previewError }}</p>
+              <button type="button" class="btn-secondary" (click)="retryPreview()">Reintentar</button>
+            </div>
+          } @else if (previewLoading) {
+            <p class="cc-status"><span class="spinner" aria-hidden="true"></span> Calculando…</p>
+          } @else if (previewRows.length) {
+            <table class="cc-table">
+              <thead>
+                <tr>
+                  <th scope="col">{{ a }}</th>
+                  <th scope="col">{{ bHeader }}</th>
+                  <th scope="col">{{ name.trim() || 'Resultado' }}</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (row of previewRows; track $index) {
+                  <tr>
+                    <td>{{ row.a || '(vacía)' }}</td>
+                    <td>{{ bCell(row) || '(vacía)' }}</td>
+                    <td class="tabular-nums" [class.empty]="row.resultado === null">{{ resultText(row.resultado) }}</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          }
+          @for (note of previewNotes; track note) {
+            <p class="cc-note">{{ note }}.</p>
+          }
+        </section>
+
+        <label class="cc-field">
+          <span>Nombre de la columna</span>
+          <input
+            type="text"
+            [attr.maxlength]="maxName"
+            [ngModel]="name"
+            [ngModelOptions]="{ standalone: true }"
+            (ngModelChange)="setName($event)"
+            [attr.aria-invalid]="nameTouched && !!nameError"
+            [attr.aria-describedby]="uid + '-name-error'"
+          />
+          @if (nameTouched && nameError) {
+            <small class="cc-error" [id]="uid + '-name-error'" role="alert">{{ nameError }}</small>
+          }
+        </label>
+
+        <div class="cc-row">
+          <fieldset class="cc-field">
+            <legend>Uso</legend>
+            <label class="cc-inline">
+              <input type="radio" [name]="uid + '-role'" [checked]="role === 'metrica'" (change)="role = 'metrica'" />
+              Para sumar o promediar
+            </label>
+            <label class="cc-inline">
+              <input type="radio" [name]="uid + '-role'" [checked]="role === 'dimension'" (change)="role = 'dimension'" />
+              Para agrupar
+            </label>
+          </fieldset>
+          <label class="cc-inline cc-money">
+            <input type="checkbox" [checked]="money" (change)="setMoney($any($event.target).checked)" />
+            Es dinero
+          </label>
+        </div>
+        @if (roleError) {
+          <p class="cc-error" role="alert">{{ roleError }}</p>
+        }
+
+        @if (saveError) {
+          <p class="cc-error" role="alert">{{ saveError }}</p>
+        }
+      </div>
+
+      <footer class="dlg-foot">
+        @if (saveBlockedReason && !saving) {
+          <span class="cc-reason" role="status">{{ saveBlockedReason }}</span>
+        }
+        <button type="button" class="btn-secondary" (click)="close()">Cancelar</button>
+        <button type="submit" class="btn-primary" [disabled]="!!saveBlockedReason">
+          {{ saving ? 'Guardando…' : editing < 0 ? 'Crear columna' : 'Guardar cambios' }}
+        </button>
+      </footer>
+    </form>
+  }
+</dialog>

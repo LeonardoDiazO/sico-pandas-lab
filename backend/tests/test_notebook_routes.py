@@ -4,6 +4,7 @@ import pandas as pd
 import pytest
 
 from app import create_app
+from app.notebook import computed_columns as computed_columns_module
 
 
 @pytest.fixture
@@ -2620,3 +2621,225 @@ def test_board_compare_piece_without_rows_says_there_is_no_data(client):
     assert response.status_code == 200, response.get_json()
     rows = [r[0] for r in load_workbook(io.BytesIO(response.data))["Tablero"].iter_rows(values_only=True)]
     assert "Sin datos con estos filtros" in rows and "Total general" not in rows
+
+
+# --- Columnas calculadas (13-6) ----------------------------------------------------
+
+
+def _cc(name, op, a, b=None, **extra):
+    d = {"name": name, "op": op, "a": a, "role": "metrica", "money": False, **extra}
+    if b is not None:
+        d["b"] = b
+    return d
+
+
+_CC_NETO = {**_cc("Neto", "subtract", "Total", "Kilos"), "money": True}
+
+
+def _apply_cc(client, columns, variable="df", today="2026-12-02"):
+    return client.post(
+        "/api/notebook/computed-columns", json={"variable": variable, "columns": columns, "today": today}
+    )
+
+
+def test_computed_column_serves_filters_tables_detail_and_excel(client):
+    from openpyxl import load_workbook
+
+    _upload_styled(client)
+    response = _apply_cc(client, [_CC_NETO, _cc("Días", "days", "Fecha")])
+    assert response.status_code == 200, response.get_json()
+    data = response.get_json()["data"]
+    assert [c["name"] for c in data["columns"]] == ["Neto", "Días"]
+    assert data["columns"][0] == {"name": "Neto", "type": "numerica", "money": True, "computed": True,
+                                  "formula": "Total − Kilos"}
+    assert data["second"] is None
+    # Filtro de rango sobre la calculada (Neto = 999 * (i+1) + 0.5 en las 12 filas).
+    filters = [{"column": "Neto", "min": 5000}]
+    count = client.post("/api/notebook/filtered-count", json={"variable": "df", "filters": filters}).get_json()
+    assert (count["data"]["rows"], count["data"]["total"]) == (7, 12)
+    pivot = client.post("/api/notebook/pivot-table", json={
+        "variable": "df", "rows": ["Cliente"], "valueColumn": "Neto", "agg": "sum", "filters": filters,
+        "moneyColumns": ["Total", "Neto"]}).get_json()["data"]
+    assert pivot["error"] is None
+    c3 = next(r for r in pivot["result_records"] if r.get("Cliente") == "C3")
+    detail = client.post("/api/notebook/detail-rows", json={
+        "variable": "df", "valueColumn": "Neto",
+        "filters": filters + [{"column": "Cliente", "group": "C3"}]}).get_json()["data"]
+    assert detail["error"] is None and detail["sum"] == pytest.approx(7992.5 + 11988.5)
+    assert c3["Total general"] == "$ 19.981"  # el total del diálogo coincide con la celda
+    assert "Neto" in detail["records"][0]
+    excel = client.post("/api/notebook/export-excel", json={
+        "variable": "df", "filters": filters, "groupColumns": ["Cliente"], "valueColumn": "Neto", "agg": "sum",
+        "moneyColumns": ["Total", "Neto"]})
+    assert excel.status_code == 200, excel.get_json()
+    wb = load_workbook(io.BytesIO(excel.data))
+    assert "Neto" in [c.value for c in wb["Datos"][1]]
+    lines = [row[0].value for row in wb["Filtros"].iter_rows()]
+    assert "Columna calculada «Neto» = Total − Kilos" in lines
+    assert "Columna calculada «Días» = Días desde Fecha hasta hoy (02/12/2026)" in lines
+    board = client.post("/api/notebook/export-excel", json={
+        "variable": "df", "filters": [], "moneyColumns": ["Total", "Neto"],
+        "pieces": [{"kind": "table", "title": "Neto por cliente", "groupColumns": ["Cliente"], "columnsBy": None,
+                    "valueColumn": "Neto", "agg": "sum", "showPercent": True, "topN": 20, "chart": None}]})
+    assert board.status_code == 200, board.get_json()
+    board_lines = [row[0].value for row in load_workbook(io.BytesIO(board.data))["Filtros"].iter_rows()]
+    assert "Columna calculada «Neto» = Total − Kilos" in board_lines
+
+
+def test_computed_columns_are_idempotent_and_replace_the_list(client):
+    _upload_styled(client)
+    for _ in range(2):
+        assert _apply_cc(client, [_CC_NETO]).status_code == 200
+    names = client.post("/api/notebook/execute", json={"code": "list(df.columns)"}).get_json()["data"]
+    assert names["result_text"] == "['Cliente', 'Total', 'Kilos', 'Fecha', 'Neto']"
+    assert _apply_cc(client, [{**_CC_NETO, "name": "Neto final"}]).status_code == 200
+    names = client.post("/api/notebook/execute", json={"code": "list(df.columns)"}).get_json()["data"]
+    assert names["result_text"] == "['Cliente', 'Total', 'Kilos', 'Fecha', 'Neto final']"
+    # La vieja ya no está en el perfil: el constructor la rechaza.
+    old = client.post("/api/notebook/pivot-table", json={"variable": "df", "rows": ["Cliente"], "valueColumn": "Neto",
+                                                         "agg": "sum"})
+    assert old.status_code == 400 and "«Neto»" in old.get_json()["message"]
+    assert _apply_cc(client, []).status_code == 200
+    names = client.post("/api/notebook/execute", json={"code": "list(df.columns)"}).get_json()["data"]
+    assert names["result_text"] == "['Cliente', 'Total', 'Kilos', 'Fecha']"
+
+
+def test_computed_columns_validation_in_plain_words(client):
+    _upload_styled(client)
+    for columns, start in [
+        ([_cc("", "subtract", "Total", "Kilos")], "Escribe un nombre"),
+        ([_cc("Total", "subtract", "Total", "Kilos")], "Ya hay una columna llamada «Total»"),
+        ([_cc("total general", "subtract", "Total", "Kilos")], "«Total general» es un nombre"),
+        ([_cc("x", "subtract", "Total", "x'); import os #")], "La columna «x'); import os #» no está"),
+        ([_cc("x", "eval", "Total", "Kilos")], "La fórmula no es válida"),
+    ]:
+        response = _apply_cc(client, columns)
+        assert response.status_code == 400 and response.get_json()["message"].startswith(start)
+    bad_today = _apply_cc(client, [_CC_NETO], today="mañana")
+    assert bad_today.status_code == 400
+    # Un nombre con comillas y código es solo texto.
+    weird = _apply_cc(client, [_cc("x'); import os #", "add", "Total", "Kilos")])
+    assert weird.status_code == 200
+    left = client.post("/api/notebook/execute", json={"code": "'os' in globals()"}).get_json()["data"]
+    assert left["result_text"] == "False"
+    # Sin archivo o con otra variable: 409.
+    assert _apply_cc(client, [_CC_NETO], variable="otra").status_code == 409
+
+
+def test_computed_columns_without_a_profile_is_409(client):
+    assert _apply_cc(client, [_CC_NETO]).status_code == 409
+    assert client.post("/api/notebook/computed-columns/preview",
+                       json={"variable": "df", "columns": [_CC_NETO]}).status_code == 409
+
+
+def test_computed_preview_has_no_effect_and_notes_empty_cells(client):
+    _upload_styled(client)
+    response = client.post("/api/notebook/computed-columns/preview", json={
+        "variable": "df", "today": "2026-12-02",
+        "columns": [{**_cc("", "divide", "Total", "Kilos")}]})
+    assert response.status_code == 200, response.get_json()
+    data = response.get_json()["data"]
+    assert data["error"] is None and len(data["records"]) == 10
+    assert data["records"][0] == {"a": "1000.5", "b": "1", "resultado": 1000.5}
+    assert data["formula"] == "Total ÷ Kilos"
+    names = client.post("/api/notebook/execute", json={"code": "list(df.columns)"}).get_json()["data"]
+    assert names["result_text"] == "['Cliente', 'Total', 'Kilos', 'Fecha']"
+    profile_names = client.post("/api/notebook/pivot-table", json={
+        "variable": "df", "rows": ["Cliente"], "valueColumn": "Vista previa", "agg": "sum"})
+    assert profile_names.status_code == 400
+    bad = client.post("/api/notebook/computed-columns/preview", json={"variable": "df", "columns": [], "index": 0})
+    assert bad.status_code == 400
+
+
+def test_classification_and_auto_analysis_ignore_computed_columns(client):
+    _upload_styled(client)
+    _apply_cc(client, [_CC_NETO])
+    roles = client.post("/api/notebook/classify-columns").get_json()["data"]
+    assert "Neto" not in json_names(roles)
+    auto = client.post("/api/notebook/auto-analysis", json={"classifications": [
+        {"name": "Cliente", "role": "dimension"}, {"name": "Neto", "role": "metrica"}]})
+    assert auto.status_code == 400
+
+
+def json_names(classified):
+    return [c["name"] for c in classified.get("classifications") or classified.get("columns") or []]
+
+
+def test_computed_columns_reach_the_second_cut(client):
+    _upload_compare(client)
+    # El segundo archivo no trae «Fecha»: la columna no se crea allí.
+    response = _apply_cc(client, [_cc("Días", "days", "Fecha")])
+    assert response.status_code == 200
+    second = response.get_json()["data"]["second"]
+    assert second["created"] == [] and "«Días»" in second["notes"][0]
+    # Un segundo archivo cargado después recibe las que puede.
+    client.post("/api/notebook/upload-excel", data={"file": (_xlsx_of(_compare_main().assign(Abono=1.0)), "o.xlsx")},
+                content_type="multipart/form-data")
+    assert _apply_cc(client, [_cc("Neto", "subtract", "Saldo", "Abono"), _cc("Días", "days", "Fecha")]).status_code == 200
+    loaded = client.post(
+        "/api/notebook/comparison-file",
+        data={"file": (_xlsx_of(_compare_second().assign(Abono=2.0)), "nov.xlsx")},
+        content_type="multipart/form-data",
+    ).get_json()["data"]
+    assert "Neto" in loaded["columns"] and "Días" not in loaded["columns"]
+    assert any("«Días»" in n for n in loaded["computedNotes"])
+    # Las calculadas no cuentan como columnas que le faltan al segundo archivo.
+    assert "Neto" not in loaded["solo1"]
+    value = client.post("/api/notebook/execute", json={"code": "float(df_corte_2['Neto'].iloc[0])"}).get_json()["data"]
+    assert value["result_text"] == "148.0"
+
+
+def test_computed_preview_while_editing_a_column_a_later_one_uses(client):
+    _upload_styled(client)
+    columns = [_CC_NETO, _cc("Doble", "add", "Neto", "Total")]
+    assert _apply_cc(client, columns).status_code == 200
+    # Se edita «Neto» (la usa «Doble»): la vista previa no depende de las de después.
+    response = client.post("/api/notebook/computed-columns/preview", json={
+        "variable": "df", "today": "2026-12-02", "index": 0,
+        "columns": [{**_CC_NETO, "name": "Neto cambiado", "op": "add"}, columns[1]]})
+    assert response.status_code == 200, response.get_json()
+    data = response.get_json()["data"]
+    assert data["error"] is None and data["records"][0]["resultado"] == pytest.approx(1001.5)
+
+
+def test_computed_failure_is_in_plain_words(client, monkeypatch):
+    _upload_styled(client)
+    monkeypatch.setattr(computed_columns_module, "build_apply_code", lambda *a, **k: "raise KeyError('Otra')")
+    response = _apply_cc(client, [_CC_NETO])
+    assert response.status_code == 422
+    message = response.get_json()["message"]
+    assert "Otra" not in message and message.startswith("No se pudieron crear las columnas calculadas")
+    monkeypatch.setattr(computed_columns_module, "build_preview_code", lambda *a, **k: "raise KeyError('Otra')")
+    preview = client.post("/api/notebook/computed-columns/preview", json={"variable": "df", "columns": [_CC_NETO]})
+    assert preview.status_code == 200
+    assert "Otra" not in preview.get_json()["data"]["error"]["message"]
+    # Un NameError que no es la tabla del archivo no se confunde con una sesión perdida.
+    monkeypatch.setattr(computed_columns_module, "build_apply_code", lambda *a, **k: "otra_cosa + 1")
+    assert _apply_cc(client, [_CC_NETO]).status_code == 422
+    monkeypatch.setattr(computed_columns_module, "build_apply_code", lambda *a, **k: "del df\ndf")
+    assert _apply_cc(client, [_CC_NETO]).status_code == 409
+
+
+def test_comparison_file_tells_which_computed_columns_it_created(client):
+    _upload_compare(client)
+    client.post("/api/notebook/upload-excel", data={"file": (_xlsx_of(_compare_main().assign(Abono=1.0)), "o.xlsx")},
+                content_type="multipart/form-data")
+    assert _apply_cc(client, [_cc("Neto", "subtract", "Saldo", "Abono")]).status_code == 200
+    loaded = client.post(
+        "/api/notebook/comparison-file",
+        data={"file": (_xlsx_of(_compare_second().assign(Abono=2.0)), "nov.xlsx")},
+        content_type="multipart/form-data",
+    ).get_json()["data"]
+    assert loaded["computedCreated"] == ["Neto"]
+
+
+def test_grouping_by_a_computed_column_shows_whole_numbers(client):
+    _upload_styled(client)
+    days = _cc("Días", "days", "Fecha", role="dimension")
+    assert _apply_cc(client, [days]).status_code == 200
+    pivot = client.post("/api/notebook/pivot-table", json={
+        "variable": "df", "rows": ["Días"], "valueColumn": "Total", "agg": "sum"}).get_json()["data"]
+    assert pivot["error"] is None, pivot
+    labels = [str(r.get("Días")) for r in pivot["result_records"]]
+    print(labels)
+    assert labels and not [x for x in labels if x.endswith(".0")]

@@ -627,3 +627,65 @@ describe('ManualBuilderComponent: cuadre al peso (13-2)', () => {
     expect(buildWith({}).querySelector('app-cuadre-line [role="note"]')).toBeNull();
   });
 });
+
+describe('ManualBuilderComponent con columnas calculadas (13-6)', () => {
+  let http: HttpTestingController;
+  let c: ManualBuilderComponent;
+  const BASE = { variable: 'df', rows: 10, columns: COLUMNS };
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    http = TestBed.inject(HttpTestingController);
+    c = new ManualBuilderComponent(TestBed.inject(NotebookService));
+    c.profile = BASE;
+    c.ngOnChanges({ profile: new SimpleChange(null, BASE, true) });
+  });
+
+  afterEach(() => {
+    http.verify();
+    c.ngOnDestroy();
+  });
+
+  function arm(): void {
+    c.rowsBy = 'Vendedor';
+    c.build();
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok({ valueColumn: 'Saldo', result_records: [] }));
+  }
+
+  function change(next: typeof BASE): void {
+    const prev = c.profile;
+    c.profile = next;
+    c.ngOnChanges({ profile: new SimpleChange(prev, next, false) });
+  }
+
+  it('mismo archivo con una calculada nueva: conserva lo armado y lo recalcula', () => {
+    arm();
+    change({ ...BASE, columns: [...COLUMNS, { name: 'Neto', type: 'numerica', computed: true }] });
+    expect(c.rowsBy).toBe('Vendedor');
+    const req = http.expectOne((r) => r.url.endsWith('/summary-table'));
+    expect(req.request.body).toEqual(jasmine.objectContaining({ columns: ['Vendedor'], valueColumn: 'Saldo' }));
+    req.flush(ok({ valueColumn: 'Saldo', result_records: [] }));
+    expect(c.numericColumns.map((col) => col.name)).toContain('Neto');
+    expect(c.usesColumn('Saldo')).toBeTrue();
+    expect(c.usesColumn('Neto')).toBeFalse();
+  });
+
+  it('si lo armado usaba una columna que ya no está, empieza de nuevo', () => {
+    c.valueColumn = 'Neto';
+    change({ ...BASE, columns: [...COLUMNS, { name: 'Neto', type: 'numerica', computed: true }] });
+    c.rowsBy = 'Vendedor';
+    c.valueColumn = 'Neto';
+    c.build();
+    http.expectOne((r) => r.url.endsWith('/summary-table')).flush(ok({ valueColumn: 'Neto', result_records: [] }));
+    change(BASE);
+    expect(c.result).toBeNull();
+    expect(c.valueColumn).toBe('Saldo');
+  });
+
+  it('otro archivo: empieza de nuevo', () => {
+    arm();
+    change({ ...BASE, rows: 99 });
+    expect(c.result).toBeNull();
+    http.expectNone((r) => r.url.endsWith('/summary-table'));
+  });
+});

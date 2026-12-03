@@ -137,6 +137,28 @@ describe('CompareCutsComponent', () => {
     expect(fixture.nativeElement.textContent).toContain('Columnas: 2 emparejadas');
   });
 
+  it('columnas calculadas (13-6): la lista del segundo archivo sigue a las creadas allí y muestra los avisos', () => {
+    uploadSecond();
+    // El segundo archivo trae su propia «Extra»: una calculada con ese nombre no la quita.
+    c.computedApplied(['Neto'], ['En el segundo archivo no se creó «Extra»: ese archivo ya trae una columna con ese nombre.']);
+    expect(c.second!.columns).toEqual(['Zona', 'Saldo', 'Extra', 'Neto']);
+    expect(c.missingInSecond('Neto')).toBeFalse();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('ya trae una columna con ese nombre');
+    // Otra vez, sin «Neto» (renombrada): solo se quita lo que se le había creado.
+    c.computedApplied(['Días'], ['nota']);
+    expect(c.second!.columns).toEqual(['Zona', 'Saldo', 'Extra', 'Días']);
+    expect(c.missingInSecond('Neto')).toBeTrue();
+    expect(c.missingInSecond('Extra')).toBeFalse();
+    expect(c.second!.computedNotes).toEqual(['nota']);
+  });
+
+  it('usesColumn: la comparación elegida usa la columna', () => {
+    expect(c.usesColumn('Neto')).toBeFalse();
+    c.valueColumn = 'Neto';
+    expect(c.usesColumn('Neto')).toBeTrue();
+  });
+
   it('compares with the filters of both cuts, shows the headline and pins a compare piece', () => {
     uploadSecond();
     setInputs({ filters: [{ column: 'Zona', values: ['A'] }] });

@@ -104,7 +104,11 @@ export function readingOrder(pieces: BoardPiece[]): BoardPiece[] {
 
 /** A fingerprint of the file the board belongs to (same file -> same board). */
 export function fileKeyOf(profile: BoardProfile): string {
-  const columns = profile.columns.map((c) => c.name).join('|');
+  // The computed columns of step 4 (13-6) don't make it another file.
+  const columns = profile.columns
+    .filter((c) => !c.computed)
+    .map((c) => c.name)
+    .join('|');
   return `${profile.uploadId ?? ''}|${profile.variable}|${profile.rows}|${columns}`;
 }
 

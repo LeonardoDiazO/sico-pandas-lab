@@ -54,6 +54,10 @@ export interface ExcelProfileColumn {
   // "Es dinero" suggested at upload (name or a "$" cell format in the file);
   // the user can correct it in step 2. Only meaningful for 'numerica'.
   money?: boolean;
+  // Columna calculada (13-6): creada en el paso 4, no viene del archivo.
+  computed?: boolean;
+  // Su fórmula en palabras («Saldo − Valor»).
+  formula?: string;
 }
 
 // Capa semántica: what role a column plays, suggested by the assistant (or
@@ -485,6 +489,10 @@ export interface ComparisonFileResult {
   // The file name without extension (default label of the cut).
   label: string;
   fileName: string;
+  // Columnas calculadas (13-6) que no se pudieron crear en el segundo archivo.
+  computedNotes?: string[];
+  // Las calculadas que sí se crearon en él (las demás columnas son del archivo).
+  computedCreated?: string[];
 }
 
 // The comparison's headline: new / gone / in both, the totals.
@@ -702,4 +710,51 @@ export interface ConvatecMaestrosResumen {
   repartir: ConvatecRepartirRegion[];
   otrasFranquicias: ConvatecFranquiciaRow[];
   otrasFranquiciasDisponible: boolean;
+}
+
+// --- Columnas calculadas (13-6) ---------------------------------------------
+
+export type ComputedOp = 'subtract' | 'add' | 'divide' | 'percent' | 'days';
+
+/** Hasta qué fecha cuenta «Días entre fechas». */
+export interface ComputedUntil {
+  kind: 'today' | 'date' | 'column';
+  date?: string;
+  column?: string;
+}
+
+/**
+ * Una columna calculada guiada: fórmula de una lista cerrada y sus columnas.
+ * Se guarda en el navegador (JSON) y viaja tal cual al servidor; 13-7 y 13-8
+ * la reutilizan.
+ */
+export interface ComputedColumnDef {
+  name: string;
+  op: ComputedOp;
+  a: string;
+  b?: string;
+  until?: ComputedUntil;
+  // «Para sumar o promediar» (metrica) o «Para agrupar» (dimension).
+  role: 'metrica' | 'dimension';
+  money: boolean;
+}
+
+export interface ComputedPreviewRow {
+  a: string;
+  b?: string;
+  resultado: number | null;
+}
+
+export interface ComputedPreviewResult {
+  records: ComputedPreviewRow[];
+  notes: string[];
+  formula?: string;
+  error: { type: string; message: string } | null;
+}
+
+export interface ComputedApplyResult {
+  columns: ExcelProfileColumn[];
+  notes: string[];
+  // Segundo corte de «Comparar cortes» cargado: las creadas allí y avisos.
+  second: { created: string[]; notes: string[] } | null;
 }

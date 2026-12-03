@@ -49,6 +49,9 @@
                 · hoja «{{ second.sheet }}»
               }
             </p>
+            @for (note of second.computedNotes ?? []; track note) {
+              <p class="cc-notice">{{ note }}</p>
+            }
             @if (second.warning) {
               <p class="cc-notice">{{ second.warning }}</p>
             }

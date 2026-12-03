@@ -84,6 +84,53 @@ muestra «<0,1 %».
 
 ## Paso 4 — Análisis a mano
 
+### Columnas calculadas
+
+Cuando necesitas una cifra que el archivo no trae (el saldo menos el abono, el
+descuento como porcentaje de la venta, los días de vencida), créala aquí en vez de
+hacerla en Excel:
+
+1. Pulsa **+ Agregar columna calculada**.
+2. Elige la **fórmula**: Restar (A − B), Sumar (A + B), Dividir (A ÷ B),
+   Porcentaje (A como % de B) o Días entre fechas.
+3. Elige las columnas. Abajo ves una **vista previa** de las primeras 10 filas, que
+   se actualiza sola al cambiar algo. Nada se crea hasta que pulsas **Crear columna**.
+4. Revisa el **nombre** (se sugiere uno, como «Saldo − Valor»; puedes cambiarlo),
+   el **uso** («Para sumar o promediar» o «Para agrupar») y **Es dinero**.
+
+La columna nueva sale en los filtros, en «Armar análisis», en el tablero, en «Ver
+las filas» y en el Excel (la hoja **Filtros** dice cómo se calculó: «Columna
+calculada «Neto» = Saldo − Valor»). No sale en los pasos 2 y 3.
+
+- **Celdas vacías.** Lo que no se puede calcular queda vacío y una nota dice
+  cuántas filas y por qué: una división entre 0, un texto donde iba un número, una
+  fecha que no se puede leer o una celda vacía. Cada fila se cuenta una sola vez,
+  por el primer motivo. Las vacías no suman.
+- **Porcentaje** da puntos (25 = 25 %, sin el signo, en la vista previa y en las
+  tablas) y no es dinero.
+- **Días entre fechas** cuenta desde una columna de fecha **hasta hoy** (la fecha de
+  tu equipo: si abres el análisis otro día, cambia), hasta una fecha que eliges (un
+  corte fijo) o hasta otra columna de fecha. Una fecha futura da días negativos.
+  Puede no coincidir con la columna «Días» del reporte, que se calculó el día en que
+  se sacó. Si tu archivo no tiene fechas, esta fórmula aparece apagada.
+- **Es dinero** se propone solo: una resta o suma con alguna columna de dinero lo es;
+  una división, si solo A es dinero; porcentaje y días, nunca. Puedes cambiarlo.
+- **Editar y borrar.** Puedes cambiar la fórmula cuando quieras. Si un filtro, una
+  pieza del tablero, la tabla armada, la comparación de «Comparar cortes» u otra
+  columna calculada la usa, no se puede borrar, cambiar de nombre ni cambiar de uso:
+  la pantalla dice quién la usa para que la quites de ahí primero.
+- **Si recargas la página (F5)**, las columnas calculadas se vuelven a crear solas
+  antes de calcular el tablero («Preparando columnas calculadas…»). Si eso falla
+  (por ejemplo, sin conexión), un aviso ofrece **Reintentar**. Si subes otro
+  archivo (o vuelves a subir el mismo), empiezas sin ellas.
+- Con un **segundo corte** cargado en «Comparar cortes», las columnas se crean
+  también allí; si al segundo archivo le falta una de las columnas de la fórmula, o
+  ya trae una columna con ese mismo nombre, se avisa y la calculada no existe en ese
+  corte (la columna propia del archivo se respeta).
+
+Puedes tener hasta 20 columnas calculadas. Una columna calculada puede usar otra
+creada antes que ella.
+
 ### Filtrar
 
 1. Pulsa **Editar filtros** → **+ Filtrar por columna…** → elige la columna →
@@ -426,7 +473,12 @@ límite de 8 análisis. Márcala como dimensión en el paso 2 y desmarca otras, 
 analízala en el paso 4.
 
 **Un número salió sin $ (o con $ y no es dinero).** En el paso 2, marca o desmarca
-**Es dinero** en esa columna.
+**Es dinero** en esa columna. Si es una columna calculada, pulsa **Editar** en ella
+(paso 4) y marca o desmarca **Es dinero** allí.
+
+**¿Puedo escribir mi propia fórmula?** No: las columnas calculadas se arman con una
+de las cinco fórmulas de la lista (restar, sumar, dividir, porcentaje y días entre
+fechas). Así siempre se sabe cómo salió la cifra, y el Excel lo dice.
 
 **Una pieza dice «La ejecución superó el límite de tiempo permitido».** El servidor
 estaba despertando. Pulsa **Reintentar** en esa pieza. Las piezas se calculan de dos

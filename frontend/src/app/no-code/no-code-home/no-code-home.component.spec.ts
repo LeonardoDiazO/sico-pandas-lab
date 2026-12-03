@@ -8,9 +8,9 @@ import { SessionService } from '../../core/session.service';
 import { BoardStoreService } from '../../shared/dashboard-board/board-store.service';
 import { boardFileLibs } from '../../shared/dashboard-board/dashboard-board.component';
 import { ToastService } from '../../core/toast.service';
-import { LoadResult } from '../../models/api.models';
+import { ComputedColumnDef, ExcelProfileColumn, LoadResult } from '../../models/api.models';
 import { NotebookService } from '../../notebook/services/notebook.service';
-import { setMoneyColumns } from '../../shared/money-format';
+import { getMoneyColumns, setComputedMoney, setMoneyColumns } from '../../shared/money-format';
 import {
   blankShare,
   FILTERS_STORAGE_KEY,
@@ -781,5 +781,216 @@ describe('NoCodeHomeComponent roles of step 2 in step 4', () => {
       duplicateRows: 0,
     } as never;
     expect(c.qualityIssues[0].detail).toBe('Vd (<1 %)');
+  });
+});
+
+describe('NoCodeHomeComponent columnas calculadas (13-6)', () => {
+  let http: HttpTestingController;
+  const CXC: LoadResult = {
+    variable: 'df',
+    rows: 519,
+    columns: ['Zona', 'Saldo', 'Valor', 'F.Vencto'],
+    profile: {
+      verdict: 'usable',
+      headerRowIndex: 0,
+      columns: [
+        { name: 'Zona', type: 'categorica' },
+        { name: 'Saldo', type: 'numerica', money: true },
+        { name: 'Valor', type: 'numerica', money: true },
+        { name: 'F.Vencto', type: 'fecha' },
+      ],
+      detail: '',
+    },
+  };
+  const NETO: ComputedColumnDef = { name: 'Neto', op: 'subtract', a: 'Saldo', b: 'Valor', role: 'metrica', money: true };
+  const NETO_COLUMN = { name: 'Neto', type: 'numerica' as const, money: true, computed: true, formula: 'Saldo − Valor' };
+  const SELECTION = {
+    rows: 'Zona',
+    columnsBy: null,
+    valueColumn: 'Neto',
+    agg: 'sum' as const,
+    showPercent: true,
+    topN: 20,
+    dateColumns: [],
+    chart: 'pareto' as const,
+    scatterX: null,
+  };
+  const ok = (columns: ExcelProfileColumn[] = [NETO_COLUMN], notes: string[] = []) => ({
+    success: true,
+    status: 200,
+    message: 'ok',
+    data: { columns, notes, second: null },
+  });
+  const clearComputed = () => {
+    try {
+      localStorage.removeItem('sico-pandas-lab-computed-columns');
+    } catch {
+      // storage blocked
+    }
+  };
+
+  beforeEach(() => {
+    clearBoard();
+    clearComputed();
+    TestBed.configureTestingModule({ providers: [provideHttpClient(), provideHttpClientTesting()] });
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => {
+    http.verify();
+    setMoneyColumns(null);
+    setComputedMoney([], []);
+    clearBoard();
+    clearComputed();
+  });
+
+  function make(dataset: DatasetService | null = new DatasetService()) {
+    const store = board();
+    const c = new NoCodeHomeComponent(TestBed.inject(NotebookService), toast(), dataset ?? new DatasetService(), store);
+    if (dataset) {
+      dataset.registerLoad(CXC, 'sin-codigo');
+    }
+    return { c, store };
+  }
+
+  function create(c: NoCodeHomeComponent, defs: ComputedColumnDef[] = [NETO], columns: ExcelProfileColumn[] = [NETO_COLUMN]) {
+    c.onComputedSave(defs);
+    const req = http.expectOne((r) => r.url.endsWith('/api/notebook/computed-columns'));
+    expect(req.request.body.columns).toEqual(defs);
+    expect(req.request.body.today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    req.flush(ok(columns));
+  }
+
+  it('crear: la columna entra al perfil del paso 4, se guarda en el navegador y marca dinero', () => {
+    const { c } = make();
+    create(c);
+    expect(c.effectiveProfile!.columns.map((col) => col.name)).toEqual(['Zona', 'Saldo', 'Valor', 'F.Vencto', 'Neto']);
+    expect(c.excelProfile!.columns.length).toBe(4); // la llave del archivo no cambia
+    expect(c.computedDefs).toEqual([NETO]);
+    expect(localStorage.getItem('sico-pandas-lab-computed-columns')).toContain('"Neto"');
+    expect(getMoneyColumns()?.sort()).toEqual(['Neto', 'Saldo', 'Valor']);
+  });
+
+  it('los filtros vivos pasan a filtersToRestore antes de cambiar el perfil', () => {
+    const { c } = make();
+    c.onManualFilters([{ column: 'Zona', values: ['NORTE'] }]);
+    create(c);
+    expect(c.filtersToRestore).toEqual([{ column: 'Zona', values: ['NORTE'] }]);
+  });
+
+  it('un error del servidor se muestra y no cambia nada', () => {
+    const { c } = make();
+    const before = c.effectiveProfile;
+    c.onComputedSave([NETO]);
+    http
+      .expectOne((r) => r.url.endsWith('/api/notebook/computed-columns'))
+      .flush({ success: false, message: 'Ya hay una columna llamada «Saldo»: elige otro nombre.' }, { status: 400, statusText: 'Bad' });
+    expect(c.computedError).toContain('«Saldo»');
+    expect(c.computedDefs).toEqual([]);
+    expect(c.effectiveProfile).toBe(before);
+  });
+
+  it('en uso: nombra el filtro, la pieza y la otra calculada que la usan', () => {
+    const { c } = make();
+    const pct: ComputedColumnDef = { name: 'Pct', op: 'percent', a: 'Neto', b: 'Saldo', role: 'metrica', money: false };
+    create(c, [NETO, pct], [NETO_COLUMN, { ...NETO_COLUMN, name: 'Pct', money: false }]);
+    c.onManualFilters([{ column: 'Neto', min: 0, max: null }]);
+    c.onPin({ kind: 'table', title: 'Neto por zona', selection: SELECTION });
+    expect(c.computedUsage('Neto')).toEqual(['el filtro «Neto»', 'la pieza «Neto por zona»', 'la columna «Pct»']);
+    expect(c.computedUsage('Pct')).toEqual([]);
+  });
+
+  it('F5: se reaplican antes de exponer el perfil; filtros y piezas sobre la calculada vuelven', () => {
+    const first = make();
+    create(first.c);
+    first.c.onPin({ kind: 'table', title: 'Neto por zona', selection: SELECTION });
+    first.c.onManualFilters([{ column: 'Neto', min: 0, max: null }]);
+
+    const { c, store } = make(null);
+    expect(c.computedPending).toBeTrue();
+    expect(c.effectiveProfile).toBeNull();
+    const req = http.expectOne((r) => r.url.endsWith('/api/notebook/computed-columns'));
+    expect(req.request.body.columns).toEqual([NETO]);
+    req.flush(ok());
+    expect(c.computedPending).toBeFalse();
+    expect(c.effectiveProfile!.columns.some((col) => col.name === 'Neto')).toBeTrue();
+    expect(c.filtersToRestore).toEqual([{ column: 'Neto', min: 0, max: null }]);
+    expect(store.pieces.map((p) => p.title)).toEqual(['Neto por zona']);
+  });
+
+  it('F5 con la sesión perdida: aviso y las definiciones se conservan', () => {
+    const first = make();
+    create(first.c);
+    first.c.onPin({ kind: 'table', title: 'Neto por zona', selection: SELECTION });
+    const { c } = make(null);
+    http
+      .expectOne((r) => r.url.endsWith('/api/notebook/computed-columns'))
+      .flush({ success: false, message: 'La sesión se reinició, vuelve a subir el archivo.' }, { status: 409, statusText: 'Conflict' });
+    expect(c.computedPending).toBeFalse();
+    expect(c.computedError).toContain('reinició');
+    expect(c.computedRestoreFailed).toBeFalse(); // reintentar no sirve: el aviso de siempre
+    expect(c.computedDefs).toEqual([NETO]);
+    expect(c.effectiveProfile!.columns.some((col) => col.name === 'Neto')).toBeFalse();
+    expect(localStorage.getItem('sico-pandas-lab-computed-columns')).toContain('"Neto"');
+  });
+
+  it('en uso: también «Armar análisis» y la comparación de «Comparar cortes»', () => {
+    const { c } = make();
+    create(c);
+    const priv = c as unknown as { builder: { usesColumn: (n: string) => boolean }; compareCuts: { usesColumn: (n: string) => boolean } };
+    priv.builder = { usesColumn: (n) => n === 'Neto' };
+    priv.compareCuts = { usesColumn: (n) => n === 'Neto' };
+    expect(c.computedUsage('Neto')).toEqual(['el análisis de «Armar análisis»', 'la comparación de «Comparar cortes»']);
+    expect(c.computedUsage('Saldo neto')).toEqual([]);
+  });
+
+  it('con segundo corte cargado, lo creado allí llega a «Comparar cortes»', () => {
+    const { c } = make();
+    const computedApplied = jasmine.createSpy('computedApplied');
+    (c as unknown as { compareCuts: object }).compareCuts = { computedApplied, usesColumn: () => false };
+    c.onComputedSave([NETO]);
+    http
+      .expectOne((r) => r.url.endsWith('/api/notebook/computed-columns'))
+      .flush({ ...ok(), data: { columns: [NETO_COLUMN], notes: [], second: { created: ['Neto'], notes: ['aviso'] } } });
+    expect(computedApplied).toHaveBeenCalledWith(['Neto'], ['aviso']);
+  });
+
+  it('guardar otra fórmula con el mismo nombre y tipo da un perfil nuevo (todo se recalcula)', () => {
+    const { c } = make();
+    create(c);
+    const before = c.effectiveProfile;
+    create(c, [{ ...NETO, op: 'add' }]);
+    expect(c.effectiveProfile).not.toBe(before);
+    expect(c.effectiveProfile!.columns.map((col) => col.name)).toEqual(before!.columns.map((col) => col.name));
+  });
+
+  it('F5 sin conexión: «Reintentar» vuelve a preparar las calculadas y sus filtros', () => {
+    const first = make();
+    create(first.c);
+    first.c.onPin({ kind: 'table', title: 'Neto por zona', selection: SELECTION });
+    first.c.onManualFilters([{ column: 'Neto', min: 0, max: null }]);
+    const { c } = make(null);
+    http
+      .expectOne((r) => r.url.endsWith('/api/notebook/computed-columns'))
+      .flush({ success: false, message: 'Error' }, { status: 500, statusText: 'Error' });
+    expect(c.computedRestoreFailed).toBeTrue();
+    expect(c.filtersToRestore).toEqual([]);
+    c.retryComputedRestore();
+    expect(c.computedPending).toBeTrue();
+    http.expectOne((r) => r.url.endsWith('/api/notebook/computed-columns')).flush(ok());
+    expect(c.computedRestoreFailed).toBeFalse();
+    expect(c.effectiveProfile!.columns.some((col) => col.name === 'Neto')).toBeTrue();
+    expect(c.filtersToRestore).toEqual([{ column: 'Neto', min: 0, max: null }]);
+  });
+
+  it('otro archivo (o volver a subirlo) empieza sin calculadas', () => {
+    const dataset = new DatasetService();
+    const { c } = make(dataset);
+    create(c);
+    dataset.registerLoad(CXC, 'sin-codigo');
+    expect(c.computedDefs).toEqual([]);
+    expect(c.effectiveProfile!.columns.some((col) => col.name === 'Neto')).toBeFalse();
+    expect(localStorage.getItem('sico-pandas-lab-computed-columns')).toBeNull();
+    expect(getMoneyColumns()).toBeNull();
   });
 });

@@ -72,3 +72,11 @@
 - source_spec: `epic-13-contadora/stories/13-5-explicar-este-cambio.md`
   summary: La prueba de «Explicar este cambio» con los .xls reales (`test_real_reports_with_their_own_columns`) se salta sin `SICO_TEST_FILES`; corrió en la revisión (2 pasan) pero no en una corrida normal.
   evidence: Revisión 13-5, hallazgo 4; se quitó la ruta personal del scratchpad. Mismo caso que 13-4 hallazgo 15.
+
+- source_spec: `epic-13-contadora/stories/13-6-columnas-calculadas-guiadas.md`
+  summary: Una prueba que fije las reglas de nombre de las columnas calculadas en pantalla y servidor (`RESERVED_NAMES` de `computed-columns-store.ts` contra `MARGIN_LABEL`/`COUNT_COLUMN`/`EMPTY_GROUP_LABEL`), y comparar sin mayúsculas igual que `casefold()` de Python (hoy `toLocaleLowerCase('es')`: «ß» y «SS» se distinguen en la pantalla y no en el servidor).
+  evidence: Revisión 13-6, hallazgos 11 y 25. Ya se alinearon el largo (60, contado por caracteres) y los caracteres de control. Si difieren, el servidor responde 400 con el mismo texto llano junto al campo.
+
+- source_spec: `epic-13-contadora/stories/13-6-columnas-calculadas-guiadas.md`
+  summary: Las pruebas de columnas calculadas con los .xls reales (`test_real_cartera_subtract_divide_and_days`, `test_real_proveedor_percent_and_text_as_number`) se saltan sin `SICO_TEST_FILES`. Corrieron en la revisión (19 pasan), pero no corren en una corrida normal.
+  evidence: Revisión 13-6. Es el mismo caso que 13-4 (hallazgo 15) y 13-5: los archivos son datos del cliente y no van al repo.

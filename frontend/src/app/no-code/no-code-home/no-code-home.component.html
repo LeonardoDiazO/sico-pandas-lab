@@ -158,7 +158,24 @@
         <h3 id="pane4-title">Análisis a mano</h3>
         <span class="pane-meta">Filtra, elige filas, columnas y valor, y arma tu propia tabla</span>
       </div>
-      @if (excelProfile) {
+      @if (excelProfile && computedPending) {
+        <p class="refreshing" role="status"><span class="spinner"></span> Preparando columnas calculadas…</p>
+      } @else if (excelProfile) {
+        @if (computedRestoreFailed) {
+          <p class="refreshing" role="alert">
+            Las columnas calculadas no se pudieron preparar: las piezas y filtros que las usan no salen.
+            <button type="button" class="btn-secondary" (click)="retryComputedRestore()">Reintentar</button>
+          </p>
+        }
+        <app-computed-columns
+          [profile]="effectiveProfile"
+          [columns]="computedDefs"
+          [usage]="computedUsage"
+          [saving]="computedSaving"
+          [saveError]="computedError"
+          [notes]="computedNotes"
+          (save)="onComputedSave($event)"
+        ></app-computed-columns>
         <app-manual-filters
           [profile]="effectiveProfile"
           [sticky]="true"

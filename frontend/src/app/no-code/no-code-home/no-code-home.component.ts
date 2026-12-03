@@ -7,6 +7,7 @@ interface WizardStepInfo {
   title: string;
   hint: string;
 }
+import { HttpErrorResponse } from '@angular/common/http';
 import { Subscription } from 'rxjs';
 
 import {
@@ -15,6 +16,8 @@ import {
   ColumnClassification,
   ColumnFilter,
   ColumnRole,
+  ComputedApplyResult,
+  ComputedColumnDef,
   DataQuality,
   ExcelProfileColumn,
   ManualFilter,
@@ -31,7 +34,15 @@ import {
   ManualFiltersComponent,
   validSavedFilters,
 } from '../../shared/manual-filters/manual-filters.component';
-import { parseMoneyValue, setMoneyColumns } from '../../shared/money-format';
+import { parseMoneyValue, setComputedMoney, setMoneyColumns } from '../../shared/money-format';
+import { CompareCutsComponent } from '../../shared/compare-cuts/compare-cuts.component';
+import {
+  forgetComputed,
+  operandsOf,
+  saveComputed,
+  savedComputed,
+  withComputed,
+} from '../../shared/computed-columns/computed-columns-store';
 import { localDate, readBlobMessage, saveBlob } from '../../shared/save-blob';
 import { ManualBuilderComponent } from '../../shared/manual-builder/manual-builder.component';
 import { DetailRowsDialogComponent } from '../../shared/detail-rows/detail-rows-dialog.component';
@@ -245,6 +256,7 @@ export class NoCodeHomeComponent implements OnDestroy {
   @ViewChild(DashboardBoardComponent) private board?: DashboardBoardComponent;
   @ViewChild('boardStage') private boardStage?: ElementRef<HTMLElement>;
   @ViewChild(DetailRowsDialogComponent) private detailDialog?: DetailRowsDialogComponent;
+  @ViewChild(CompareCutsComponent) private compareCuts?: CompareCutsComponent;
 
   // Step-by-step flow (user feedback: scrolling down a long page to reach the
   // next step was uncomfortable) - one step on screen at a time, moved with
@@ -317,6 +329,19 @@ export class NoCodeHomeComponent implements OnDestroy {
   // «Comparar cortes»: the main file's name without extension (corte 1's default name).
   mainFileLabel: string | null = null;
 
+  // Columnas calculadas (13-6): las definiciones (guardadas en este navegador
+  // por archivo), las columnas que devolvió el servidor y el estado de aplicarlas.
+  computedDefs: ComputedColumnDef[] = [];
+  private computedColumns: ExcelProfileColumn[] = [];
+  // Reaplicándolas tras F5 o al volver a abrir el archivo: el paso 4 espera.
+  computedPending = false;
+  computedSaving = false;
+  computedError: string | null = null;
+  computedNotes: string[] = [];
+  // Reaplicarlas tras F5 falló (red, servidor): se ofrece «Reintentar».
+  computedRestoreFailed = false;
+  private computedSub?: Subscription;
+
   constructor(
     private notebook: NotebookService,
     private toast: ToastService,
@@ -338,15 +363,166 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.excelProfile = { ...saved.profile };
     // Step 4 comes back with the roles confirmed before the reload.
     this.stepRoles = savedRoles(this.excelProfile);
-    this.effectiveProfile = profileWithRoles(this.excelProfile, this.stepRoles);
     this.fileLabel = `${saved.profile.rows.toLocaleString('es-CO')} filas · ${saved.profile.columns.length} columnas`;
-    this.filtersToRestore = savedFilters(this.excelProfile);
-    // The board's first pass already uses them (not all rows, then again).
-    this.manualFilters = [...this.filtersToRestore];
     setMoneyColumns(saved.money);
     this.boardStore.resume(saved);
     this.activeStep = 4;
     this.step4Tab = 'board';
+    // Las calculadas se reaplican antes de calcular las piezas (una sesión
+    // perdida no las borra: el aviso de siempre y las definiciones se conservan).
+    this.computedDefs = savedComputed(this.excelProfile);
+    if (this.computedDefs.length && !this.boardStore.sessionLost) {
+      this.restoreComputed();
+      return;
+    }
+    this.effectiveProfile = profileWithRoles(this.excelProfile, this.stepRoles);
+    this.filtersToRestore = savedFilters(this.excelProfile);
+    // The board's first pass already uses them (not all rows, then again).
+    this.manualFilters = [...this.filtersToRestore];
+  }
+
+  // --- Columnas calculadas (13-6) -------------------------------------------
+
+  /** Perfil del paso 4: el del archivo con los tipos de los roles + las calculadas. */
+  private buildEffective(roles: ColumnClassification[] | null = this.stepRoles): ScreenProfile | null {
+    if (!this.excelProfile) {
+      return null;
+    }
+    return withComputed(profileWithRoles(this.excelProfile, roles), this.computedColumns);
+  }
+
+  /** Reaplica las definiciones guardadas; el paso 4 espera («Preparando…»). */
+  private restoreComputed(): void {
+    const profile = this.excelProfile;
+    if (!profile) {
+      return;
+    }
+    this.computedSub?.unsubscribe();
+    this.computedPending = true;
+    this.computedError = null;
+    this.computedRestoreFailed = false;
+    this.effectiveProfile = null;
+    this.computedSub = this.notebook.applyComputedColumns(profile.variable, this.computedDefs, localDate()).subscribe({
+      next: (res) => {
+        this.computedPending = false;
+        this.onComputedApplied(res.data, false);
+        // Los filtros guardados pueden usar las calculadas: se validan contra el perfil completo.
+        this.filtersToRestore = savedFilters(this.effectiveProfile!);
+        this.manualFilters = [...this.filtersToRestore];
+      },
+      error: (err: HttpErrorResponse) => {
+        this.computedPending = false;
+        this.computedColumns = [];
+        this.effectiveProfile = this.buildEffective();
+        this.filtersToRestore = savedFilters(this.excelProfile!);
+        this.manualFilters = [...this.filtersToRestore];
+        this.computedError =
+          (typeof err.error?.message === 'string' ? err.error.message : null) ??
+          'No se pudieron preparar las columnas calculadas. Revisa tu conexión.';
+        // Con la sesión perdida (409) reintentar no sirve: el aviso de siempre basta.
+        this.computedRestoreFailed = err.status !== 409;
+      },
+    });
+  }
+
+  /** «Reintentar» tras fallar la preparación: los filtros guardados vuelven con ellas. */
+  retryComputedRestore(): void {
+    if (!this.computedDefs.length || this.computedPending) {
+      return;
+    }
+    this.restoreComputed();
+  }
+
+  /** «Crear columna», «Guardar cambios» o «Borrar»: se aplica la lista completa. */
+  onComputedSave(defs: ComputedColumnDef[]): void {
+    const profile = this.excelProfile;
+    if (!profile || this.computedSaving) {
+      return;
+    }
+    this.computedSaving = true;
+    this.computedError = null;
+    this.computedSub?.unsubscribe();
+    this.computedSub = this.notebook.applyComputedColumns(profile.variable, defs, localDate()).subscribe({
+      next: (res) => {
+        this.computedSaving = false;
+        this.computedRestoreFailed = false;
+        this.computedDefs = defs;
+        saveComputed(profile, defs);
+        this.onComputedApplied(res.data, true);
+      },
+      error: (err: HttpErrorResponse) => {
+        this.computedSaving = false;
+        this.computedError =
+          (typeof err.error?.message === 'string' ? err.error.message : null) ??
+          'No se pudieron guardar las columnas calculadas. Revisa tu conexión e inténtalo otra vez.';
+      },
+    });
+  }
+
+  private onComputedApplied(data: ComputedApplyResult, keepFilters: boolean): void {
+    const before = this.computedColumns.map((c) => c.name);
+    this.computedColumns = data.columns;
+    this.computedNotes = data.notes;
+    const names = data.columns.map((c) => c.name);
+    const suggested = (this.excelProfile?.columns ?? []).filter((c) => c.money).map((c) => c.name);
+    setComputedMoney(
+      data.columns.filter((c) => c.money).map((c) => c.name),
+      [...new Set([...before, ...names])],
+      suggested,
+    );
+    const next = this.buildEffective();
+    if (keepFilters) {
+      // El panel de filtros empieza de nuevo con el perfil nuevo: los filtros
+      // vivos vuelven con él (las columnas en uso no se pueden borrar).
+      this.filtersToRestore = validSavedFilters(this.manualFilters, next);
+    }
+    // Siempre un perfil nuevo: los datos de la sesión cambiaron aunque los
+    // nombres y tipos sean los mismos (otra fórmula), así todo se recalcula.
+    this.effectiveProfile = next;
+    if (data.second) {
+      this.compareCuts?.computedApplied(data.second.created, data.second.notes);
+    }
+  }
+
+  /** Quién usa una columna (bloquea borrarla o renombrarla). */
+  readonly computedUsage = (name: string): string[] => {
+    const users: string[] = [];
+    if (this.manualFilters.some((f) => f.column === name)) {
+      users.push(`el filtro «${name}»`);
+    }
+    for (const piece of this.boardStore.pieces) {
+      const s = piece.selection;
+      if (!s) {
+        continue;
+      }
+      const used = [s.rows, s.columnsBy, s.valueColumn, s.scatterX, ...(s.values ?? []), s.compare?.dimension, s.compare?.valueColumn, s.compare?.dateColumn];
+      if (used.includes(name)) {
+        users.push(`la pieza «${piece.title}»`);
+      }
+    }
+    if (this.builder?.usesColumn(name)) {
+      users.push('el análisis de «Armar análisis»');
+    }
+    if (this.compareCuts?.usesColumn(name)) {
+      users.push('la comparación de «Comparar cortes»');
+    }
+    for (const def of this.computedDefs) {
+      if (def.name !== name && operandsOf(def).includes(name)) {
+        users.push(`la columna «${def.name}»`);
+      }
+    }
+    return users;
+  };
+
+  private forgetComputedState(): void {
+    this.computedSub?.unsubscribe();
+    this.computedDefs = [];
+    this.computedColumns = [];
+    this.computedPending = false;
+    this.computedSaving = false;
+    this.computedError = null;
+    this.computedRestoreFailed = false;
+    this.computedNotes = [];
   }
 
   ngOnDestroy(): void {
@@ -354,10 +530,12 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.datasetSub?.unsubscribe();
     this.exportSub?.unsubscribe();
     this.boardExportSub?.unsubscribe();
+    this.computedSub?.unsubscribe();
     this.exitPresent();
     // The "Es dinero" marks belong to this screen's file: don't leave them
     // ruling money formatting elsewhere.
     setMoneyColumns(null);
+    setComputedMoney([], []);
   }
 
   onManualFilters(filters: ManualFilter[]): void {
@@ -744,6 +922,7 @@ export class NoCodeHomeComponent implements OnDestroy {
     // The "Es dinero" marks belong to the file: the classification step
     // publishes the new file's marks once it loads them.
     setMoneyColumns(null);
+    setComputedMoney([], []);
   }
 
   private resetAll(): void {
@@ -763,6 +942,8 @@ export class NoCodeHomeComponent implements OnDestroy {
     this.mainFileLabel = null;
     forgetRoles();
     forgetFilters();
+    forgetComputed();
+    this.forgetComputedState();
     this.filtersToRestore = [];
     this.fileLabel = null;
     this.quality = null;
@@ -889,11 +1070,21 @@ export class NoCodeHomeComponent implements OnDestroy {
     // The same file opened again (board kept) keeps its confirmed roles and
     // its filters; another file forgets the previous one's filters.
     this.stepRoles = first ? savedRoles(this.excelProfile) : null;
-    this.effectiveProfile = profileWithRoles(this.excelProfile, this.stepRoles);
+    // `first`: la pantalla se abre con un archivo ya subido (p. ej. volver
+    // desde otra pantalla): si es el mismo de antes (misma llave) reaplica sus
+    // calculadas. Un archivo subido aquí, aunque sea el mismo, empieza sin ellas.
+    this.forgetComputedState();
     if (!first) {
       forgetFilters();
+      forgetComputed();
     }
-    this.filtersToRestore = first ? savedFilters(this.excelProfile) : [];
+    this.computedDefs = first ? savedComputed(this.excelProfile) : [];
+    if (this.computedDefs.length) {
+      this.restoreComputed();
+    } else {
+      this.effectiveProfile = profileWithRoles(this.excelProfile, this.stepRoles);
+      this.filtersToRestore = first ? savedFilters(this.excelProfile) : [];
+    }
     this.fileLabel = `${excel.rows.toLocaleString('es-CO')} filas · ${excel.columns.length} columnas`;
     if (this.activeStep > 1) {
       this.activeStep = 1;
@@ -913,7 +1104,10 @@ export class NoCodeHomeComponent implements OnDestroy {
     }
     saveRoles(this.excelProfile, classifications);
     this.stepRoles = classifications;
-    const next = profileWithRoles(this.excelProfile, classifications);
+    if (this.computedPending) {
+      return; // el perfil se arma cuando terminen de reaplicarse las calculadas
+    }
+    const next = this.buildEffective(classifications)!;
     if (!sameTypes(next, this.effectiveProfile)) {
       this.effectiveProfile = next;
       // The filter panel starts over on a new profile without telling

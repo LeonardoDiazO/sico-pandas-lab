@@ -65,6 +65,19 @@ export const TOP_N_OPTIONS: { value: number | null; label: string }[] = [
   { value: null, label: 'Todos' },
 ];
 
+/** El mismo archivo (variable, filas y columnas del archivo, sin las calculadas). */
+function sameFile(a: ExcelProfileState | null | undefined, b: ExcelProfileState | null | undefined): boolean {
+  if (!a || !b) {
+    return false;
+  }
+  const base = (p: ExcelProfileState) =>
+    p.columns
+      .filter((c) => !c.computed)
+      .map((c) => c.name)
+      .join('|');
+  return a.variable === b.variable && a.rows === b.rows && base(a) === base(b);
+}
+
 /** What one "Armar análisis" asked for. */
 export interface BuilderParams {
   rows: string;
@@ -178,6 +191,13 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
 
   ngOnChanges(changes: SimpleChanges): void {
     if (changes['profile']) {
+      // El mismo archivo con columnas cambiadas (una calculada nueva, 13-6):
+      // lo armado se conserva si sus columnas siguen ahí, y se recalcula.
+      const previous = changes['profile'].previousValue as ExcelProfileState | null;
+      if (this.requested && sameFile(previous, this.profile) && this.paramsFit(this.requested)) {
+        this.rerun();
+        return;
+      }
       this.reset();
       return;
     }
@@ -189,6 +209,29 @@ export class ManualBuilderComponent implements OnChanges, OnDestroy {
       this.clearResult();
       this.pendingRerun = !!this.requested;
     }
+  }
+
+  /** Las columnas de lo armado siguen en el perfil, con un tipo que sirve. */
+  private paramsFit(p: BuilderParams): boolean {
+    const groupable = new Set(this.groupableColumns.map((c) => c.name));
+    const numeric = new Set(this.numericColumns.map((c) => c.name));
+    return (
+      groupable.has(p.rows) &&
+      (!p.columnsBy || groupable.has(p.columnsBy)) &&
+      (!p.valueColumn || numeric.has(p.valueColumn)) &&
+      (p.values ?? []).every((v) => numeric.has(v)) &&
+      (!this.scatterX || numeric.has(this.scatterX))
+    );
+  }
+
+  /** «Armar análisis» usa esta columna (en el formulario o en lo armado). */
+  usesColumn(name: string): boolean {
+    const r = this.requested;
+    const used = [this.rowsBy, this.columnsBy, this.valueColumn, this.scatterX, ...this.extraValues];
+    if (r) {
+      used.push(r.rows, r.columnsBy, r.valueColumn, ...(r.values ?? []));
+    }
+    return used.includes(name);
   }
 
   // --- columns -----------------------------------------------------------

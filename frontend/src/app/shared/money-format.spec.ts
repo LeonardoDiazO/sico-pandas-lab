@@ -1,5 +1,12 @@
 import { formatValue } from './pareto-data';
-import { getMoneyColumns, looksLikeMoney, looksLikeMoneyByName, setMoneyColumns } from './money-format';
+import {
+  getMoneyColumns,
+  looksLikeMoney,
+  looksLikeMoneyByName,
+  moneyColumnsChanged,
+  setComputedMoney,
+  setMoneyColumns,
+} from './money-format';
 
 describe('looksLikeMoney (whole words, mirrors chart_builder._looks_like_money)', () => {
   it('no longer matches keywords hidden inside other words', () => {
@@ -39,5 +46,42 @@ describe('money registry ("Es dinero" marks from step 2)', () => {
     }
     expect(looksLikeMoney('% del total')).toBeFalse();
     expect(looksLikeMoneyByName('Total')).toBeTrue();
+  });
+});
+
+describe('setComputedMoney (columnas calculadas, 13-6)', () => {
+  afterEach(() => {
+    setComputedMoney([], []);
+    setMoneyColumns(null);
+  });
+
+  it('sent = step-2 marks − unmarked computed ∪ marked computed', () => {
+    setMoneyColumns(['Saldo', 'Valor', 'Saldo − Valor']);
+    setComputedMoney(['Neto'], ['Neto', 'Saldo − Valor']);
+    expect(getMoneyColumns()?.sort()).toEqual(['Neto', 'Saldo', 'Valor']);
+    expect(looksLikeMoney('Saldo − Valor')).toBeFalse();
+    expect(looksLikeMoney('Neto')).toBeTrue();
+  });
+
+  it('step 2 publishing its marks again keeps the computed ones', () => {
+    setComputedMoney(['Neto'], ['Neto']);
+    setMoneyColumns(['Saldo']);
+    expect(getMoneyColumns()?.sort()).toEqual(['Neto', 'Saldo']);
+  });
+
+  it('before step 2 uses the upload suggestion, and ([], []) forgets', () => {
+    setComputedMoney(['Neto'], ['Neto', 'Días'], ['Saldo']);
+    expect(getMoneyColumns()?.sort()).toEqual(['Neto', 'Saldo']);
+    setComputedMoney([], []);
+    expect(getMoneyColumns()).toBeNull();
+  });
+
+  it('announces only real changes', () => {
+    let fired = 0;
+    const sub = moneyColumnsChanged.subscribe(() => fired++);
+    setComputedMoney(['Neto'], ['Neto'], []);
+    setComputedMoney(['Neto'], ['Neto'], []);
+    sub.unsubscribe();
+    expect(fired).toBe(1);
   });
 });

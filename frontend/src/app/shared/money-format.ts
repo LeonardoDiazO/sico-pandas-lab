@@ -67,13 +67,43 @@ function sameList(a: ReadonlySet<string> | null, b: ReadonlySet<string> | null):
   return a.size === b.size && [...a].every((c) => b.has(c));
 }
 
-export function setMoneyColumns(columns: readonly string[] | null): void {
-  const next = columns ? new Set(columns) : null;
+// The step-2 marks (or the saved ones) as set by setMoneyColumns, and the
+// "Es dinero" of the computed columns of step 4 (13-6), kept apart: step 2
+// publishes only the file's columns and must not erase the computed ones.
+let baseMoney: ReadonlySet<string> | null = null;
+let computedMarked: ReadonlySet<string> = new Set();
+let computedAll: ReadonlySet<string> = new Set();
+let suggestedMoney: readonly string[] = [];
+
+function recompute(): void {
+  let next: ReadonlySet<string> | null = baseMoney;
+  if (computedAll.size) {
+    // Sent = (step-2 marks, or the upload's suggestion) − unmarked computed ∪ marked.
+    const base = baseMoney ?? new Set(suggestedMoney);
+    next = new Set([...base].filter((c) => !computedAll.has(c)).concat([...computedMarked]));
+  }
   if (sameList(moneyColumnsRegistry, next)) {
     return;
   }
   moneyColumnsRegistry = next;
   moneyColumnsChanged.next();
+}
+
+export function setMoneyColumns(columns: readonly string[] | null): void {
+  baseMoney = columns ? new Set(columns) : null;
+  recompute();
+}
+
+/**
+ * The "Es dinero" of the computed columns (13-6): `marked` are money, the
+ * rest of `all` are not. `suggested`: the upload's money suggestion, used
+ * when step 2 has not published its marks yet. ([], []) forgets them.
+ */
+export function setComputedMoney(marked: readonly string[], all: readonly string[], suggested: readonly string[] = []): void {
+  computedMarked = new Set(marked);
+  computedAll = new Set(all);
+  suggestedMoney = [...suggested];
+  recompute();
 }
 
 export function getMoneyColumns(): string[] | null {
