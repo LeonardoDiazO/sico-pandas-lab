@@ -626,4 +626,32 @@ describe('ManualBuilderComponent: cuadre al peso (13-2)', () => {
   it('shows no line without a cuadre (several values, older backend)', () => {
     expect(buildWith({}).querySelector('app-cuadre-line [role="note"]')).toBeNull();
   });
+
+  it('keeps «Gráfica» folded while it is «Automática», and open once another chart is chosen', () => {
+    const fixture = TestBed.createComponent(ManualBuilderComponent);
+    const c = fixture.componentInstance;
+    c.profile = { variable: 'df', columns: COLUMNS };
+    c.ngOnChanges({ profile: new SimpleChange(null, c.profile, true) });
+    c.rowsBy = 'Vendedor';
+    fixture.detectChanges();
+    const details = (fixture.nativeElement as HTMLElement).querySelector('details.mb-chart') as HTMLDetailsElement;
+    const summary = details.querySelector('summary')?.textContent?.replace(/\s+/g, ' ') ?? '';
+    expect(details.open).toBeFalse();
+    expect(summary).toContain('Gráfica: Automática');
+    expect(summary).toContain('opcional');
+
+    c.chart = 'histograma';
+    fixture.detectChanges();
+    expect(details.open).toBeTrue();
+    fixture.destroy();
+  });
+
+  it('names the board buttons «Agregar a Mi tablero» once there is a result', () => {
+    const host = buildWith({});
+    const pin = host.querySelector('.mb-pin')?.textContent?.replace(/\s+/g, ' ') ?? '';
+    expect(pin).toContain('Agregar a Mi tablero:');
+    expect(pin).toContain('la gráfica');
+    expect(pin).toContain('la tabla');
+    expect(pin).not.toContain('Fijar');
+  });
 });

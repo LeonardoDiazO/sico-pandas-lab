@@ -110,7 +110,7 @@ function truncate(text: string, max: number): string {
  * combined tooltip; clicking a bar or slice selects that category
  * (`selectedIndexChange`) so the surrounding card can show its detail and
  * highlight it in the table view. Bars belonging to the 80% "vital few" are
- * drawn in the brand color and the rest muted, so the 80/20 split reads
+ * drawn in the data color (--chart-main) and the rest muted, so the 80/20 split reads
  * without decoding the cumulative line first.
  *
  * Chart.js runs entirely outside Angular's zone: its ResizeObserver and rAF
@@ -169,9 +169,9 @@ export class ChartCanvasComponent implements AfterViewInit, OnChanges, OnDestroy
   private resolveColors() {
     if (!this.colors) {
       this.colors = {
-        brand: designToken('--brand', '#4a4fd6'),
-        muted: designToken('--chart-muted', '#c3c6ec'),
-        secondary: designToken('--brand-dark', '#363bab'),
+        brand: designToken('--chart-main', '#0f7f8c'),
+        muted: designToken('--chart-muted', '#c3d3d6'),
+        secondary: designToken('--chart-line', '#c8571f'),
         referenceLine: designToken('--ink-muted', '#5b6178'),
         text: designToken('--ink-muted', '#5b6178'),
         grid: designToken('--border', '#e2e4f1'),

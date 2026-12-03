@@ -136,15 +136,16 @@ elegir otra.
 
 ### Mi tablero
 
-Debajo del resultado, **Fijar al tablero: Gráfica / Tabla** (y **Cifra total**
-cuando hay un solo valor). En la pestaña **Mi tablero**:
+Debajo del resultado, **Agregar a Mi tablero: + la gráfica / + la tabla** (y
+**+ la cifra total** cuando hay un solo valor), en verde. La pestaña **Mi tablero**
+dice cuántas piezas lleva («3 piezas») o «Vacío» si aún no tiene ninguna. En ella:
 
 - arrastra cada pieza por su barra de título y cámbiale el tamaño desde la esquina;
 - **Agregar nota** para escribir un comentario;
-- **Presentar** muestra el tablero a pantalla completa (Esc para salir);
-- **Descargar Excel**: hoja *Tablero* con cada pieza (mismos números, en pesos,
+- **Presentar** (el botón azul) muestra el tablero a pantalla completa (Esc para salir);
+- en **Descargar**, **Excel**: hoja *Tablero* con cada pieza (mismos números, en pesos,
   con su gráfica), hoja *Datos* con las filas filtradas y hoja *Filtros*;
-- **Descargar PDF** e **Imagen**: el tablero tal como se ve, con el encabezado
+- **PDF** e **Imagen**: el tablero tal como se ve, con el encabezado
   «386 de 519 filas · 25 columnas» y los filtros. Las tablas se ajustan al ancho
   de su pieza; si no caben todas las filas, se mantiene la fila *Total general* y
   se avisa «+ N filas más (ver Excel)». Mientras alguna pieza se está calculando
@@ -158,7 +159,7 @@ equipo empezarás de cero.
 Para mostrar qué documentos forman un número («$ 152 M COSTA NORTE»):
 
 - **En «Armar análisis» y en Mi tablero**: toca una **barra** de la gráfica, una
-  **cifra** de la tabla o una **cifra fijada**. En el paso 3, selecciona una barra o
+  **cifra** de la tabla o una **cifra agregada al tablero**. En el paso 3, selecciona una barra o
   una fila de la tarjeta y pulsa **Ver filas**.
 - Se abre una ventana con las filas del archivo que forman esa cifra, **con los
   filtros activos**: cuántas son y, si la cifra es una **suma**, su total al peso,
@@ -179,7 +180,7 @@ Qué filas trae cada cosa que tocas:
 | **(vacío)** o **(sin fecha)** | Las que no tienen valor, o no tienen una fecha que se pueda leer |
 | Una celda de la tabla cruzada | Las de esa fila **y** esa columna |
 | La fila o la columna **Total general** | Sin esa condición (la columna Total general de un vendedor trae todas sus filas) |
-| Una cifra total fijada | Todas las filas filtradas |
+| Una cifra total agregada al tablero | Todas las filas filtradas |
 
 Al contar filas («Contar filas») la ventana muestra cuántas son, sin total. Las
 tarjetas de tendencia por mes del paso 3 y las notas no abren filas. Con
@@ -306,7 +307,7 @@ columna es dinero, con el % como porcentaje y el total en negrita), *Columnas*
 aviso «Parece otro reporte» si salió) y *Filtros* (los filtros, que se aplicaron a
 los dos cortes).
 
-**Fijar al tablero** agrega la comparación a **Mi tablero** como una tabla que se
+**Agregar a Mi tablero** agrega la comparación a **Mi tablero** como una tabla que se
 recalcula con los filtros. En el tablero va solo la tabla (sin la línea de resumen
 ni los avisos); para verlos, abre la pestaña Comparar cortes. Si el segundo archivo ya no está (por ejemplo, después
 de reiniciar el servidor), la pieza dice «Vuelve a subir el segundo archivo en

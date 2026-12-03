@@ -8,7 +8,7 @@ export type PieceChart = Exclude<BuilderChart, 'auto'>;
 
 export const MAX_BOARD_PIECES = 12;
 export const BOARD_COLUMNS = 12;
-export const BOARD_FULL_REASON = `El tablero ya tiene ${MAX_BOARD_PIECES} piezas: quita alguna para fijar otra.`;
+export const BOARD_FULL_REASON = `El tablero ya tiene ${MAX_BOARD_PIECES} piezas: quita alguna para agregar otra.`;
 
 /**
  * What produced a piece: the builder's selection (never a photo of its

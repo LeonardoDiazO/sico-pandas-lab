@@ -305,7 +305,7 @@
   background: var(--chart-muted);
 
   &.vital {
-    background: var(--brand);
+    background: var(--chart-main);
   }
 }
 
@@ -314,7 +314,7 @@
   width: 16px;
   height: 2px;
   border-radius: 1px;
-  background: var(--brand-dark);
+  background: var(--chart-line);
 }
 
 .tip {
@@ -489,7 +489,7 @@
   background: var(--chart-muted);
 
   .vital & {
-    background: var(--brand);
+    background: var(--chart-main);
   }
 }
 

@@ -311,7 +311,7 @@
   span {
     flex: 1;
     border-radius: 4px 4px 0 0;
-    background: var(--brand-soft-border);
+    background: var(--border);
     animation: pulse 1.4s ease-in-out infinite;
   }
 }
@@ -363,13 +363,14 @@
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--surface);
-  color: var(--brand-dark);
+  color: var(--ink);
   font-size: 0.85rem;
   font-weight: 600;
   cursor: pointer;
 
   &:hover {
     border-color: var(--brand);
+    color: var(--brand-dark);
   }
 }
 
@@ -465,8 +466,8 @@
   gap: 0.75rem 1rem;
   margin-bottom: 1.25rem;
   padding: 0.85rem 1.1rem;
-  background: var(--ok-soft);
-  border: 1px solid var(--ok-border);
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: var(--radius-lg);
 }
 
@@ -498,7 +499,7 @@
 
 .export-reason {
   font-size: 0.78rem;
-  color: var(--bad);
+  color: var(--ink-muted);
 }
 
 .btn-export {
@@ -507,10 +508,12 @@
   gap: 0.4rem;
   min-height: 38px;
   padding: 0.45rem 1rem;
-  border: none;
+  // Downloads are neutral (outline + icon): green means "added / it adds
+  // up", and the primary color is for the step's main action.
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  background: var(--ok);
-  color: var(--surface);
+  background: var(--surface);
+  color: var(--ink);
   font-size: 0.85rem;
   font-weight: 600;
   cursor: pointer;
@@ -526,7 +529,8 @@
   }
 
   &:hover:not(:disabled) {
-    filter: brightness(0.92);
+    border-color: var(--brand);
+    color: var(--brand-dark);
   }
 
   &:focus-visible {
@@ -549,13 +553,13 @@
   gap: 0.6rem 1rem;
   margin-top: 1rem;
   padding: 0.8rem 1rem;
-  border: 1px dashed var(--brand-soft-border);
+  border: 1px solid var(--info-border);
   border-radius: var(--radius-lg);
-  background: var(--brand-soft);
+  background: var(--info-soft);
 
   p {
     margin: 0;
     font-size: 0.86rem;
-    color: var(--brand-ink);
+    color: var(--info);
   }
 }

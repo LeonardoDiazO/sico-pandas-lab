@@ -178,7 +178,11 @@
             aria-controls="tabpanel-build"
             (click)="setStep4Tab('build')"
           >
-            Armar análisis
+            <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" /></svg>
+            <span class="tab-text">
+              <span class="tab-title">Armar análisis</span>
+              <span class="tab-sub">Una tabla o gráfica</span>
+            </span>
           </button>
           <button
             type="button"
@@ -191,7 +195,14 @@
             aria-controls="tabpanel-board"
             (click)="setStep4Tab('board')"
           >
-            Mi tablero ({{ boardStore.count }})
+            <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1.5" /><rect x="13" y="3" width="8" height="5" rx="1.5" /><rect x="13" y="10" width="8" height="11" rx="1.5" /><rect x="3" y="13" width="8" height="8" rx="1.5" /></svg>
+            <span class="tab-text">
+              <span class="tab-title">
+                Mi tablero
+                <span class="tab-count" [class.empty]="!boardStore.count">{{ boardStore.count === 1 ? '1 pieza' : boardStore.count + ' piezas' }}</span>
+              </span>
+              <span class="tab-sub">{{ boardStore.count ? 'Para presentar o bajar en PDF' : 'Vacío: agrega desde Armar análisis' }}</span>
+            </span>
           </button>
           <button
             type="button"
@@ -204,7 +215,11 @@
             aria-controls="tabpanel-compare"
             (click)="setStep4Tab('compare')"
           >
-            Comparar cortes
+            <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3 4 7l4 4M4 7h16M16 21l4-4-4-4M20 17H4" /></svg>
+            <span class="tab-text">
+              <span class="tab-title">Comparar cortes</span>
+              <span class="tab-sub">Dos archivos del mismo reporte</span>
+            </span>
           </button>
         </div>
 
@@ -255,33 +270,40 @@
 
         <div id="tabpanel-board" role="tabpanel" aria-labelledby="tab-board" [hidden]="step4Tab !== 'board'">
           <div class="board-bar">
-            <button type="button" class="btn-secondary" (click)="present()" [disabled]="boardStore.count === 0">
+            <button type="button" class="btn-present" (click)="present()" [disabled]="boardStore.count === 0">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5v14l11-7z" /></svg>
               Presentar
             </button>
+            <span class="board-downloads" role="group" aria-label="Descargar el tablero">
+            <span class="board-downloads-label">Descargar:</span>
             <button
               type="button"
               class="btn-export"
               (click)="downloadBoardExcel()"
               [disabled]="!!boardExporting || !!boardExportBlockedReason"
             >
-              {{ boardExporting === 'excel' ? 'Preparando…' : boardExportError ? 'Reintentar Excel' : 'Descargar Excel' }}
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14" /></svg>
+              {{ boardExporting === 'excel' ? 'Preparando…' : boardExportError ? 'Reintentar Excel' : 'Excel' }}
             </button>
             <button
               type="button"
-              class="btn-secondary"
+              class="btn-export"
               (click)="downloadBoardFile('pdf')"
               [disabled]="!!boardExporting || !!boardCaptureBlockedReason"
             >
-              {{ boardExporting === 'pdf' ? 'Preparando…' : 'Descargar PDF' }}
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14" /></svg>
+              {{ boardExporting === 'pdf' ? 'Preparando…' : 'PDF' }}
             </button>
             <button
               type="button"
-              class="btn-secondary"
+              class="btn-export"
               (click)="downloadBoardFile('imagen')"
               [disabled]="!!boardExporting || !!boardCaptureBlockedReason"
             >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14" /></svg>
               {{ boardExporting === 'imagen' ? 'Preparando…' : 'Imagen' }}
             </button>
+            </span>
             @if (boardCaptureBlockedReason && boardStore.count > 0) {
               <span class="export-reason" role="status">{{ boardCaptureBlockedReason }}</span>
             } @else if (boardExportError && !boardExporting) {

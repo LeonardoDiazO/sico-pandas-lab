@@ -418,14 +418,14 @@ export class NoCodeHomeComponent implements OnDestroy {
 
   onPin(pin: BoardPin): void {
     if (this.boardStore.add(pin)) {
-      this.toast.show(`Fijado en Mi tablero (${this.boardStore.count}).`, true);
+      this.toast.show(`Agregada a Mi tablero (${this.boardStore.count === 1 ? '1 pieza' : this.boardStore.count + ' piezas'}).`, true);
     }
   }
 
   /** Why the board can't be downloaded right now (or null). */
   get boardExportBlockedReason(): string | null {
     if (this.boardStore.count === 0) {
-      return 'Fija alguna pieza para poder descargar el tablero.';
+      return 'Agrega alguna pieza para poder descargar el tablero.';
     }
     if (this.boardStore.sessionLost) {
       return 'La sesión se reinició: vuelve a subir el archivo.';

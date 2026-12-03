@@ -218,10 +218,11 @@
   gap: 0.4rem;
   min-height: 38px;
   padding: 0.45rem 1rem;
-  border: none;
+  // Downloads are neutral with their icon (same as the step 4 bar).
+  border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  background: var(--ok);
-  color: var(--surface);
+  background: var(--surface);
+  color: var(--ink);
   font-size: 0.85rem;
   font-weight: 600;
   cursor: pointer;
@@ -237,7 +238,8 @@
   }
 
   &:hover:not(:disabled) {
-    filter: brightness(0.92);
+    border-color: var(--brand);
+    color: var(--brand-dark);
   }
 
   &:disabled {

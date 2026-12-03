@@ -225,8 +225,8 @@ describe('ChartCanvasComponent', () => {
   });
 
   it('reads bar/line/reference-line colors from the app design tokens, not hardcoded hex', () => {
-    document.documentElement.style.setProperty('--brand', 'rgb(1, 2, 3)');
-    document.documentElement.style.setProperty('--brand-dark', 'rgb(4, 5, 6)');
+    document.documentElement.style.setProperty('--chart-main', 'rgb(1, 2, 3)');
+    document.documentElement.style.setProperty('--chart-line', 'rgb(4, 5, 6)');
     document.documentElement.style.setProperty('--ink-muted', 'rgb(7, 8, 9)');
 
     try {
@@ -248,8 +248,8 @@ describe('ChartCanvasComponent', () => {
       // fail here.
       expect(line80.label?.backgroundColor).toBe('rgb(7, 8, 9)');
     } finally {
-      document.documentElement.style.removeProperty('--brand');
-      document.documentElement.style.removeProperty('--brand-dark');
+      document.documentElement.style.removeProperty('--chart-main');
+      document.documentElement.style.removeProperty('--chart-line');
       document.documentElement.style.removeProperty('--ink-muted');
     }
   });
@@ -259,7 +259,7 @@ describe('ChartCanvasComponent', () => {
     // unset custom property, just an empty string - this is the actual
     // fallback trigger designToken()'s own doc comment describes, not the
     // unreachable-in-a-browser `typeof document === 'undefined'` branch.
-    document.documentElement.style.setProperty('--brand', '');
+    document.documentElement.style.setProperty('--chart-main', '');
 
     component.records = [{ Vendedor: 'Ana', Neto: 100, '% acumulado': 100 }];
     component.categoryKey = 'Vendedor';
@@ -268,7 +268,7 @@ describe('ChartCanvasComponent', () => {
 
     const canvas = fixture.nativeElement.querySelector('canvas') as HTMLCanvasElement;
     const chart = Chart.getChart(canvas);
-    expect((chart!.data.datasets[0].backgroundColor as string[])[0]).toBe('#4a4fd6');
+    expect((chart!.data.datasets[0].backgroundColor as string[])[0]).toBe('#0f7f8c');
   });
 
   it('creates and updates the Chart.js instance outside Angular\'s zone', () => {
@@ -324,7 +324,7 @@ describe('ChartCanvasComponent', () => {
     expect(canvas.getAttribute('aria-label')).toContain('Vendedor');
   });
 
-  it('colors the 80% "vital few" bars with the brand and the rest muted', () => {
+  it('colors the 80% "vital few" bars with the data color and the rest muted', () => {
     component.records = [
       { Vendedor: 'Ana', Neto: 70, '% acumulado': 70 },
       { Vendedor: 'Luis', Neto: 20, '% acumulado': 90 },
